@@ -1,5 +1,6 @@
 import * as React from "react";
-import { fire, type Deck, type DeckId } from "@selecta/engine";
+import { barOfPos, fire, posOfBar, type Deck, type DeckId } from "@selecta/engine";
+import { getConductor } from "@/lib/set-store";
 import { Button } from "@/components/dsgn/button";
 import { Panel } from "@/components/studio/panel";
 import { DetailWave, OverviewWave } from "@/components/studio/waveform";
@@ -101,9 +102,30 @@ export function DeckLane({ id }: { id: DeckId }) {
         {view.loading && <Overlay>Analysing and decoding…</Overlay>}
         {view.error && <Overlay tone="error">{view.error}</Overlay>}
       </div>
-      <OverviewWave deck={deck} color={color} className="h-6" onSeek={(pos) => deck.seek(pos)} />
+      <OverviewWave deck={deck} color={color} className="h-6" onSeek={(pos) => seekInPhase(deck, pos)} />
     </Panel>
   );
+}
+
+/** False (with a hint) while a set's transition is running on this deck: a jump would tear its timing apart. */
+function guarded(deck: Deck): boolean {
+  if (!getConductor()?.inTransition(deck)) return true;
+  useHintStore.getState().set({ label: "Mid-transition", value: "Press N to finish the transition now, then jump" });
+  return false;
+}
+
+/**
+ * Jump to a bar without losing the beat: on the next beat, landing at the
+ * same place in the bar, so the other deck and any loop deck riding this
+ * one stay in phase (an instant seek put the set off-beat until the next track).
+ */
+function seekInPhase(deck: Deck, pos: number) {
+  if (!guarded(deck)) return;
+  const g = deck.grid;
+  if (!g || !deck.playing) return deck.seek(pos);
+  const at = deck.nextBeat(1, getEngine().ctx.currentTime + 0.03);
+  const b = deck.bar(at);
+  deck.seek(posOfBar(g, Math.max(0, Math.round(barOfPos(g, pos))) + (b - Math.floor(b))), at);
 }
 
 const LOOPS: [string, number][] = [["½", 0.5], ["1", 1], ["2", 2], ["4", 4], ["8", 8], ["16", 16]];
@@ -164,10 +186,10 @@ function PerformRow({ deck, color, enabled }: { deck: Deck; color: string; enabl
       </div>
       <span className="ml-1 font-display text-[10px] uppercase tracking-wider text-[var(--ink-faint)]">Jump</span>
       <div className="flex gap-0.5">
-        <button type="button" disabled={!enabled} onClick={() => deck.beatJump(-4)} className={cn(pad, "border-border bg-secondary")} {...hintProps({ label: "Jump back 4 bars", value: "On the next beat, in phase" })}>
+        <button type="button" disabled={!enabled} onClick={() => guarded(deck) && deck.beatJump(-4)} className={cn(pad, "border-border bg-secondary")} {...hintProps({ label: "Jump back 4 bars", value: "On the next beat, in phase" })}>
           −4
         </button>
-        <button type="button" disabled={!enabled} onClick={() => deck.beatJump(4)} className={cn(pad, "border-border bg-secondary")} {...hintProps({ label: "Jump ahead 4 bars", value: "On the next beat, in phase" })}>
+        <button type="button" disabled={!enabled} onClick={() => guarded(deck) && deck.beatJump(4)} className={cn(pad, "border-border bg-secondary")} {...hintProps({ label: "Jump ahead 4 bars", value: "On the next beat, in phase" })}>
           +4
         </button>
       </div>

@@ -13,6 +13,13 @@ import { matchRate, posOfBar } from "./grid";
 import { fire, type FxContext } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
+import { waveformAsync } from "./waveform";
+import { loopBuffer } from "./loop";
+import { measureLoudness, TARGET_LUFS } from "./loudness";
+import { POCKET_DB } from "./schedule";
+
+/** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
+const VOCAL_LUFS = TARGET_LUFS - 1;
 
 const LOOKAHEAD = 1.2; // seconds: enough to schedule a transition sample-accurately
 const TICK_MS = 40;
@@ -49,6 +56,8 @@ interface Pending {
   index: number;
   sched: TransitionSchedule;
   handedOver: boolean;
+  /** A skip already brought its end forward. */
+  rushed?: boolean;
 }
 
 export class Conductor {
@@ -149,17 +158,69 @@ export class Conductor {
     this.layerBusy.clear();
   }
 
-  /** Jump to the next track now: an echo-out on the next bar. */
-  async skip(): Promise<void> {
+  /**
+   * Next track, now. What it does depends on where the set is:
+   * - mid-transition: the move finishes on the next bar (the outgoing echoes
+   *   out over a beat, the incoming's EQ/filters/stems glide to neutral),
+   *   instead of being ignored as it used to be;
+   * - the planned move starts within 4 bars anyway: it just plays;
+   * - otherwise: an echo-out on the next bar into the next track.
+   * Presses while a skip is already on its way are ignored, so mashing the
+   * button can't stack cuts. Returns what happened, for the status line.
+   */
+  async skip(): Promise<"rushed" | "soon" | "cut" | "busy" | "none"> {
     const plan = this.plan;
     const live = this.live;
-    if (!plan || !live || this.pending || this.index + 1 >= plan.tracks.length) return;
-    await this.prepare(this.index + 1);
-    const b = Math.ceil(live.bar() + 0.3);
-    const cur = plan.tracks[this.index]!;
+    if (!plan || !live) return "none";
+    if (this.pending) return this.rush(this.pending) ? "rushed" : "busy";
+    if (this.index + 1 >= plan.tracks.length) return "none";
+    if (this.skipFor === this.index) return "busy";
     const next = plan.tracks[this.index + 1]!;
+    if (next.trans.fromBar - live.bar() <= 4) return "soon";
+    this.skipFor = this.index;
+    await this.prepare(this.index + 1).catch(() => {});
+    if (this.live !== live || this.pending) return "busy";
+    this.cutSoon(live, plan.tracks[this.index]!, plan.tracks[this.index + 1]!);
+    return "cut";
+  }
+  /** The track index a skip was already requested for. */
+  private skipFor = -1;
+
+  /** Re-cue the next move as an echo-out on the next bar (a skip, or a seek past the planned exit). */
+  private cutSoon(live: Deck, cur: SetTrack, next: SetTrack): void {
+    const b = Math.ceil(live.bar() + 0.3);
     cur.outBar = b + 1;
     next.trans = { kind: "echo_out", fromBar: b, len: 1, enterAt: b + 1, swapAt: null, echoDiv: 0.25, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null };
+  }
+
+  /** A transition involving this deck is running (manual seeks would tear its timing apart). */
+  inTransition(d: Deck): boolean {
+    return !!this.pending && (this.pending.out === d || this.pending.inn === d);
+  }
+
+  /**
+   * Finish a running transition early, on the next bar of the incoming
+   * deck. A hook loop that's still building waits for its drop (cutting
+   * it would leave a lone acapella), and a cut-style move that hasn't
+   * started is already imminent.
+   */
+  private rush(p: Pending): boolean {
+    const now = this.engine.ctx.currentTime;
+    if (p.rushed || now >= p.sched.outEndsAt - 0.3) return false;
+    const { inn, out } = p;
+    if (!inn.grid || !out.grid) return false;
+    if (now < p.sched.startIn) return false; // cut-style move about to land, or not started
+    if (inn.busyUntil > now && inn.busyUntil !== Infinity) return false; // hook loop until its drop
+    const beat = inn.grid.beat / inn.rate;
+    const at = Math.max(now + 0.12, inn.timeOfBar(Math.ceil(inn.bar(now + 0.12))));
+    if (at >= p.sched.outEndsAt - beat) return false;
+    p.rushed = true;
+    inn.settle(at, beat);
+    out.settle(at, 0, { fadeOutBy: at + beat });
+    out.echo(at - beat / 2, at + beat / 2, beat / 2);
+    out.stop(at + beat + 0.02);
+    p.sched = { ...p.sched, handoverAt: Math.min(p.sched.handoverAt, at), outEndsAt: at + beat + 0.02 };
+    return true;
   }
 
   private prepare(i: number): Promise<LoadedTrack> {
@@ -167,7 +228,15 @@ export class Conductor {
     if (!t) return Promise.reject(new Error("no such track"));
     let p = this.loaded.get(i);
     if (!p) {
-      p = this.host.loadTrack(t).then((track) => this.keylocked(t, track));
+      // The display waveform is computed here, in slices, a track ahead: in
+      // `Deck.load` it ran at the start of every transition and hitched the decks.
+      p = this.host
+        .loadTrack(t)
+        .then((track) => this.keylocked(t, track))
+        .then(async (track) => {
+          await waveformAsync(track.buffer).catch(() => {});
+          return track;
+        });
       // Its layers' loops render alongside (a whole track ahead of use).
       void p.then(() => this.prepareLayers(t)).catch(() => {});
       p.catch((e) => {
@@ -239,10 +308,20 @@ export class Conductor {
     for (let c = 0; c < b.numberOfChannels; c++) part.copyToChannel(b.getChannelData(c).subarray(s0, s1), c);
     const hostBeat = 60 / (host.bpm * host.rate);
     const rate = src.analysis.beat / (l.beatRatio * hostBeat);
-    const buffer = await shiftPitch(part, keylockSemitones(rate, l.keyShift));
+    const shifted = await shiftPitch(part, keylockSemitones(rate, l.keyShift));
     const a = a0 - s0 / b.sampleRate;
-    const bar = 4 * g.beat;
-    return { track: { ...src, buffer, analysis: { ...src.analysis, downbeat0: a - Math.floor(a / bar) * bar } }, a, len };
+    // The loop as its own seamless buffer (crossfaded wrap, see loop.ts),
+    // starting on its first downbeat: the loop deck loops it whole.
+    const buffer = loopBuffer(this.engine.ctx, shifted, a, len);
+    let gainDb = src.analysis.gainDb;
+    if (l.part === "vocal") {
+      // A sung hook alone is far quieter than the song it came from, and
+      // stems differ a lot: some hooks came in 8-10 dB under the host and
+      // were lost. Level the vocal itself to VOCAL_LUFS.
+      const v = measureLoudness({ numberOfChannels: 2, sampleRate: buffer.sampleRate, getChannelData: (c) => buffer.getChannelData(2 + c) });
+      if (v.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - v.lufs, 2 - v.peakDb));
+    }
+    return { track: { ...src, buffer, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len };
   }
 
   /**
@@ -281,15 +360,25 @@ export class Conductor {
     d.playLoop(t0, audio.a, audio.len, t1);
     d.echo(t1 - hostBeat, t1, hostBeat * 0.75);
     // The host makes room: its bass for a riff, its vocal for a vocal.
+    // Its mids dip into a pocket for the vocal, and its own singer ducks.
+    const pocket: Parameters<Deck["automate"]>[0] = [
+      { side: "out", target: "mid", at: t0 - hostBeat, value: 0 },
+      { side: "out", target: "mid", at: t0 - hostBeat, value: POCKET_DB, until: t0 },
+      { side: "out", target: "mid", at: t1, value: POCKET_DB },
+      { side: "out", target: "mid", at: t1, value: 0, until: t1 + hostBeat },
+    ];
     const hostMoves: Parameters<Deck["automate"]>[0] = vocal
-      ? host.hasStems
-        ? [
-            { side: "out", target: "vox", at: t0 - hostBeat, value: 1 },
-            { side: "out", target: "vox", at: t0 - hostBeat, value: 0.2, until: t0 },
-            { side: "out", target: "vox", at: t1, value: 0.2 },
-            { side: "out", target: "vox", at: t1, value: 1, until: t1 + hostBeat },
-          ]
-        : []
+      ? [
+          ...pocket,
+          ...(host.hasStems
+            ? ([
+                { side: "out", target: "vox", at: t0 - hostBeat, value: 1 },
+                { side: "out", target: "vox", at: t0 - hostBeat, value: 0.2, until: t0 },
+                { side: "out", target: "vox", at: t1, value: 0.2 },
+                { side: "out", target: "vox", at: t1, value: 1, until: t1 + hostBeat },
+              ] as const)
+            : []),
+        ]
       : [
           { side: "out", target: "low", at: t0, value: EQ_KILL_DB },
           { side: "out", target: "low", at: t1, value: 0 },
@@ -297,7 +386,7 @@ export class Conductor {
     host.automate(hostMoves);
     // Over a double drop both decks are playing: the incoming makes room too.
     const other = l.overMix && this.pending?.out === host ? this.pending.inn : null;
-    if (vocal && other?.hasStems) other.automate(hostMoves.filter((m) => m.target === "vox"));
+    if (vocal && other) other.automate(hostMoves.filter((m) => m.target === "mid" || (other.hasStems && m.target === "vox")));
     this.host.onEvent?.({ type: "layer", index, deck: d.id as LayerDeckId, layer: l });
   }
 
@@ -382,7 +471,14 @@ export class Conductor {
       }
       return;
     }
-    const tFrom = live.timeOfBar(next.trans.fromBar);
+    let tFrom = live.timeOfBar(next.trans.fromBar);
+    // Seeked or jumped past the planned exit: the move's times are in the
+    // past, and running it would fire all its automation at once. Leave
+    // on the next bar instead.
+    if (tFrom < now - 0.05) {
+      this.cutSoon(live, cur, next);
+      tFrom = live.timeOfBar(next.trans.fromBar);
+    }
     if (tFrom - now > LOOKAHEAD) return;
     const ready = this.loaded.get(this.index + 1);
     void ready?.then((track) => {
@@ -469,11 +565,12 @@ export class Conductor {
         t0,
         sched.handoverAt,
         (start) => {
-          const s = inn.source(inn.track!.buffer);
+          // Crossfaded wrap: a sung hook cut at the bar line clicked every loop.
+          const s = inn.source(loopBuffer(this.engine.ctx, inn.track!.buffer, a, len));
           s.loop = true;
-          s.loopStart = a;
-          s.loopEnd = a + len;
-          s.start(start, a);
+          s.loopStart = 0;
+          s.loopEnd = len;
+          s.start(start, 0);
           return [s];
         },
         { after: { pos: drop }, posFn: (t) => a + (((t - t0) * inn.rate) % len) },

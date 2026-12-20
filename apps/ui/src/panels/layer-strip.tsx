@@ -1,5 +1,6 @@
 import * as React from "react";
 import type { LayerDeckId } from "@selecta/engine";
+import { LoopWave } from "@/components/studio/waveform";
 import { onFrame } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { useSet } from "@/lib/set-store";
@@ -11,7 +12,7 @@ const KIND_LABEL = { callback: "Callback", tease: "Tease", anthem: "Anthem", too
 
 /**
  * The two loop decks under A/B: what each is layering (whose hook or riff,
- * and why), a 16-step cursor on its 4-bar loop, bars left, and a mute.
+ * and why), the loop itself with its playhead wrapping round, bars left, and a mute.
  * Idle decks stay as thin, quiet rows so the layout never jumps.
  */
 export function LayerStrip() {
@@ -26,7 +27,6 @@ export function LayerStrip() {
 function LayerSlot({ id, index }: { id: LayerDeckId; index: 0 | 1 }) {
   const slot = useSet((s) => s.layers[id]);
   const deck = getEngine().layers[index];
-  const steps = React.useRef<HTMLDivElement>(null);
   const left = React.useRef<HTMLSpanElement>(null);
   const [muted, setMuted] = React.useState(false);
   const color = LAYER_COLOR[id];
@@ -43,9 +43,6 @@ function LayerSlot({ id, index }: { id: LayerDeckId; index: 0 | 1 }) {
         }
         const lp = deck.loop;
         if (!deck.playing || !lp) return; // booked, not sounding yet
-        const step = Math.floor(((deck.position(t) - lp.a) / lp.len) * 16) % 16;
-        const cells = steps.current?.children;
-        if (cells) for (let i = 0; i < cells.length; i++) (cells[i] as HTMLElement).dataset.on = String(i === step);
         const barSec = (4 * (lp.len / lp.beats)) / deck.rate;
         if (left.current) left.current.textContent = Number.isFinite(deck.stopsAt) ? `${Math.ceil((deck.stopsAt - t) / barSec)} bars` : "";
       }),
@@ -79,15 +76,7 @@ function LayerSlot({ id, index }: { id: LayerDeckId; index: 0 | 1 }) {
           <span className="min-w-0 flex-1 truncate text-[12px] text-foreground">
             {l.title}
           </span>
-          <div ref={steps} className="flex shrink-0 gap-px" aria-hidden>
-            {Array.from({ length: 16 }, (_, i) => (
-              <span
-                key={i}
-                className={cn("h-3 w-1 rounded-[1px] bg-muted data-[on=true]:bg-[var(--slot)]", i % 4 === 0 && "h-3.5")}
-                style={{ ["--slot" as string]: color }}
-              />
-            ))}
-          </div>
+          <LoopWave deck={deck} color={color} className="h-6 w-32 shrink-0" />
           <span ref={left} className="shrink-0 text-right font-mono text-[11px] tabular-nums text-muted-foreground" />
           <button
             type="button"

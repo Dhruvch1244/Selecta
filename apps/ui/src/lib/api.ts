@@ -34,6 +34,8 @@ export interface PlanOptions {
   smooth?: boolean;
   turntablism?: boolean;
   noAi?: boolean;
+  /** The instant rules draft played while Claude plans (rules only, not saved). */
+  draft?: boolean;
 }
 
 export const inTauri = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

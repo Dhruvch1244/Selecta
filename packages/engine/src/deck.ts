@@ -5,7 +5,8 @@
 import type { Analysis } from "@selecta/protocol";
 import { type BaseLine, type GridSpec, barOfPos, nextGrid, posAt, posOfBar, timeOfPos } from "./grid";
 import { type MeterState, newMeter, stepMeter } from "./meter";
-import { computeWaveform, type Waveform } from "./waveform";
+import { type Waveform, waveformOf } from "./waveform";
+import { loopBuffer } from "./loop";
 import type { Move, Target } from "./schedule";
 
 export type DeckId = "A" | "B";
@@ -214,8 +215,7 @@ export class Deck {
     this.busyUntil = 0;
     this.ov = null;
     this.loop = null;
-    const chans = Array.from({ length: Math.min(4, track.buffer.numberOfChannels) }, (_, i) => track.buffer.getChannelData(i));
-    this.wave = computeWaveform(chans, track.buffer.sampleRate);
+    this.wave = waveformOf(track.buffer);
     this.base = { t: this.ctx.currentTime, pos: posOfBar(this.gridOrThrow(), track.analysis.startBar), rate: 1 };
     this.stoppedAt = this.ctx.currentTime;
     // Loudness normalisation from analysis; the trim knob adds on top.
@@ -440,11 +440,13 @@ export class Deck {
     const pos0 = this.loop ? this.position(at) : posAt(this.base, at);
     const a = g.downbeat0 + Math.round((pos0 - g.downbeat0) / g.beat) * g.beat;
     const len = beats * g.beat;
-    const s = this.source(t.buffer);
+    // Its own buffer with the wrap crossfaded (see loop.ts): a native loop
+    // on the track clicked on every wrap.
+    const s = this.source(loopBuffer(this.ctx, t.buffer, a, len));
     s.loop = true;
-    s.loopStart = a;
-    s.loopEnd = a + len;
-    s.start(at, a);
+    s.loopStart = 0;
+    s.loopEnd = len;
+    s.start(at, 0);
     swap(s);
     const rate = this.base.rate;
     this.loop = { a, len, beats };
@@ -463,15 +465,15 @@ export class Deck {
     if (!t) return;
     this.stop();
     const when = Math.max(at, this.ctx.currentTime);
-    const s = this.source(t.buffer);
+    const s = this.source(loopBuffer(this.ctx, t.buffer, a, len));
     s.loop = true;
-    s.loopStart = a;
-    s.loopEnd = a + len;
+    s.loopStart = 0;
+    s.loopEnd = len;
     this.vca.gain.cancelScheduledValues(when);
     this.vca.gain.setValueAtTime(0, when);
     this.vca.gain.linearRampToValueAtTime(1, when + DECLICK);
     // Started from where the loop would be at `when` (late scheduling keeps phase).
-    s.start(when, a + (((when - at) * this.base.rate) % len));
+    s.start(when, ((when - at) * this.base.rate) % len);
     s.onended = () => {
       if (this.src === s) {
         this.src = null;
@@ -571,13 +573,47 @@ export class Deck {
     }
   }
 
+  /**
+   * Drop whatever automation is still to come from `at` and glide every
+   * mixer control to neutral over `len` seconds (0: step), holding the
+   * value each one has at `at` so nothing jumps. A skip uses it to finish a
+   * transition early; `fadeOutBy` instead takes the fader to silence.
+   */
+  settle(at: number, len: number, opts: { fadeOutBy?: number } = {}): void {
+    const t = Math.max(at, this.ctx.currentTime);
+    const hold = (p: AudioParam) => {
+      // cancelAndHoldAtTime keeps a ramp's value at `t`; older engines lack it.
+      const c = (p as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam }).cancelAndHoldAtTime;
+      if (c) c.call(p, t);
+      else {
+        p.cancelScheduledValues(t);
+        p.setValueAtTime(p.value, t);
+      }
+    };
+    const glide = (p: AudioParam, v: number, exp = false) => {
+      hold(p);
+      if (len <= 0) p.setValueAtTime(v, t + 0.001);
+      else if (exp) p.exponentialRampToValueAtTime(v, t + len);
+      else p.linearRampToValueAtTime(v, t + len);
+    };
+    for (const b of ["low", "mid", "high"] as const) glide(this.eq[b].gain, 1);
+    glide(this.filterHp.frequency, 10, true);
+    glide(this.filterLp.frequency, 22000, true);
+    glide(this.stem.vox.gain, 1);
+    glide(this.stem.inst.gain, 1);
+    hold(this.fader.gain);
+    if (opts.fadeOutBy !== undefined) this.fader.gain.linearRampToValueAtTime(0, Math.max(t + 0.01, opts.fadeOutBy));
+    else if (len <= 0) this.fader.gain.setValueAtTime(1, t + 0.001);
+    else this.fader.gain.linearRampToValueAtTime(1, t + len);
+  }
+
   /** Apply scheduled moves from a transition schedule (see schedule.ts). */
   automate(moves: Move[]): void {
     for (const m of [...moves].sort((a, b) => a.at - b.at)) {
       const p = this.param(m.target);
       const at = Math.max(m.at, this.ctx.currentTime);
       // EQ moves are written in dB (schedule.ts); the isolator bands take linear gain.
-      const v = m.target === "low" || m.target === "high" ? dbToGain(m.value) : m.value;
+      const v = m.target === "low" || m.target === "mid" || m.target === "high" ? dbToGain(m.value) : m.value;
       // A ramp starts from the previous event; schedules always place an
       // explicit step at the ramp's start. (Re-anchoring at `p.value` here used
       // to override that step with the value in force *now*, which silently
@@ -608,6 +644,8 @@ export class Deck {
         return this.stem.inst.gain;
       case "low":
         return this.eq.low.gain;
+      case "mid":
+        return this.eq.mid.gain;
       case "high":
         return this.eq.high.gain;
       case "hp":

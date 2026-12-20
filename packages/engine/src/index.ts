@@ -3,7 +3,7 @@ export { Deck, EQ_KILL_DB, type Band, type DeckId, type LayerDeckId, type Loaded
 export { alignLag, buildStemChannels, stemBuffer } from "./stems";
 export * from "./grid";
 export * from "./meter";
-export { computeWaveform, type Waveform } from "./waveform";
+export { computeWaveform, waveformAsync, waveformOf, type Waveform } from "./waveform";
 export { Conductor, type ConductorEvent, type ConductorHost } from "./conductor";
 export { scheduleTransition, KILL_DB, type Move, type TransitionSchedule } from "./schedule";
 export { outputCheck, selfTest, type SelfTestResult } from "./selftest";
@@ -11,4 +11,4 @@ export { loadLimiter } from "./engine";
 export { dbToGain } from "./deck";
 export { fire, FAMILIES, type FxContext, type FireOptions } from "./fx";
 export { keylockSemitones, shiftPitch } from "./keylock";
-export { BOOST_PEAK_CEIL_DB, measureLoudness, normGain, TARGET_LUFS } from "./loudness";
+export { BOOST_PEAK_CEIL_DB, MAX_BOOST_DB, measureLoudness, measureLoudnessAsync, normGain, runSliced, TARGET_LUFS } from "./loudness";

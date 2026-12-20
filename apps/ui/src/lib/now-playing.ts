@@ -87,8 +87,9 @@ export function startNowPlaying(): () => void {
     const set = useSet.getState();
     const app = useApp.getState();
     if (set.playing) {
+      // "previous" used to stop the whole set; a set only goes forward.
       if (e.payload === "next") set.skip();
-      else if (e.payload !== "play") set.stop();
+      else if (e.payload === "stop" || e.payload === "pause" || e.payload === "playpause") set.stop();
       return;
     }
     const id = leadDeck() ?? (getEngine().decks.A.track ? "A" : null);

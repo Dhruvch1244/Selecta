@@ -5,7 +5,7 @@
 
 import type { Transition, TransitionKind } from "@selecta/protocol";
 
-export type Target = "fader" | "low" | "high" | "hp" | "lp" | "vox" | "inst";
+export type Target = "fader" | "low" | "mid" | "high" | "hp" | "lp" | "vox" | "inst";
 export type Side = "out" | "in";
 
 export interface Move {
@@ -33,6 +33,14 @@ export interface TransitionSchedule {
 }
 
 export const KILL_DB = -40;
+/**
+ * The "vocal pocket": how far the bed's mids (250 Hz-2.5 kHz, where a voice
+ * lives) dip while another track's vocal sings over it. A full-level bed
+ * buried acapellas and mashup vocals ("vocals are quite low at times");
+ * -4 dB on the bed reads as the vocal coming forward by about as much,
+ * without the bed sounding thin.
+ */
+export const POCKET_DB = -4;
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
 
@@ -105,6 +113,9 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("in", "vox", tEnter, 0);
       m("in", "vox", tEnter, 1, tEnter + beatSec);
       m("in", "inst", swap, 1);
+      // The bed makes room for the acapella.
+      m("out", "mid", tEnter, 0);
+      m("out", "mid", tEnter, POCKET_DB, tEnter + beatSec);
       m("out", "fader", swap - 0.004, 1);
       m("out", "fader", swap - 0.004, 0, swap);
       return {
@@ -125,6 +136,9 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("in", "fader", tEnter, 1, tEnter + Math.max(beatSec, Math.min(4 * barSec, (drop - tEnter) * 0.5)));
       m("in", "low", tEnter, KILL_DB);
       const bassAt = Math.max(drop, tEnd - 4 * barSec);
+      // The outgoing (beat, bass, no vocal) makes room for the incoming's vocal.
+      m("out", "mid", drop, 0);
+      m("out", "mid", drop, POCKET_DB, drop + beatSec);
       m("out", "low", bassAt, KILL_DB);
       m("in", "low", bassAt, 0);
       m("out", "fader", bassAt, 1);

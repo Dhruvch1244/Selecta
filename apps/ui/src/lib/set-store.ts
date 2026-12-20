@@ -90,8 +90,22 @@ export const useSet = create<SetState>((set, get) => {
       if (get().planning) return;
       set({ planning: true, error: null, progress: [] });
       const unlisten = await listen<string>("plan-progress", (e) => set((s) => ({ progress: [...s.progress, e.payload] }))).catch(() => () => {});
+      const seeded = { ...opts, ...(reroll ? { seed: Date.now() } : {}) };
+      // Claude takes a while (and sometimes fails): put an instant rules draft
+      // on screen first, playable at once; the curated plan takes over from it.
+      let curated = false;
+      if (!opts.noAi && !get().playing) {
+        void api
+          .aiStatus()
+          .then((ai) => (ai.available ? api.planSet(prompt, { ...seeded, draft: true }) : null))
+          .then((d) => {
+            if (d && !curated && get().planning && !get().playing) set({ plan: d, draft: true, index: 0 });
+          })
+          .catch(() => {});
+      }
       try {
-        let plan = await api.planSet(prompt, { ...opts, ...(reroll ? { seed: Date.now() } : {}) });
+        let plan = await api.planSet(prompt, seeded);
+        curated = true;
         if (get().draft && get().playing && conductor?.plan) plan = (await spliceIntoPlaying(plan)) ?? conductor.plan;
         set({ plan, draft: false, index: get().playing ? get().index : 0 });
         // Separate this set's stems first, so its mashup moves have their vocals in time.
@@ -99,7 +113,11 @@ export const useSet = create<SetState>((set, get) => {
         useApp.getState().setStatus(`${plan.title}: ${plan.tracks.length} tracks, about ${Math.round(plan.estTotalSec / 60)} min.`);
         void get().refreshRecent();
       } catch (e) {
-        set({ error: e instanceof Error ? e.message : String(e) });
+        curated = true;
+        const msg = e instanceof Error ? e.message : String(e);
+        // A failed curation leaves the draft standing: it is a whole set already.
+        if (get().draft) useApp.getState().setStatus(`Claude couldn't curate this one (${msg}); keeping the rules draft.`);
+        else set({ error: msg });
       } finally {
         unlisten();
         set({ planning: false, draft: false });
@@ -133,7 +151,15 @@ export const useSet = create<SetState>((set, get) => {
       set({ playing: false, leadDeck: null });
       for (const id of ["A", "B"] as const) useApp.setState((s) => ({ decks: { ...s.decks, [id]: { ...s.decks[id], playing: false } } }));
     },
-    skip: () => void conductor?.skip(),
+    skip: () => {
+      const status = useApp.getState().setStatus;
+      void conductor?.skip().then((r) => {
+        if (r === "rushed") status("Skipping: finishing this transition on the next bar.");
+        else if (r === "soon") status("The next transition is only a few bars away; letting it play.");
+        else if (r === "cut") status("Skipping: echo out on the next bar.");
+        else if (r === "busy") status("Already on the way to the next track.");
+      });
+    },
   };
 });
 

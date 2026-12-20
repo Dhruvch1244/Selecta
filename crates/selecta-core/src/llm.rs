@@ -77,7 +77,13 @@ pub fn ask(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<String, St
     if cfg.provider != "claude" {
         return Err("AI is off".into());
     }
-    let dir = std::env::temp_dir().join(format!("selecta-ai-{}-{}", std::process::id(), Instant::now().elapsed().as_nanos()));
+    // A unique directory per call. It used to be named from
+    // `Instant::now().elapsed()` (always ~0), so two calls at once (set
+    // planning while the library is being tagged) shared one directory, and
+    // the first to finish deleted it under the other: a "random" failure.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("selecta-ai-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut child = Command::new(&cfg.binary)
         .args(["-p", "--model", &cfg.model, "--output-format", "text", "--disallowedTools", DISALLOWED])
@@ -122,9 +128,52 @@ pub fn parse_json(text: &str) -> Option<serde_json::Value> {
     None
 }
 
+/// The next model to try when `model` fails: a different one, so a model
+/// that's overloaded or rate-limited isn't asked again straight away.
+pub fn fallback_model(model: &str) -> &'static str {
+    match model {
+        "opus" => "sonnet",
+        "sonnet" => "opus",
+        _ => "sonnet",
+    }
+}
+
+/// Failures worth another try (as opposed to "not installed" or "AI is off").
+fn retryable(e: &str) -> bool {
+    !(e.starts_with("couldn't start") || e == "AI is off")
+}
+
+/// Ask for JSON and get JSON, or an error after up to three tries:
+/// 1. the prompt on the user's model;
+/// 2. if the reply wasn't JSON, the same model again with the bad reply and
+///    a "JSON only" repair note (models sometimes answer in prose or cut the
+///    object short);
+/// 3. if the call itself failed (overloaded, rate-limited, timed out), once
+///    more on the fallback model, with half the time.
+///
+/// Every caller still has the rules to fall back on; this only makes "Claude
+/// sometimes fails" rare.
 fn ask_json(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<serde_json::Value, String> {
-    let reply = ask(cfg, prompt, timeout)?;
-    parse_json(&reply).ok_or_else(|| "the reply wasn't JSON".to_string())
+    match ask(cfg, prompt, timeout) {
+        Ok(reply) => {
+            if let Some(v) = parse_json(&reply) {
+                return Ok(v);
+            }
+            let cut: String = reply.chars().take(4000).collect();
+            let repair = format!(
+                "{prompt}\n\n---\nYour previous reply could not be parsed as JSON:\n{cut}\n---\nReply again with ONLY the JSON, complete and valid, no prose and no code fences."
+            );
+            let again = ask(cfg, &repair, timeout)?;
+            parse_json(&again).ok_or_else(|| "the reply wasn't JSON (twice)".to_string())
+        }
+        Err(e) if retryable(&e) => {
+            let alt = AiConfig { model: fallback_model(&cfg.model).into(), ..cfg.clone() };
+            std::thread::sleep(Duration::from_millis(1500));
+            let reply = ask(&alt, prompt, timeout / 2).map_err(|e2| format!("{e}; {} also failed: {e2}", alt.model))?;
+            parse_json(&reply).ok_or_else(|| format!("{e}; {}'s reply wasn't JSON", alt.model))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 // ---------- intent ----------
@@ -499,6 +548,53 @@ pub(crate) mod tests {
         assert!(ask(&missing, "hi", Duration::from_secs(5)).is_err());
         let off = AiConfig { provider: "off".into(), ..Default::default() };
         assert!(ask(&off, "hi", Duration::from_secs(5)).is_err());
+    }
+
+    /// A fake `claude` that replies `first` on its first call and `then` after (a counter file).
+    fn fake_claude_seq(name: &str, first: &str, then: &str) -> AiConfig {
+        let dir = std::env::temp_dir().join(format!("selecta-fake-seq-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("claude");
+        let count = dir.join("n");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\ncat > /dev/null\nif [ -f '{c}' ]; then cat <<'EOF'\n{then}\nEOF\nelse touch '{c}'; cat <<'EOF'\n{first}\nEOF\nfi\n",
+                c = count.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        AiConfig { binary: bin.to_string_lossy().into(), ..Default::default() }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_prose_reply_is_repaired_by_asking_again() {
+        let cfg = fake_claude_seq("repair", "Sure! Here's the set you asked for, it's great.", r#"{"ok": 1}"#);
+        assert_eq!(ask_json(&cfg, "hi", Duration::from_secs(5)).unwrap()["ok"], 1);
+        // Not installed: no retries, just the error.
+        let missing = AiConfig { binary: "/nonexistent/claude".into(), ..Default::default() };
+        assert!(ask_json(&missing, "hi", Duration::from_secs(5)).is_err());
+        assert_eq!(fallback_model("opus"), "sonnet");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn concurrent_calls_dont_share_a_directory() {
+        let cfg = fake_claude(r#"{"ok": true}"#);
+        let hs: Vec<_> = (0..6)
+            .map(|_| {
+                let c = cfg.clone();
+                std::thread::spawn(move || ask(&c, "hi", Duration::from_secs(10)).is_ok())
+            })
+            .collect();
+        assert!(hs.into_iter().all(|h| h.join().unwrap()));
     }
 
     #[test]
