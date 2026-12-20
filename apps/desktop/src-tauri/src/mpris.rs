@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use serde::Deserialize;
 use zbus::object_server::SignalEmitter;
-use zbus::{ObjectPath, OwnedVariant, Variant};
 use zbus::{connection, interface, Connection};
+use zbus::{ObjectPath, OwnedVariant, Variant};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 
