@@ -14,6 +14,7 @@ pub mod layers;
 pub mod library;
 pub mod llm;
 pub mod planner;
+pub mod record;
 pub mod stems;
 
 #[derive(Debug, thiserror::Error)]

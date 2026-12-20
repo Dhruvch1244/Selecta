@@ -48,7 +48,37 @@ async function installRealLibrary(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Recording in the browser keeps the PCM in memory as `window.__recording`
+ * (blocks of interleaved 16-bit stereo, plus the tracklist), so a CDP test
+ * can measure exactly what the app recorded.
+ */
+function recordingHandlers(): Record<string, (args: Record<string, unknown>) => unknown> {
+  type Rec = { rate: number; title: string; blocks: Int16Array[]; entries: unknown[]; done: boolean };
+  const w = window as unknown as { __recording?: Rec };
+  return {
+    record_start: (a) => {
+      w.__recording = { rate: Number(a.rate), title: String(a.title), blocks: [], entries: [], done: false };
+      return `/mock/Selecta Recordings/${String(a.title)}.wav`;
+    },
+    record_chunk: (a) => {
+      const b = a as unknown as Uint8Array;
+      w.__recording?.blocks.push(new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
+      return null;
+    },
+    record_stop: (a) => {
+      const r = w.__recording;
+      if (!r) throw new Error("not recording");
+      r.entries = a.entries as unknown[];
+      r.done = true;
+      const frames = r.blocks.reduce((n, b) => n + b.length / 2, 0);
+      return { wav: `/mock/Selecta Recordings/${r.title}.wav`, tracklist: `/mock/Selecta Recordings/${r.title}.txt`, seconds: frames / r.rate };
+    },
+  };
+}
+
 function install(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
+  Object.assign(handlers, recordingHandlers());
   Object.assign(window, {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
@@ -116,16 +146,5 @@ export async function installMockBackend(): Promise<void> {
     set_get: () => plan,
     set_delete: () => null,
   };
-  Object.assign(window, {
-    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
-    __TAURI_INTERNALS__: {
-      invoke: async (cmd: string, args: Record<string, unknown> = {}) => {
-        const h = handlers[cmd];
-        if (!h) throw new Error(`mock backend: no handler for ${cmd}`);
-        return h(args);
-      },
-      convertFileSrc: (p: string) => p,
-      transformCallback: () => 0,
-    },
-  });
+  install(handlers);
 }

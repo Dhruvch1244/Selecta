@@ -66,6 +66,10 @@ export class Deck {
   private readonly filterHp: BiquadFilterNode;
   private readonly filterLp: BiquadFilterNode;
   readonly fader: GainNode;
+  /** Crossfader gain, after the channel fader (the engine sets it from the crossfader position). */
+  readonly xfade: GainNode;
+  /** Headphone cue: pre-fader, post-EQ/filter, as on a club mixer (0 = off; the engine wires it to the cue bus). */
+  readonly cueSend: GainNode;
   private readonly echoSend: GainNode;
   private readonly echoDelay: DelayNode;
   private readonly analyser: AnalyserNode;
@@ -146,7 +150,11 @@ export class Deck {
     this.slotOut = ctx.createGain();
     this.tail = ctx.createGain();
     this.bandSum.connect(this.filterHp).connect(this.filterLp).connect(this.slotIn);
-    this.slotIn.connect(this.slotDry).connect(this.slotOut).connect(this.fader).connect(out);
+    this.xfade = ctx.createGain();
+    this.cueSend = ctx.createGain();
+    this.cueSend.gain.value = 0;
+    this.slotIn.connect(this.slotDry).connect(this.slotOut).connect(this.fader).connect(this.xfade).connect(out);
+    this.slotOut.connect(this.cueSend);
     this.tail.connect(out);
     this.fader.connect(this.analyser);
     // Echo send taps pre-fader and returns straight to the mix bus, so an

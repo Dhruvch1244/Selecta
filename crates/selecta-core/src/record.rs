@@ -1,0 +1,190 @@
+//! Set recording: the master mix streamed to a 16-bit WAV as it plays, plus
+//! a tracklist (CUE sheet and plain text) written when the recording stops.
+//!
+//! The header is written with placeholder sizes and patched on `finish`, so a
+//! crash mid-set still leaves the audio on disk (most players read a WAV whose
+//! sizes are 0 by streaming to the end of the file).
+
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::Result;
+
+/// Folder name recordings go in, under the user's music folder. The library
+/// scan skips it, so recorded sets never show up as tracks.
+pub const RECORDINGS_DIR: &str = "Selecta Recordings";
+
+pub struct WavWriter {
+    out: BufWriter<File>,
+    path: PathBuf,
+    channels: u16,
+    rate: u32,
+    frames: u64,
+}
+
+impl WavWriter {
+    pub fn create(path: &Path, rate: u32, channels: u16) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut out = BufWriter::new(File::create(path)?);
+        write_header(&mut out, rate, channels, 0)?;
+        Ok(Self { out, path: path.to_path_buf(), channels, rate, frames: 0 })
+    }
+
+    /// Append interleaved little-endian 16-bit samples (raw bytes, as sent
+    /// over IPC). A trailing partial frame is dropped.
+    pub fn append_bytes(&mut self, bytes: &[u8]) -> Result<()> {
+        let frame = 2 * self.channels as usize;
+        let n = bytes.len() / frame * frame;
+        self.out.write_all(&bytes[..n])?;
+        self.frames += (n / frame) as u64;
+        Ok(())
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.frames as f64 / self.rate as f64
+    }
+
+    /// Patch the header sizes and close the file.
+    pub fn finish(mut self) -> Result<PathBuf> {
+        self.out.flush()?;
+        let data = self.frames * 2 * self.channels as u64;
+        let mut f = self.out.into_inner().map_err(|e| e.into_error())?;
+        f.seek(SeekFrom::Start(0))?;
+        let mut w = BufWriter::new(&mut f);
+        write_header(&mut w, self.rate, self.channels, data.min(u32::MAX as u64 - 36) as u32)?;
+        w.flush()?;
+        Ok(self.path)
+    }
+}
+
+fn write_header(w: &mut impl Write, rate: u32, channels: u16, data: u32) -> Result<()> {
+    let block = channels * 2;
+    w.write_all(b"RIFF")?;
+    w.write_all(&(36 + data).to_le_bytes())?;
+    w.write_all(b"WAVEfmt ")?;
+    w.write_all(&16u32.to_le_bytes())?;
+    w.write_all(&1u16.to_le_bytes())?; // PCM
+    w.write_all(&channels.to_le_bytes())?;
+    w.write_all(&rate.to_le_bytes())?;
+    w.write_all(&(rate * block as u32).to_le_bytes())?;
+    w.write_all(&block.to_le_bytes())?;
+    w.write_all(&16u16.to_le_bytes())?;
+    w.write_all(b"data")?;
+    w.write_all(&data.to_le_bytes())?;
+    Ok(())
+}
+
+/// One entry of a recorded set's tracklist.
+#[derive(Serialize, Deserialize, TS, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TracklistEntry {
+    /// Seconds from the start of the recording.
+    pub at: f64,
+    pub artist: String,
+    pub title: String,
+    /// How it came in (transition kind), if known.
+    pub how: Option<String>,
+}
+
+fn stamp(at: f64) -> String {
+    let s = at.max(0.0);
+    format!("{:02}:{:02}", (s / 60.0) as u64, (s % 60.0) as u64)
+}
+
+/// CUE sheet for the WAV: lets players and Mixcloud-style uploads show track changes.
+pub fn cue_sheet(wav: &Path, title: &str, entries: &[TracklistEntry]) -> String {
+    let file = wav.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let q = |s: &str| s.replace('"', "'");
+    let mut s = format!("PERFORMER \"Selecta\"\nTITLE \"{}\"\nFILE \"{}\" WAVE\n", q(title), q(&file));
+    for (i, e) in entries.iter().enumerate() {
+        let at = e.at.max(0.0);
+        let (m, sec) = ((at / 60.0) as u64, at % 60.0);
+        let frames = ((sec.fract()) * 75.0) as u64; // CUE frames: 1/75 s
+        s += &format!(
+            "  TRACK {:02} AUDIO\n    TITLE \"{}\"\n    PERFORMER \"{}\"\n    INDEX 01 {:02}:{:02}:{:02}\n",
+            i + 1,
+            q(&e.title),
+            q(&e.artist),
+            m,
+            sec as u64,
+            frames
+        );
+    }
+    s
+}
+
+/// Plain tracklist ("00:00 Artist - Title"), ready to paste under a mix.
+pub fn tracklist_text(title: &str, entries: &[TracklistEntry]) -> String {
+    let mut s = format!("{title}\n\n");
+    for e in entries {
+        s += &format!("{} {} - {}", stamp(e.at), e.artist, e.title);
+        if let Some(h) = e.how.as_deref().filter(|h| !h.is_empty() && *h != "start") {
+            s += &format!("  ({})", h.replace('_', " "));
+        }
+        s.push('\n');
+    }
+    s
+}
+
+/// A file name safe on every OS from a set title and a timestamp.
+pub fn file_stem(title: &str, when: &str) -> String {
+    let clean: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.is_empty() {
+        format!("Selecta {when}")
+    } else {
+        format!("Selecta {when} {}", clean.chars().take(60).collect::<String>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_header_is_patched_with_the_real_sizes() {
+        let dir = std::env::temp_dir().join(format!("selecta-rec-{}", std::process::id()));
+        let path = dir.join("t.wav");
+        let mut w = WavWriter::create(&path, 48000, 2).unwrap();
+        let frame: Vec<u8> = [1000i16, -1000].iter().flat_map(|s| s.to_le_bytes()).collect();
+        let mut bytes = Vec::new();
+        for _ in 0..480 {
+            bytes.extend_from_slice(&frame);
+        }
+        bytes.push(7); // partial frame: dropped
+        w.append_bytes(&bytes).unwrap();
+        assert!((w.seconds() - 0.01).abs() < 1e-9);
+        w.finish().unwrap();
+        let f = std::fs::read(&path).unwrap();
+        assert_eq!(f.len(), 44 + 480 * 4);
+        assert_eq!(&f[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(f[4..8].try_into().unwrap()), 36 + 480 * 4);
+        assert_eq!(u32::from_le_bytes(f[24..28].try_into().unwrap()), 48000);
+        assert_eq!(u32::from_le_bytes(f[40..44].try_into().unwrap()), 480 * 4);
+        assert_eq!(i16::from_le_bytes([f[44], f[45]]), 1000);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn tracklists_carry_timestamps() {
+        let e = vec![
+            TracklistEntry { at: 0.0, artist: "A".into(), title: "One".into(), how: Some("start".into()) },
+            TracklistEntry { at: 125.5, artist: "B \"x\"".into(), title: "Two".into(), how: Some("double_drop".into()) },
+        ];
+        let t = tracklist_text("Set", &e);
+        assert!(t.contains("00:00 A - One\n"));
+        assert!(t.contains("02:05 B \"x\" - Two  (double drop)"));
+        let c = cue_sheet(Path::new("/x/rec.wav"), "Set", &e);
+        assert!(c.contains("FILE \"rec.wav\" WAVE"));
+        assert!(c.contains("INDEX 01 02:05:37"));
+        assert!(c.contains("PERFORMER \"B 'x'\""));
+        assert_eq!(file_stem("DnB / Rapid: fire!", "2026-12-20 1200"), "Selecta 2026-12-20 1200 DnB Rapid fire");
+    }
+}

@@ -9,6 +9,7 @@
 // after the effect (and its tail) has finished.
 
 import type { Deck } from "./deck";
+import { loopBuffer } from "./loop";
 
 export interface FxContext {
   ctx: BaseAudioContext;
@@ -94,6 +95,10 @@ function insert(fx: FxContext, deck: Deck, t0: number, t1: number, build: (input
   const { ctx } = fx;
   const input = ctx.createGain();
   const wet = ctx.createGain();
+  // Closed until the window: a gain is 1 until its first event, and effects
+  // are scheduled ~1 s ahead, so the effect used to play over the dry track
+  // (+6 dB, then squashed by the limiter) for that whole lookahead.
+  wet.gain.value = 0;
   wet.gain.setValueAtTime(0, Math.max(ctx.currentTime, t0 - 0.006));
   wet.gain.linearRampToValueAtTime(1, t0);
   wet.gain.setValueAtTime(1, t1 - 0.006);
@@ -110,6 +115,7 @@ function insert(fx: FxContext, deck: Deck, t0: number, t1: number, build: (input
 function send(fx: FxContext, deck: Deck, t0: number, close: number, tailSecs: number, level: number, build: (input: AudioNode, keep: AudioNode[]) => AudioNode): boolean {
   const { ctx } = fx;
   const tap = ctx.createGain();
+  tap.gain.value = 0; // closed until t0 (see insert)
   tap.gain.setValueAtTime(0, Math.max(ctx.currentTime, t0 - 0.005));
   tap.gain.linearRampToValueAtTime(level, t0);
   tap.gain.setValueAtTime(level, close);
@@ -151,20 +157,30 @@ function loop(deck: Deck, t0: number, t1: number, lenBeats: number, gate = 0): b
     t0,
     t1,
     (a, b, p0) => {
-      const s = deck.source(tr.buffer);
+      // Its own crossfaded loop buffer (loop.ts): a native loop on the track
+      // clicked on every repeat, 16 times a beat at the end of a roll.
+      const s = deck.source(loopBuffer(deck.input.context, tr.buffer, p0, L));
       s.loop = true;
-      s.loopStart = p0;
-      s.loopEnd = p0 + L;
-      s.start(a, p0);
+      s.loopStart = 0;
+      s.loopEnd = L;
+      s.start(a, 0);
       if (gate) {
-        // Stutter: chop each repetition with a short gap.
+        // Stutter: chop each repetition with a short gap, with ramps on both
+        // edges (a gain step mid-waveform is a click).
         const per = L / deck.rate;
         const g = deck.input.context.createGain();
+        // Start silent: a gain is 1 until its first event, and the source can
+        // begin a sample before that event (float rounding of the start time).
+        g.gain.value = 0;
         s.disconnect();
         s.connect(g).connect(deck.input);
+        const ramp = Math.min(0.003, per * gate * 0.25);
+        g.gain.setValueAtTime(0, a);
         for (let t = a; t < b; t += per) {
-          g.gain.setValueAtTime(1, t);
-          g.gain.setValueAtTime(0, t + per * gate);
+          g.gain.setValueAtTime(0, t);
+          g.gain.linearRampToValueAtTime(1, t + ramp);
+          g.gain.setValueAtTime(1, t + per * gate - ramp);
+          g.gain.linearRampToValueAtTime(0, t + per * gate);
         }
       }
       return [s];
@@ -189,14 +205,31 @@ const F: Record<string, Impl> = {
     const total = o.t1 - o.t0;
     const ok = o.deck.override(o.t0, o.t1, (a, _b, p0) => {
       let t = a;
+      const ctx = o.deck.input.context;
+      // 8 ms: the rising high-pass (resonant) rings on a sharper corner.
+      const x = 0.008;
       return steps.map(([len, share]) => {
-        const s = o.deck.source(tr.buffer);
+        // Crossfaded loop buffers (no click per repeat) and a few ms of
+        // overlap between steps (no step where one loop hands to the next).
+        const L = len * tr.analysis.beat;
+        const s = o.deck.source(loopBuffer(ctx, tr.buffer, p0, L));
+        const g = ctx.createGain();
+        // Silent until its first event (a source can start a sample early, by rounding).
+        g.gain.value = t === a ? 1 : 0;
+        s.disconnect();
+        s.connect(g).connect(o.deck.input);
         s.loop = true;
-        s.loopStart = p0;
-        s.loopEnd = p0 + len * tr.analysis.beat;
-        s.start(t, p0);
-        s.stop(t + share * total);
-        t += share * total;
+        s.loopStart = 0;
+        s.loopEnd = L;
+        const end = t + share * total;
+        const first = t === a;
+        g.gain.setValueAtTime(first ? 1 : 0, t);
+        if (!first) g.gain.linearRampToValueAtTime(1, t + x);
+        g.gain.setValueAtTime(1, end);
+        g.gain.linearRampToValueAtTime(0, end + x);
+        s.start(t, 0);
+        s.stop(end + x);
+        t = end;
         return s;
       });
     }, { posFn: (_t, p0) => p0 });
@@ -226,12 +259,19 @@ const F: Record<string, Impl> = {
     const pats: Record<string, string> = { trance: "x.x.x.x.x.x.x.x.", half: "xxxxxxxx........", offbeat: "..x...x...x...x.", chop: "x.xx.x.xx.x.xxx." };
     const pat = pats[o.param] ?? pats.trance!;
     const g = fx.ctx.createGain();
+    g.gain.value = 0;
     const step = (4 * o.beat) / pat.length;
     let n = 0;
+    // Each open step ramps in and out over a few ms: a gain step mid-waveform
+    // is a click, and a trance gate is 16 of them a bar.
+    const ramp = Math.min(0.004, step * 0.1);
+    g.gain.setValueAtTime(0, o.t0);
     for (let t = o.t0; t < o.t1 - 1e-4; t += step, n++) {
-      const on = pat[n % pat.length] === "x" ? 1 : 0;
-      g.gain.setValueAtTime(on, t);
-      if (on) g.gain.setTargetAtTime(0, t + step * 0.75, 0.004);
+      if (pat[n % pat.length] !== "x") continue;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(1, t + ramp);
+      g.gain.setValueAtTime(1, t + step * 0.75 - ramp);
+      g.gain.linearRampToValueAtTime(0, t + step * 0.75);
     }
     i.connect(g);
     k.push(g);

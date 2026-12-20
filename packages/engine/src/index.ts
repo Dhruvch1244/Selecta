@@ -1,4 +1,4 @@
-export { Engine } from "./engine";
+export { Engine, interleave16, xfGain, type XfAssign, type XfCurve } from "./engine";
 export { Deck, EQ_KILL_DB, type Band, type AnyDeckId, DECK_IDS, type DeckId, type LayerDeckId, type LoadedTrack, type Stem } from "./deck";
 export { alignLag, buildStemChannels, stemBuffer } from "./stems";
 export * from "./grid";

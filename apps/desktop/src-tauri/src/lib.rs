@@ -22,6 +22,7 @@ use selecta_core::jobs::{GroupProgress, Priority, Scheduler};
 use selecta_core::library::{Library, ScanReport, SetSummary, TrackSummary};
 use selecta_core::llm::{self, AiConfig, AiStatus};
 use selecta_core::planner::{self, SetPlan};
+use selecta_core::record;
 use selecta_core::stems::{self, Separator, StemPaths, StemQueue, StemsStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -94,6 +95,64 @@ fn detect_output() -> AudioOutput {
         }
     };
     AudioOutput { description: prop("device.description").unwrap_or_else(|| name.clone()), name, bluetooth, codec, suggested_delay_ms }
+}
+
+/// The recording in progress (the master mix streaming to a WAV), and its set title.
+#[derive(Default)]
+struct Recorder(Arc<Mutex<Option<(record::WavWriter, String)>>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordingDone {
+    wav: String,
+    tracklist: String,
+    seconds: f64,
+}
+
+/// Start recording into `<Music>/Selecta Recordings/`: returns the WAV path.
+#[tauri::command(async)]
+async fn record_start(handle: tauri::AppHandle, rec: State<'_, Recorder>, title: String, when: String, rate: u32) -> Res<String> {
+    let dir =
+        handle.path().audio_dir().or_else(|_| handle.path().home_dir().map(|h| h.join("Music"))).map_err(err)?.join(record::RECORDINGS_DIR);
+    let path = dir.join(format!("{}.wav", record::file_stem(&title, &when)));
+    let slot = rec.0.clone();
+    blocking(move || {
+        let w = record::WavWriter::create(&path, rate, 2).map_err(err)?;
+        *slot.lock().unwrap() = Some((w, title));
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// Append interleaved 16-bit stereo PCM, sent as a raw IPC body (no JSON/base64).
+#[tauri::command(async)]
+async fn record_chunk(rec: State<'_, Recorder>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected raw PCM".into()) };
+    let bytes = bytes.clone();
+    let slot = rec.0.clone();
+    blocking(move || {
+        if let Some((w, _)) = slot.lock().unwrap().as_mut() {
+            w.append_bytes(&bytes).map_err(err)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Finish the WAV and write the tracklist next to it (.cue and .txt).
+#[tauri::command(async)]
+async fn record_stop(rec: State<'_, Recorder>, entries: Vec<record::TracklistEntry>) -> Res<RecordingDone> {
+    let slot = rec.0.clone();
+    blocking(move || {
+        let (w, title) = slot.lock().unwrap().take().ok_or("not recording")?;
+        let seconds = w.seconds();
+        let wav = w.finish().map_err(err)?;
+        let txt = wav.with_extension("txt");
+        std::fs::write(&txt, record::tracklist_text(&title, &entries)).map_err(err)?;
+        std::fs::write(wav.with_extension("cue"), record::cue_sheet(&wav, &title, &entries)).map_err(err)?;
+        Ok(RecordingDone { wav: wav.to_string_lossy().into_owned(), tracklist: txt.to_string_lossy().into_owned(), seconds })
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -539,11 +598,12 @@ async fn now_playing(_np: Option<serde_json::Value>) -> Res<()> {
 /// the output routed to a null sink and recorded, it's an end-to-end listening
 /// test of the real app (webview, GStreamer, everything).
 #[tauri::command(async)]
-async fn autoplay_config() -> Res<Option<(String, f64, bool)>> {
+async fn autoplay_config() -> Res<Option<(String, f64, bool, bool)>> {
     Ok(std::env::var("SELECTA_AUTOPLAY").ok().map(|p| {
         let min = std::env::var("SELECTA_AUTOPLAY_MIN").ok().and_then(|m| m.parse().ok()).unwrap_or(5.0);
         // SELECTA_AUTOPLAY_AI=1: the AI builds the set (uses the user's Claude quota).
-        (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some())
+        // SELECTA_AUTOPLAY_RECORD=1: record it (WAV + tracklist in Music/Selecta Recordings).
+        (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some(), std::env::var_os("SELECTA_AUTOPLAY_RECORD").is_some())
     }))
 }
 
@@ -634,6 +694,7 @@ pub fn run() {
             let _ = app.asset_protocol_scope().allow_directory(&stem_paths.out, false);
             let workers = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2);
             app.manage(NowPlayingBus::default());
+            app.manage(Recorder::default());
             app.manage(App {
                 tagging: Arc::new(TagProgress::default()),
                 lib,
@@ -669,7 +730,10 @@ pub fn run() {
             stems_status,
             stems_install,
             stems_prioritise,
-            track_vocals
+            track_vocals,
+            record_start,
+            record_chunk,
+            record_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running Selecta");

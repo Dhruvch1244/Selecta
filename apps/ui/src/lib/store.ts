@@ -176,7 +176,11 @@ export const useApp = create<State>((set, get) => {
       const d = eng.all[id];
       if (!d.track) return;
       if (d.playing) d.stop();
-      else d.play();
+      else {
+        d.play();
+        // Playing by hand: the track joins a recording's tracklist.
+        void import("./recording").then(({ useRecording }) => useRecording.getState().noteTrack(d.track!.artist, d.track!.title));
+      }
       patchDeck(id, { playing: d.playing });
     },
 

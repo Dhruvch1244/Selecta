@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { api, type PlanOptions } from "./api";
 import { loadTrackAudio } from "./track-audio";
 import { useLayout } from "./layout";
+import { useRecording } from "./recording";
 import { getEngine, useApp } from "./store";
 
 interface SetState {
@@ -44,6 +45,7 @@ export const useSet = create<SetState>((set, get) => {
       set({ index: e.index, leadDeck: e.deck });
       const t = plan?.tracks[e.index];
       if (t) syncDeckView(e.deck, t.id, t.artist, t.title);
+      if (t) useRecording.getState().noteTrack(t.artist, t.title, t.trans.kind);
     } else if (e.type === "transition") {
       const t = plan?.tracks[e.index];
       // The incoming deck is audible from now on, so its lane header updates now, not at the handover.

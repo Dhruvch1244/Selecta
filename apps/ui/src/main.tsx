@@ -71,9 +71,9 @@ async function runSelfTestIfAsked() {
 /** `SELECTA_AUTOPLAY="prompt"` (or `"set:<saved set id>"`): rescan, plan by rules, play for N minutes, log events, exit. */
 async function runAutoplayIfAsked() {
   const { invoke } = await import("@tauri-apps/api/core");
-  const cfg = await invoke<[string, number, boolean] | null>("autoplay_config").catch(() => null);
+  const cfg = await invoke<[string, number, boolean, boolean] | null>("autoplay_config").catch(() => null);
   if (!cfg) return;
-  const [prompt, minutes, withAi] = cfg;
+  const [prompt, minutes, withAi, record] = cfg;
   const log = (line: string) => void invoke("self_test_log", { line: `[${(performance.now() / 1000).toFixed(1)}s] ${line}` }).catch(() => {});
   const { useApp, getEngine } = await import("@/lib/store");
   const { useSet } = await import("@/lib/set-store");
@@ -100,6 +100,8 @@ async function runAutoplayIfAsked() {
   );
   plan.notes.forEach((n) => log(`note: ${n}`));
   const t0 = performance.now();
+  const { useRecording } = await import("@/lib/recording");
+  if (record) await useRecording.getState().start(plan.title);
   await useSet.getState().play();
   log(`playing; latency ${getEngine().latencyMs} ms`);
   while (performance.now() - t0 < minutes * 60000 && useSet.getState().playing) {
@@ -111,6 +113,11 @@ async function runAutoplayIfAsked() {
       const host = Object.values(e.decks).find((d) => d.playing);
       log(`layers: ${live.map((d) => `${d.id} ${d.meter.rmsDb.toFixed(1)} dB`).join(", ")} | host ${host?.id ?? "-"} ${host?.meter.rmsDb.toFixed(1) ?? ""} dB bar ${host ? Math.floor(host.bar()) : ""}`);
     }
+  }
+  if (record) {
+    const done = await useRecording.getState().stop();
+    log(done ? `recorded ${done.seconds.toFixed(1)} s: ${done.wav}` : `recording failed: ${useRecording.getState().error}`);
+    for (const e of useRecording.getState().entries) log(`tracklist ${e.at.toFixed(2)} ${e.how ?? ""} ${e.artist} - ${e.title}`);
   }
   useSet.getState().stop();
   log("autoplay done");
