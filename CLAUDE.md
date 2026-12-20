@@ -177,6 +177,21 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   (`over_mix`), and both decks' vocals duck for it. Vocal loops are
   preferred over riffs unless the prompt asks for basslines.
 
+- **A new GainNode is at gain 1 until its first event:** effects scheduled
+  ~1 s ahead played over the dry track for the whole lookahead (+6 dB before
+  every build), and step gains clicked when a source started a sample
+  early. Create every scheduled gain at `gain.value = 0`; the self-test
+  checks the level before each effect and gate/roll clicks.
+- **signalsmith `schedule()` means "from now on":** each call drops the
+  segments before its time, so a pitch curve queued up front collapses into
+  its last value. `shiftPitch` with a curve pauses the offline render
+  (`ctx.suspend`) at each step, sends the pitch, and waits for a
+  `dropBuffers(0)` reply before resuming.
+- **Tempo rides must end before the move:** transitions and effects are
+  scheduled from `timeOfBar` on a steady grid, and loops on C/D are locked
+  to the host's rate. A ramp ends 2 bars before the next move, and layers
+  are kept out of its bars (`solo_range`).
+
 ## Dependencies
 
 - Dependabot opens weekly grouped PRs. Patch/minor groups **auto-merge** once

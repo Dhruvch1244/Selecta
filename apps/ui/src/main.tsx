@@ -94,7 +94,7 @@ async function runAutoplayIfAsked() {
   const plan = useSet.getState().plan;
   if (!plan) return void invoke("self_test_report", { lines: [], ok: false });
   log(`title: ${plan.title} | vibe: ${plan.intent.vibe ?? ""}`);
-  plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)} keyShift ${t.keyShift} in ${t.inBar}`));
+  plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)}${t.ramp ? ` ride ->${t.ramp.rate.toFixed(3)} bars ${t.ramp.fromBar}-${t.ramp.toBar}` : ""}${t.trans.air ? ` air ${t.trans.air}` : ""} keyShift ${t.keyShift} in ${t.inBar}`));
   plan.tracks.forEach((t, i) =>
     t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
   );

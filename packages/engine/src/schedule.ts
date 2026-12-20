@@ -186,8 +186,11 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
     case "slam":
     case "start":
     default: {
-      m("out", "fader", tEnter - 0.004, 1);
-      m("out", "fader", tEnter - 0.004, 0, tEnter);
+      // Drop switch with air: the outgoing drops out `air` beats early and
+      // the riser hangs alone until the incoming's drop.
+      const cut = tEnter - (t.air ?? 0) * beatSec;
+      m("out", "fader", cut - 0.004, 1);
+      m("out", "fader", cut - 0.004, 0, cut);
       m("in", "fader", tEnter, 1);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.02, moves };
     }

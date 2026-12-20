@@ -9,7 +9,8 @@
 import type { Layer, SetPlan, SetTrack } from "@selecta/protocol";
 import { type Deck, type DeckId, EQ_KILL_DB, type LayerDeckId, type LoadedTrack } from "./deck";
 import type { Engine } from "./engine";
-import { matchRate, posOfBar } from "./grid";
+import { barOfPos, matchRate, posOfBar } from "./grid";
+import { inRamp, rateAtBar } from "./ramp";
 import { fire, type FxContext } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
@@ -193,7 +194,7 @@ export class Conductor {
   private cutSoon(live: Deck, cur: SetTrack, next: SetTrack): void {
     const b = Math.ceil(live.bar() + 0.3);
     cur.outBar = b + 1;
-    next.trans = { kind: "echo_out", fromBar: b, len: 1, enterAt: b + 1, swapAt: null, echoDiv: 0.25, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null };
+    next.trans = { kind: "echo_out", fromBar: b, len: 1, enterAt: b + 1, swapAt: null, echoDiv: 0.25, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null, air: null };
   }
 
   /** A transition involving this deck is running (manual seeks would tear its timing apart). */
@@ -258,9 +259,10 @@ export class Conductor {
    * happens a whole track ahead. Any failure plays the original instead.
    */
   private async keylocked(t: SetTrack, track: LoadedTrack): Promise<LoadedTrack> {
-    const semis = keylockSemitones(t.rate, t.keyShift ?? 0);
-    if (!this.keylock || Math.abs(semis) < 0.01) return track;
     const g = { beat: track.analysis.beat, downbeat0: track.analysis.downbeat0 };
+    // A tempo ride gets the pitch that follows it, so the key holds while the tempo moves.
+    const semis = t.ramp ? (sec: number) => keylockSemitones(rateAtBar(t, barOfPos(g, sec)), t.keyShift ?? 0) : keylockSemitones(t.rate, t.keyShift ?? 0);
+    if (!this.keylock || (typeof semis === "number" && Math.abs(semis) < 0.01)) return track;
     const first = Math.min(t.inBar, t.trans.loopFrom ?? t.inBar);
     const from = posOfBar(g, Math.max(0, first - 2)) - 1;
     const to = posOfBar(g, t.outBar + 24);
@@ -309,7 +311,8 @@ export class Conductor {
     if (s1 - s0 < len * b.sampleRate) return null;
     const part = new AudioBuffer({ numberOfChannels: b.numberOfChannels, length: s1 - s0, sampleRate: b.sampleRate });
     for (let c = 0; c < b.numberOfChannels; c++) part.copyToChannel(b.getChannelData(c).subarray(s0, s1), c);
-    const hostBeat = 60 / (host.bpm * host.rate);
+    // The host's rate where the loop plays (a loop over the mix comes after its tempo ride).
+    const hostBeat = 60 / (host.bpm * rateAtBar(host, l.fromBar));
     const rate = src.analysis.beat / (l.beatRatio * hostBeat);
     const shifted = await shiftPitch(part, keylockSemitones(rate, l.keyShift));
     const a = a0 - s0 / b.sampleRate;
@@ -445,6 +448,7 @@ export class Conductor {
     }
 
     const cur = plan.tracks[this.index]!;
+    this.ride(cur, live, now);
     // The director's cues for the playing track, scheduled within the lookahead.
     cur.fx.forEach((cue, k) => {
       const key = `${this.index}:${k}`;
@@ -475,7 +479,7 @@ export class Conductor {
       if (after) {
         const b = Math.ceil((live.bar() + 4) / 4) * 4;
         cur.outBar = b + 1;
-        after.trans = { kind: "echo_out", fromBar: b, len: 1, enterAt: b + 1, swapAt: null, echoDiv: 0.25, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null };
+        after.trans = { kind: "echo_out", fromBar: b, len: 1, enterAt: b + 1, swapAt: null, echoDiv: 0.25, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null, air: null };
         void this.prepare(this.index + 1).catch(() => {});
       }
       return;
@@ -522,6 +526,27 @@ export class Conductor {
       if (cur.outBar + 8 >= bars && !live.loop) live.setLoop(16);
       this.host.onEvent?.({ type: "postponed", index: this.index + 1 });
     }
+  }
+
+  /** The beat the last tempo-ride step was scheduled on (one step per beat). */
+  private rideBeat = -1;
+
+  /**
+   * The planned tempo ride, a step on every beat (a few hundredths of a
+   * percent each, like a DJ easing the pitch fader). Steps are scheduled
+   * just ahead, sample-accurately, and only inside the ride, so a manual
+   * tempo change anywhere else is left alone. The keylocked buffer carries
+   * the matching pitch curve.
+   */
+  private ride(cur: SetTrack, live: Deck, now: number): void {
+    if (!cur.ramp || !live.grid || live.loop) return;
+    const at = live.nextBeat(1, now + 0.02);
+    if (at - now > 0.2 || Math.abs(at - this.rideBeat) < 1e-3) return;
+    const bar = live.bar(at);
+    if (!inRamp(cur, bar)) return;
+    const want = rateAtBar(cur, bar);
+    this.rideBeat = at;
+    if (Math.abs(want - live.rate) > 1e-6) live.setRate(want, at);
   }
 
   private transition(out: Deck, track: LoadedTrack, index: number): void {

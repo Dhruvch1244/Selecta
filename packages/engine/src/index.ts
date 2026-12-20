@@ -13,3 +13,4 @@ export { fire, FAMILIES, type FxContext, type FireOptions } from "./fx";
 export { keylockSemitones, shiftPitch } from "./keylock";
 export { BOOST_PEAK_CEIL_DB, MAX_BOOST_DB, measureLoudness, measureLoudnessAsync, normGain, runSliced, TARGET_LUFS } from "./loudness";
 export { autoCues, CUE_SLOTS, cueLanding, type Cue, jumpToCue, mergeCues, snapToBeat } from "./cues";
+export { inRamp, rateAtBar } from "./ramp";

@@ -4,7 +4,7 @@ import { KILL_DB, scheduleTransition, type Move } from "./schedule";
 
 const barSec = 1.379; // 174 BPM
 const barTime = (b: number) => 10 + b * barSec;
-const tr = (p: Partial<Transition>): Transition => ({ kind: "blend", fromBar: 48, len: 16, enterAt: 48, swapAt: 56, echoDiv: null, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null, ...p });
+const tr = (p: Partial<Transition>): Transition => ({ kind: "blend", fromBar: 48, len: 16, enterAt: 48, swapAt: 56, echoDiv: null, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null, air: null, ...p });
 const last = (moves: Move[], side: string, target: string) => moves.filter((m) => m.side === side && m.target === target).at(-1)!;
 
 describe("scheduleTransition", () => {
@@ -55,6 +55,13 @@ describe("scheduleTransition", () => {
   it("slam: a declicked cut on the downbeat", () => {
     const s = scheduleTransition(tr({ kind: "slam", fromBar: 64, len: 0, enterAt: 64 }), barTime, barSec);
     const fade = last(s.moves, "out", "fader");
+    expect(fade.until! - fade.at).toBeLessThan(0.01);
+    expect(s.startIn).toBeCloseTo(barTime(64), 9);
+  });
+  it("drop switch with air: the outgoing drops out a beat early, the incoming still lands on the downbeat", () => {
+    const s = scheduleTransition(tr({ kind: "slam", fromBar: 64, len: 0, enterAt: 64, air: 1 }), barTime, barSec);
+    const fade = last(s.moves, "out", "fader");
+    expect(fade.until!).toBeCloseTo(barTime(64) - barSec / 4, 9);
     expect(fade.until! - fade.at).toBeLessThan(0.01);
     expect(s.startIn).toBeCloseTo(barTime(64), 9);
   });
