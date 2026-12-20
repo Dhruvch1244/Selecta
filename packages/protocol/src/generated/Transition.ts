@@ -42,4 +42,10 @@ loopBars: number | null,
  * on a double drop where the outgoing is the one really singing, its
  * vocal leads and hands over to the incoming's here.
  */
-voxInFrom: number | null, };
+voxInFrom: number | null, 
+/**
+ * Drop switch: beats of air before the hand-off on a cut. The outgoing
+ * drops out on its last beat while the riser carries on alone, then
+ * the incoming's drop hits.
+ */
+air: number | null, };

@@ -146,6 +146,8 @@ pub fn solo_range(tracks: &[SetTrack], i: usize) -> (u32, u32) {
     let t = &tracks[i];
     let lo = if i == 0 { t.in_bar + 16 } else { t.in_bar + (t.trans.from_bar + t.trans.len).saturating_sub(t.trans.enter_at) + 2 };
     let hi = tracks.get(i + 1).map(|n| n.trans.from_bar.saturating_sub(1)).unwrap_or(t.out_bar.saturating_sub(8));
+    // A loop locked to the host can't ride its tempo ramp: keep loops before it.
+    let hi = t.ramp.map_or(hi, |r| hi.min(r.from_bar.saturating_sub(1)));
     (lo, hi)
 }
 
@@ -320,7 +322,8 @@ pub fn place(
         if vox(hosts[i], drop, to).max(vox(hosts[i + 1], inc(drop), inc(to))) >= 0.6 {
             continue;
         }
-        let host_bpm = tracks[i].bpm * tracks[i].rate;
+        // Over the mix: the host has finished any tempo ride by now.
+        let host_bpm = tracks[i].bpm * tracks[i].exit_rate();
         let in_key = shift_camelot(&nt.camelot, nt.key_shift);
 
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {

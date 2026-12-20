@@ -138,6 +138,11 @@ pub struct Transition {
     /// vocal leads and hands over to the incoming's here.
     #[serde(default)]
     pub vox_in_from: Option<u32>,
+    /// Drop switch: beats of air before the hand-off on a cut. The outgoing
+    /// drops out on its last beat while the riser carries on alone, then
+    /// the incoming's drop hits.
+    #[serde(default)]
+    pub air: Option<f64>,
 }
 
 impl Transition {
@@ -176,6 +181,56 @@ pub struct SetTrack {
     /// Loops of other songs riding this one on the extra decks (see layers.rs).
     #[serde(default)]
     pub layers: Vec<crate::layers::Layer>,
+    /// A tempo ride before the exit: from `rate` to the ramp's rate (see `TempoRamp`).
+    #[serde(default)]
+    pub ramp: Option<TempoRamp>,
+}
+
+/// The pitch fader ridden slowly during a track's solo bars, as a DJ walks
+/// the tempo toward the next record: playbackRate goes linearly (in bars)
+/// from the track's `rate` at `from_bar` to `rate` here at `to_bar`, and
+/// stays there. Keylock renders the matching pitch, so the key holds.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TempoRamp {
+    pub from_bar: u32,
+    pub to_bar: u32,
+    pub rate: f64,
+}
+
+impl SetTrack {
+    /// playbackRate the track leaves with (after its ramp, if any).
+    pub fn exit_rate(&self) -> f64 {
+        self.ramp.map_or(self.rate, |r| r.rate)
+    }
+}
+
+/// Steepest comfortable tempo ride: 0.25% a bar (4% takes 16 bars), and
+/// never steeper than 0.4% a bar when the solo part is short.
+const RAMP_SLOPE: f64 = 0.0025;
+const RAMP_SLOPE_MAX: f64 = 0.004;
+
+/// The ramp that walks the outgoing from `entry` tempo toward the geometric
+/// mean of its own tempo and the incoming's (folded to the same octave), so
+/// neither track is stretched further from its own tempo than it must be,
+/// within its free bars `[lo, hi]`. None when it isn't worth it (< 0.4%) or
+/// there's no room (< 8 bars).
+fn plan_ramp(out_bpm: f64, entry: f64, inc_native: f64, lo: u32, hi: u32) -> Option<TempoRamp> {
+    let target = (out_bpm * inc_native).sqrt();
+    let g = (target / entry).ln();
+    if g.abs() < 0.004 || hi < lo + 8 {
+        return None;
+    }
+    let want = ((g.abs() / RAMP_SLOPE / 4.0).ceil() as u32 * 4).max(8);
+    let avail = (hi - lo) / 4 * 4;
+    let n = want.min(avail);
+    if n < 8 {
+        return None;
+    }
+    let g = g.signum() * g.abs().min(n as f64 * RAMP_SLOPE_MAX);
+    let rate = ((entry * g.exp() / out_bpm) * 1e5).round() / 1e5;
+    Some(TempoRamp { from_bar: hi - n, to_bar: hi, rate })
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -279,6 +334,22 @@ pub fn best_key_shift(a: &str, b: &str, keylock: bool) -> (i32, f64) {
         }
     }
     (0, base)
+}
+
+/// The key shift (|s| <= 2) that puts `b` a semitone or a whole tone above
+/// `a`: a key lift. The fewest semitones of processing win (a whole-tone
+/// lift as recorded beats a semitone lift that needs a shift). The relative
+/// major/minor of the lifted key counts (same notes). None if out of reach.
+pub fn lift_shift(a: &str, b: &str) -> Option<i32> {
+    let num = |c: &str| c.get(..c.len().saturating_sub(1)).and_then(|s| s.parse::<i32>().ok());
+    for s in [0, 1, -1, 2, -2] {
+        for up in [1, 2] {
+            if num(&shift_camelot(b, s))? == num(&shift_camelot(a, up))? {
+                return Some(s);
+            }
+        }
+    }
+    None
 }
 
 pub fn camelot_score(a: &str, b: &str) -> f64 {
@@ -927,6 +998,7 @@ fn place_stem_move(
         loop_from: None,
         loop_bars: None,
         vox_in_from: None,
+        air: None,
     };
     // Acapella builds and bootlegs loop the incoming's hook when it has a
     // clear one (one vocal, in sync, repeating), rather than whatever happens
@@ -1119,6 +1191,7 @@ fn place_move(
         loop_from: None,
         loop_bars: None,
         vox_in_from: None,
+        air: None,
     };
     // Seconds from where the outgoing came in to bar `d`, against how long it was meant to play.
     let target = |d: u32| ((d.saturating_sub(prev_in)) as f64 * p.bar_sec(prev_rate) - p.est_play).abs();
@@ -1338,6 +1411,11 @@ fn script(
     let mut out: Vec<SetTrack> = vec![];
     let mut tempo = 0.0;
     let prompt_lc = intent.prompt.to_lowercase().replace('-', " ");
+    // Where the arc peaks: the one place a set lifts its key (see below).
+    let n = seq.len();
+    let arc_x = |i: usize| arc_at(&intent.arc, i as f64 / (n.max(2) - 1) as f64);
+    let arc_max = (0..n).map(arc_x).fold(0.0, f64::max);
+    let mut lifted = false;
     for (i, w) in seq.iter().enumerate() {
         let a = w.a();
         let mut st = SetTrack {
@@ -1365,11 +1443,13 @@ fn script(
                 loop_from: None,
                 loop_bars: None,
                 vox_in_from: None,
+                air: None,
             },
             est_sec: 0.0,
             fx: vec![],
             key_shift: 0,
             layers: vec![],
+            ramp: None,
         };
         if i == 0 {
             // A locked-in first track keeps its cue, rate and entry; only its exit is re-planned.
@@ -1483,11 +1563,52 @@ fn script(
                 }
             }
         }
+        // Drop switch with air: a cut from the outgoing's drop into the
+        // incoming's drop, at full energy, sometimes leaves the last beat
+        // empty (a half beat in a rapid set) so the riser hangs alone and
+        // the new drop hits harder. Never twice running: a trick, not a habit.
+        if kind == TransitionKind::Slam {
+            let t = &st.trans;
+            let swap = p.a().drops.contains(&t.enter_at) && w.a().drops.contains(&st.in_bar);
+            let loud = e_mean(p.a(), t.enter_at.saturating_sub(8), t.enter_at) >= 0.55;
+            let again = out[i - 1].trans.air.is_some();
+            if swap && loud && !again && rng.next_f64() < 0.45 + 0.35 * intent.chaos {
+                st.trans.air = Some(if intent.rapid { 0.5 } else { 1.0 });
+            }
+        }
+        // Tempo journey: before a beatmatched move, the outgoing rides its
+        // pitch toward the incoming in its free bars (ending 2 bars before
+        // the move, so the move itself is scheduled on a steady grid), and
+        // the incoming comes in nearer its own tempo. A whole set used to
+        // stay locked to the first track's tempo, every later track
+        // stretched to it.
+        let mut r = r;
+        out[i - 1].ramp = None;
+        if kind.beatmatched() {
+            let lo = free.max(prev_in + 8) + 1;
+            let hi = st.trans.from_bar.saturating_sub(2);
+            if let Some(rp) = plan_ramp(p.a().bpm, tempo, tempo / r, lo, hi) {
+                r = fold_ratio(p.a().bpm * rp.rate, a.bpm);
+                out[i - 1].ramp = Some(rp);
+            }
+        }
         st.rate = if kind.beatmatched() { (r * 1e5).round() / 1e5 } else { 1.0 };
         // Keylock: shift the key when that's what makes this pair harmonic.
         // Cuts don't need it (no overlap), so only overlapping moves shift.
         // +-1 for blends; +-2 only where a vocal must sit in key over another track.
         st.key_shift = if kind.beatmatched() && (ks.abs() <= 1 || kind.stems()) { ks } else { 0 };
+        // The key lift: once, at the set's peak, a cut lands the incoming a
+        // semitone (else a whole tone) above the key the room just heard:
+        // the "truck driver's gear change" that makes a peak feel higher.
+        // Keylock shifts the incoming by the fewest semitones that gets it
+        // there (2 at most). Only on a cut, where the two never overlap, and
+        // only with keys we trust.
+        if keylock && confident && !lifted && !kind.beatmatched() && i >= 2 && arc_x(i) >= arc_max - 0.03 {
+            if let Some(s) = lift_shift(&prev_key, &a.camelot) {
+                st.key_shift = s;
+                lifted = true;
+            }
+        }
         tempo = a.bpm * st.rate;
         out.push(st);
     }
@@ -1548,6 +1669,59 @@ mod tests {
     }
 
     #[test]
+    fn a_set_lifts_its_key_at_most_once_on_a_cut_at_the_peak() {
+        let lib = library();
+        for prompt in ["crazy dnb set 20 min", "house party 20 min", "rapid fire dnb 20 min"] {
+            let it = intent::parse(prompt, &[]);
+            for seed in 1..6 {
+                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+                let lifts: Vec<&SetTrack> = p.tracks.iter().skip(1).filter(|t| t.key_shift != 0 && !t.trans.kind.beatmatched()).collect();
+                assert!(lifts.len() <= 1, "{prompt} seed {seed}: {} lifts", lifts.len());
+                for t in lifts {
+                    let at = p.tracks.iter().position(|x| x.id == t.id).unwrap();
+                    assert!(at >= 2, "not on the opener");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_lift_lands_a_semitone_up_with_the_smallest_shift() {
+        // Same key: up one semitone is +7 on the wheel.
+        assert_eq!(lift_shift("8A", "8A"), Some(1));
+        // Already a semitone up: no shift needed.
+        assert_eq!(lift_shift("8A", "3A"), Some(0));
+        // 2A -> 4A is already a whole tone up: no processing.
+        assert_eq!(lift_shift("2A", "4A"), Some(0));
+        // Out of reach within 2 semitones: no lift.
+        assert_eq!(lift_shift("2A", "5A"), None);
+        assert_eq!(lift_shift("8A", "6A"), None);
+        // The relative minor/major of the lifted key counts.
+        assert_eq!(lift_shift("8A", "3B"), Some(0));
+        // 8A -> 10A is a whole tone up as recorded.
+        assert_eq!(lift_shift("8A", "10A"), Some(0));
+    }
+
+    #[test]
+    fn tempo_rides_meet_in_the_middle_gently_and_only_with_room() {
+        // A 124 track locked to 128 meets a 128 track: ride back halfway, to ~126.
+        let r = plan_ramp(124.0, 128.0, 128.0, 40, 80).unwrap();
+        assert!((124.0 * r.rate - (124.0f64 * 128.0).sqrt()).abs() < 0.01, "{r:?}");
+        assert_eq!(r.to_bar, 80);
+        assert_eq!(r.to_bar - r.from_bar, 8, "1.6% at 0.25%/bar fits in 8 bars");
+        // The ride never exceeds 0.25%/bar when there's room...
+        let gentle = |r: TempoRamp, from: f64| ((124.0 * r.rate / from).ln().abs() / (r.to_bar - r.from_bar) as f64) <= RAMP_SLOPE + 1e-9;
+        assert!(gentle(r, 128.0));
+        // ...goes only as far as 0.4%/bar allows when there isn't...
+        let short = plan_ramp(124.0, 128.0, 140.0, 70, 80).unwrap();
+        assert_eq!(short.to_bar - short.from_bar, 8);
+        assert!((124.0 * short.rate / 128.0).ln() <= 8.0 * RAMP_SLOPE_MAX + 1e-6);
+        // ...and isn't worth it for a hair, or without 8 free bars.
+        assert!(plan_ramp(128.0, 128.0, 128.4, 0, 64).is_none());
+        assert!(plan_ramp(124.0, 128.0, 128.0, 70, 77).is_none());
+    }
+
+    #[test]
     fn dnb_set_is_on_genre_beatmatched_and_phrase_aligned() {
         let lib = library();
         let it = intent::parse("crazy dnb set 10 min", &[]);
@@ -1562,8 +1736,13 @@ mod tests {
             assert!(next.trans.enter_at <= prev.out_bar, "incoming must start before outgoing ends");
             assert!(next.trans.from_bar >= prev.in_bar, "transition can't start before the outgoing track does");
             if next.trans.kind.beatmatched() {
-                // Effective tempos match within a hair.
-                assert!((prev.bpm * prev.rate - next.bpm * next.rate).abs() < 0.05);
+                // Effective tempos match within a hair (after the outgoing's tempo ride).
+                assert!((prev.bpm * prev.exit_rate() - next.bpm * next.rate).abs() < 0.05);
+            }
+            if let Some(r) = prev.ramp {
+                assert!(r.to_bar + 2 <= next.trans.from_bar, "a tempo ride ends before the next move");
+                assert!(r.from_bar >= prev.in_bar + 8, "and starts after the track's own entry");
+                assert!((r.rate - 1.0).abs() <= 0.08 + 1e-9);
             }
         }
         assert!(p.tracks.iter().skip(1).any(|t| t.trans.kind.beatmatched()), "a DnB set should blend at least once");
@@ -1626,7 +1805,7 @@ mod tests {
                     prev.out_bar
                 );
                 assert_eq!(t.enter_at % 4, prev.in_bar % 4, "phrase-aligned with the outgoing grid");
-                assert!((prev.bpm * prev.rate - w[1].bpm * w[1].rate).abs() < 0.05, "stem moves are beatmatched");
+                assert!((prev.bpm * prev.exit_rate() - w[1].bpm * w[1].rate).abs() < 0.05, "stem moves are beatmatched");
             }
         }
         assert!(seen.len() >= 2, "expected several kinds of stem move over 40 seeds, saw {seen:?}");

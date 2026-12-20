@@ -203,6 +203,21 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   } catch (e) {
     add(`keylock +1 semitone on 440 Hz (Hz): ${e instanceof Error ? e.message : e}`, 0, false, "466.16 ± 2.5");
   }
+  // Keylock on a tempo ride: the pitch follows a curve (0 -> +1 semitone
+  // over 4..8 s here); both ends must land on their pitch.
+  try {
+    const shifted = await shiftPitch(sine(new OfflineAudioContext(2, 12 * SR, SR), 440, 0.3, 12), (t) => Math.min(1, Math.max(0, (t - 4) / 4)));
+    const d = shifted.getChannelData(0);
+    const hzAt = (a: number, b: number) => {
+      let z = 0;
+      for (let i = a * SR + 1; i < b * SR; i++) if ((d[i - 1] ?? 0) < 0 && (d[i] ?? 0) >= 0) z++;
+      return z / (b - a);
+    };
+    const lo = hzAt(1, 3), hi = hzAt(9, 11);
+    add("keylock follows a tempo ride, before / after (Hz)", hi, Math.abs(lo - 440) < 2.5 && Math.abs(hi - 466.16) < 2.5, `440 then 466.16 ± 2.5, got ${lo.toFixed(1)} / ${hi.toFixed(1)}`);
+  } catch (e) {
+    add(`keylock follows a tempo ride: ${e instanceof Error ? e.message : e}`, 0, false, "440 then 466.16");
+  }
 
   // Stems: a 4-channel deck plays instrumental + vocals; each kill removes its half.
   const stem = async (kill?: "vox" | "inst") => {

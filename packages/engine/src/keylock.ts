@@ -27,8 +27,13 @@ const EPS = 0.01;
  * The buffer pitch-shifted by `semitones`, same length and channel count
  * (stem buffers keep their 4 channels, so stem kills still work).
  */
-export async function shiftPitch(buffer: AudioBuffer, semitones: number, region?: { from: number; to: number }): Promise<AudioBuffer> {
-  if (Math.abs(semitones) < EPS) return buffer;
+/** A pitch that follows a tempo ride: semitones at each second of the buffer. */
+export type SemitoneCurve = (sec: number) => number;
+/** How often a curve's pitch is updated (it moves a few cents a bar at most). */
+const CURVE_STEP = 0.25;
+
+export async function shiftPitch(buffer: AudioBuffer, semitones: number | SemitoneCurve, region?: { from: number; to: number }): Promise<AudioBuffer> {
+  if (typeof semitones === "number" ? Math.abs(semitones) < EPS : flat(semitones, region?.from ?? 0, region?.to ?? buffer.duration)) return buffer;
   if (region) return shiftRegion(buffer, semitones, region);
   const ch = buffer.numberOfChannels;
   const ctx = new OfflineAudioContext(ch, buffer.length, buffer.sampleRate);
@@ -36,7 +41,27 @@ export async function shiftPitch(buffer: AudioBuffer, semitones: number, region?
   node.connect(ctx.destination);
   // Tonality limit: above ~8 kHz the stretcher treats content as noise, which
   // keeps hats and air crisp instead of phasey.
-  node.schedule({ output: 0, input: 0, rate: 1, semitones, tonalityHz: 8000, active: true });
+  const curve = typeof semitones === "number" ? () => semitones : semitones;
+  node.schedule({ output: 0, input: 0, rate: 1, semitones: curve(0), tonalityHz: 8000, active: true });
+  // A curve is applied as the render runs: the worklet treats every
+  // schedule() as "from now on" and drops the segments before it, so
+  // segments queued up front all collapse into the last one. The render
+  // pauses at each step, the new pitch is sent, and dropBuffers(0) (a no-op
+  // with a reply on the same port) confirms it landed before resuming.
+  if (typeof semitones !== "number") {
+    let last = curve(0);
+    const q = 128 / buffer.sampleRate;
+    for (let t = CURVE_STEP; t < buffer.duration - CURVE_STEP; t += CURVE_STEP) {
+      const v = curve(t);
+      if (Math.abs(v - last) < 0.002) continue;
+      last = v;
+      void ctx.suspend(Math.round(t / q) * q).then(async () => {
+        node.schedule({ semitones: v });
+        await node.dropBuffers(0);
+        await ctx.resume();
+      });
+    }
+  }
   // schedule() is a message to the worklet; an offline render can finish
   // before it arrives (measured: a silent render, 76 ms). addBuffers replies
   // over the same ordered port, so once it resolves both have landed.
@@ -50,7 +75,13 @@ export async function shiftPitch(buffer: AudioBuffer, semitones: number, region?
  * track. Outside the region the track keeps its original pitch, which only
  * a big manual jump would ever reach.
  */
-async function shiftRegion(buffer: AudioBuffer, semitones: number, region: { from: number; to: number }): Promise<AudioBuffer> {
+/** A curve that stays under the audible threshold over [from, to] seconds. */
+function flat(curve: SemitoneCurve, from: number, to: number): boolean {
+  for (let t = from; t <= to; t += CURVE_STEP) if (Math.abs(curve(t)) >= EPS) return false;
+  return true;
+}
+
+async function shiftRegion(buffer: AudioBuffer, semitones: number | SemitoneCurve, region: { from: number; to: number }): Promise<AudioBuffer> {
   const sr = buffer.sampleRate;
   const a = Math.max(0, Math.floor(region.from * sr));
   const b = Math.min(buffer.length, Math.ceil(region.to * sr));
@@ -58,7 +89,8 @@ async function shiftRegion(buffer: AudioBuffer, semitones: number, region: { fro
   const ch = buffer.numberOfChannels;
   const part = new AudioBuffer({ numberOfChannels: ch, length: b - a, sampleRate: sr });
   for (let c = 0; c < ch; c++) part.copyToChannel(buffer.getChannelData(c).subarray(a, b), c);
-  const shifted = await shiftPitch(part, semitones);
+  const off = a / sr;
+  const shifted = await shiftPitch(part, typeof semitones === "number" ? semitones : (t) => semitones(t + off));
   const out = new AudioBuffer({ numberOfChannels: ch, length: buffer.length, sampleRate: sr });
   // 20 ms crossfades at the region edges, so reaching one never clicks.
   const fade = Math.min(Math.floor(0.02 * sr), (b - a) >> 2);
