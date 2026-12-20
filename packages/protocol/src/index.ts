@@ -20,6 +20,7 @@ export type { SetTrack } from "./generated/SetTrack";
 export type { StemsStatus } from "./generated/StemsStatus";
 export type { TrackSummary } from "./generated/TrackSummary";
 export type { TrackTags } from "./generated/TrackTags";
+export type { TracklistEntry } from "./generated/TracklistEntry";
 export type { Transition } from "./generated/Transition";
 export type { TransitionKind } from "./generated/TransitionKind";
 export type { WaveOverview } from "./generated/WaveOverview";
