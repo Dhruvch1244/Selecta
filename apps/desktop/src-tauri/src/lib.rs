@@ -226,6 +226,10 @@ struct PlanOptions {
     /// Plan by rules only, even with AI on (autoplay tests, offline use).
     #[serde(default)]
     no_ai: bool,
+    /// The instant rules draft played while Claude plans: rules only, and not
+    /// saved to the recent sets (the curated plan is).
+    #[serde(default)]
+    draft: bool,
     smooth: Option<bool>,
     turntablism: Option<bool>,
 }
@@ -267,9 +271,12 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
     let keylock = app.settings.lock().unwrap().keylock;
     let o = options.unwrap_or_default();
     let rx = jobs
-        .run_now(&format!("plan:{prompt}:{:?}", o.seed), move |_| -> Res<SetPlan> {
+        .run_now(&format!("plan:{prompt}:{:?}:{}", o.seed, o.draft || o.no_ai), move |_| -> Res<SetPlan> {
+            let quiet = o.draft; // the draft's steps would interleave with Claude's
             let say = |m: &str| {
-                let _ = handle.emit("plan-progress", m.to_string());
+                if !quiet {
+                    let _ = handle.emit("plan-progress", m.to_string());
+                }
             };
             say("Reading the prompt");
             let lib_artists: Vec<String> = lib.tracks().map_err(err)?.into_iter().map(|t| t.artist).collect();
@@ -280,7 +287,7 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
             }
             o.apply_style(&mut it);
             let mut ai_notes = vec![];
-            let ai_on = llm::status(&ai).available && !o.no_ai;
+            let ai_on = llm::status(&ai).available && !o.no_ai && !o.draft;
             let seed = o.seed.unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
             });
@@ -291,7 +298,9 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
             if pending > 0 {
                 plan.notes.push(format!("{pending} tracks are still being analysed and weren't considered yet."));
             }
-            lib.save_set(&plan).map_err(err)?;
+            if !o.draft {
+                lib.save_set(&plan).map_err(err)?;
+            }
             Ok(plan)
         })
         .ok_or("Already planning that set.")?;

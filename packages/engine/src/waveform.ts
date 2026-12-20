@@ -1,6 +1,13 @@
 // High-resolution display waveform from decoded audio: 100 columns per second,
-// peak plus low/high band energy via one-pole filters. Computed once per load
-// (~30 ms for a 5-minute track) so drawing is a plain array lookup per pixel.
+// peak plus low/high band energy via one-pole filters. Computed once per
+// buffer and cached, so drawing is a plain array lookup per pixel.
+//
+// A set computes it while preparing the next track (`waveformAsync`, in
+// small slices between frames). It used to run inside `Deck.load`, i.e. at
+// the start of every transition, where a 5-minute 4-channel stem track
+// stalled the main thread for ~50-100 ms and the decks visibly hitched.
+
+import { runSliced, runSync } from "./loudness";
 
 export interface Waveform {
   fps: number;
@@ -9,7 +16,7 @@ export interface Waveform {
   high: Float32Array;
 }
 
-export function computeWaveform(channels: Float32Array[], sampleRate: number, fps = 100): Waveform {
+function* waveformSteps(channels: Float32Array[], sampleRate: number, fps: number): Generator<void, Waveform> {
   const a = channels[0] ?? new Float32Array(0);
   const b = channels[1] ?? a;
   // Stem buffers (see stems.ts) carry instrumental + vocals; the display shows their sum, the track.
@@ -42,6 +49,7 @@ export function computeWaveform(channels: Float32Array[], sampleRate: number, fp
     peak[i] = pk;
     low[i] = Math.sqrt(el / per);
     high[i] = Math.sqrt(eh / per);
+    if (i % 200 === 199) yield;
   }
   for (const arr of [peak, low, high]) {
     let m = 1e-6;
@@ -49,4 +57,32 @@ export function computeWaveform(channels: Float32Array[], sampleRate: number, fp
     for (let i = 0; i < arr.length; i++) arr[i] = (arr[i] ?? 0) / m;
   }
   return { fps, peak, low, high };
+}
+
+export function computeWaveform(channels: Float32Array[], sampleRate: number, fps = 100): Waveform {
+  return runSync(waveformSteps(channels, sampleRate, fps));
+}
+
+const cache = new WeakMap<AudioBuffer, Waveform | Promise<Waveform>>();
+const chans = (buf: AudioBuffer) => Array.from({ length: Math.min(4, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
+
+/** The buffer's waveform, computed in slices (cached; `waveformOf` then returns it at once). */
+export function waveformAsync(buf: AudioBuffer): Promise<Waveform> {
+  const got = cache.get(buf);
+  if (got) return Promise.resolve(got);
+  const p = runSliced(waveformSteps(chans(buf), buf.sampleRate, 100)).then((w) => {
+    cache.set(buf, w);
+    return w;
+  });
+  cache.set(buf, p);
+  return p;
+}
+
+/** The buffer's waveform: cached if prepared, else computed now (fine for short loop buffers). */
+export function waveformOf(buf: AudioBuffer): Waveform {
+  const got = cache.get(buf);
+  if (got && !(got instanceof Promise)) return got;
+  const w = computeWaveform(chans(buf), buf.sampleRate);
+  cache.set(buf, w);
+  return w;
 }

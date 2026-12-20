@@ -81,7 +81,30 @@ export class Engine {
 
   /** Context time of the audio being heard *now*: what every visual must show. */
   heardTime(): number {
-    return this.ctx.currentTime - (this.ctx.outputLatency || 0) - this.ctx.baseLatency - this.outputDelay;
+    return this.smoothTime() - (this.ctx.outputLatency || 0) - this.ctx.baseLatency - this.outputDelay;
+  }
+
+  private clock = { off: NaN, last: 0 };
+  /**
+   * `currentTime`, smoothed for drawing (as Mixxx's visual play position).
+   * The raw clock advances in steps of one audio callback: 10-20 ms under
+   * WebKitGTK/GStreamer, so a 60 Hz waveform moved 0, 1 or 2 callbacks per
+   * frame and the decks juddered, worst while two decks scroll during a
+   * transition. Here the frame clock carries time between steps and a slow
+   * loop pulls it onto the audio clock (it can't drift, and never runs backwards).
+   */
+  smoothTime(): number {
+    const raw = this.ctx.currentTime;
+    if (this.ctx.state !== "running") return (this.clock.last = raw);
+    const now = performance.now() / 1000;
+    const c = this.clock;
+    const err = raw - (now + c.off);
+    // First use, or a jump (resume, device change): snap to the audio clock.
+    if (!Number.isFinite(c.off) || Math.abs(err) > 0.08) c.off = raw - now;
+    else c.off += err * 0.03;
+    const t = Math.max(c.last, now + c.off);
+    c.last = t;
+    return t;
   }
 
   /** Output latency the user actually hears, for the status bar. */
