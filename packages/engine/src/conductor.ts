@@ -79,6 +79,8 @@ export class Conductor {
   private layerAudio = new WeakMap<SetTrack, (LayerAudio | null | undefined)[]>();
   /** Until when each loop deck is taken (a layer is booked a lookahead before it sounds). */
   private layerBusy = new Map<Deck, number>();
+  /** Loops the conductor put on C/D: anything else there was loaded by hand, and is left alone. */
+  private layerTracks = new WeakSet<LoadedTrack>();
 
   constructor(
     private readonly engine: Engine,
@@ -154,7 +156,8 @@ export class Conductor {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.pending = null;
-    for (const d of [...Object.values(this.engine.decks), ...this.engine.layers]) d.stop();
+    for (const d of Object.values(this.engine.decks)) d.stop();
+    for (const d of this.engine.layers) if (this.ownsLayer(d)) d.stop();
     this.layerBusy.clear();
   }
 
@@ -333,12 +336,13 @@ export class Conductor {
    */
   private playLayer(index: number, host: Deck, l: Layer, audio: LayerAudio, t0: number, t1: number): void {
     const now = this.engine.ctx.currentTime;
-    const d = this.engine.layers.find((x) => (this.layerBusy.get(x) ?? 0) <= Math.max(now, t0 - 0.01));
+    const d = this.engine.layers.find((x) => this.ownsLayer(x) && (this.layerBusy.get(x) ?? 0) <= Math.max(now, t0 - 0.01));
     if (!d || !host.grid || t1 <= t0) return;
     if (l.part === "vocal" && audio.track.buffer.numberOfChannels < 4) return;
     this.layerBusy.set(d, t1 + 0.05);
     const hostBeat = host.grid.beat / host.rate;
     d.load(audio.track);
+    this.layerTracks.add(audio.track);
     d.resetMix(now);
     d.setRate(audio.track.analysis.beat / (l.beatRatio * hostBeat));
     const vocal = l.part === "vocal";
@@ -388,6 +392,11 @@ export class Conductor {
     const other = l.overMix && this.pending?.out === host ? this.pending.inn : null;
     if (vocal && other) other.automate(hostMoves.filter((m) => m.target === "mid" || (other.hasStems && m.target === "vox")));
     this.host.onEvent?.({ type: "layer", index, deck: d.id as LayerDeckId, layer: l });
+  }
+
+  /** C/D is free for a layer: empty, or holding one of the conductor's own loops (not a track loaded by hand). */
+  private ownsLayer(d: Deck): boolean {
+    return !d.track || this.layerTracks.has(d.track);
   }
 
   /** Other songs' loops over the playing track, scheduled like its cues. */

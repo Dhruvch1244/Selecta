@@ -5,8 +5,8 @@ import { onFrame } from "@/lib/frame";
 import { startNowPlaying } from "@/lib/now-playing";
 import { getEngine, useApp } from "@/lib/store";
 import { Browser } from "@/panels/browser";
-import { DeckLane } from "@/panels/deck-lane";
-import { LayerStrip } from "@/panels/layer-strip";
+import { DECK_KEYS, DeckLane } from "@/panels/deck-lane";
+import { DECK_IDS } from "@selecta/engine";
 import { Mixer } from "@/panels/mixer";
 import { SetPanel } from "@/panels/set-panel";
 import { FxPad } from "@/panels/fx-pad";
@@ -23,7 +23,10 @@ import { Toolbar } from "@/panels/toolbar";
 export function App() {
   React.useEffect(() => {
     const eng = getEngine();
-    const stop = onFrame((now, dt) => eng.tickMeters(now, dt));
+    const stop = onFrame((now, dt) => {
+      eng.tickMeters(now, dt);
+      useApp.getState().syncPlaying();
+    });
     if (inTauri()) {
       useApp.getState().refreshLibrary().then(() => {
         if (!useApp.getState().tracks.length) void useApp.getState().scan();
@@ -39,16 +42,17 @@ export function App() {
   }, []);
 
   React.useEffect(() => {
+    // One keyboard column per deck: play on the top row, cue below, sync below that.
     const keys: Record<string, () => void> = {
-      q: () => void useApp.getState().togglePlay("A"),
-      w: () => void useApp.getState().togglePlay("B"),
-      a: () => useApp.getState().cue("A"),
-      s: () => useApp.getState().cue("B"),
-      z: () => useApp.getState().sync("A"),
-      x: () => useApp.getState().sync("B"),
       n: () => useSet.getState().skip(),
       l: () => useLayout.getState().toggleLibrary(),
     };
+    for (const id of DECK_IDS) {
+      const k = DECK_KEYS[id];
+      keys[k.play.toLowerCase()] = () => void useApp.getState().togglePlay(id);
+      keys[k.cue.toLowerCase()] = () => useApp.getState().cue(id);
+      keys[k.sync.toLowerCase()] = () => useApp.getState().sync(id);
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.ctrlKey || e.metaKey || e.altKey) return;
       const f = keys[e.key.toLowerCase()];
@@ -79,11 +83,15 @@ export function App() {
             <span className="font-display text-[11px] uppercase tracking-[0.25em] [writing-mode:vertical-rl]">Library ▸</span>
           </button>
         )}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(120px,1fr)_minmax(120px,1fr)_auto_auto] gap-1.5">
+        {/* A and B carry the set, full width so their beat grids line up; C and D side by side below. */}
+        <div className="grid min-h-0 grid-rows-[auto_minmax(110px,1.2fr)_minmax(110px,1.2fr)_minmax(150px,1fr)_auto] gap-1.5">
           <SetPanel />
           <DeckLane id="A" />
           <DeckLane id="B" />
-          <LayerStrip />
+          <div className="grid min-h-0 grid-cols-2 gap-1.5">
+            <DeckLane id="C" />
+            <DeckLane id="D" />
+          </div>
           <FxPad />
         </div>
         <Mixer />

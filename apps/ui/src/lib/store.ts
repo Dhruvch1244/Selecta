@@ -2,7 +2,7 @@
 // that changes every frame (positions, meters) is read straight from the
 // engine in the frame loop instead, so React never re-renders at 60 Hz.
 
-import { Engine, type DeckId, keylockSemitones, matchRate, posOfBar, shiftPitch } from "@selecta/engine";
+import { type AnyDeckId, type Deck, DECK_IDS, Engine, keylockSemitones, matchRate, posOfBar, shiftPitch } from "@selecta/engine";
 import type { Analysis, TrackSummary } from "@selecta/protocol";
 import { create } from "zustand";
 import { api, type AudioOutput, type Settings } from "./api";
@@ -10,13 +10,25 @@ import { loadTrackAudio } from "./track-audio";
 
 let engine: Engine | null = null;
 /** Each deck's track as decoded, before any keylock render (what keylock re-shifts from). */
-const originals: Record<DeckId, AudioBuffer | null> = { A: null, B: null };
+const originals: Record<AnyDeckId, AudioBuffer | null> = { A: null, B: null, C: null, D: null };
 /** The engine is created on first use, which is always a user gesture (autoplay policy). */
 export function getEngine(): Engine {
   engine ??= new Engine();
   return engine;
 }
 export const peekEngine = (): Engine | null => engine;
+
+/**
+ * The deck another one syncs to, as a "master" deck on a 4-deck controller:
+ * A and B sync to each other; C and D to whichever of A/B is playing
+ * (the louder if both are), else to any other loaded deck.
+ */
+function syncTarget(eng: Engine, id: AnyDeckId): Deck | null {
+  const others = DECK_IDS.filter((x) => x !== id).map((x) => eng.all[x]);
+  const main = id === "A" || id === "B" ? [eng.decks[id === "A" ? "B" : "A"]] : [eng.decks.A, eng.decks.B];
+  const playing = main.filter((d) => d.track && d.playing).sort((a, b) => b.meter.rmsDb - a.meter.rmsDb);
+  return playing[0] ?? main.find((d) => d.track) ?? others.find((d) => d.track && d.playing) ?? others.find((d) => d.track) ?? null;
+}
 
 /** The speaker delay every visual must allow for: calibrated, else the output's typical one. */
 export function outputDelayMs(settings: Settings | null, output: AudioOutput | null): number {
@@ -49,21 +61,23 @@ interface State {
   /** Detected audio output (for the speaker-delay default). */
   output: AudioOutput | null;
   status: string;
-  decks: Record<DeckId, DeckView>;
+  decks: Record<AnyDeckId, DeckView>;
   refreshLibrary: () => Promise<void>;
   scan: () => Promise<void>;
   setMusicDirs: (dirs: string[]) => Promise<void>;
   saveSettings: (s: Settings) => Promise<void>;
   watchJobs: () => void;
-  load: (deck: DeckId, track: TrackSummary) => Promise<void>;
-  togglePlay: (deck: DeckId) => Promise<void>;
-  cue: (deck: DeckId) => void;
-  sync: (deck: DeckId) => void;
+  load: (deck: AnyDeckId, track: TrackSummary) => Promise<void>;
+  togglePlay: (deck: AnyDeckId) => Promise<void>;
+  cue: (deck: AnyDeckId) => void;
+  sync: (deck: AnyDeckId) => void;
+  /** Mirror the engine's play state into the deck views (sets and loop decks start and stop decks too). */
+  syncPlaying: () => void;
   setStatus: (s: string) => void;
 }
 
 export const useApp = create<State>((set, get) => {
-  const patchDeck = (id: DeckId, p: Partial<DeckView>) => set((s) => ({ decks: { ...s.decks, [id]: { ...s.decks[id], ...p } } }));
+  const patchDeck = (id: AnyDeckId, p: Partial<DeckView>) => set((s) => ({ decks: { ...s.decks, [id]: { ...s.decks[id], ...p } } }));
 
   return {
     settings: null,
@@ -74,7 +88,7 @@ export const useApp = create<State>((set, get) => {
     stemming: null,
     output: null,
     status: "",
-    decks: { A: emptyDeck(), B: emptyDeck() },
+    decks: { A: emptyDeck(), B: emptyDeck(), C: emptyDeck(), D: emptyDeck() },
 
     setStatus: (status) => set({ status }),
 
@@ -147,7 +161,7 @@ export const useApp = create<State>((set, get) => {
         const loaded = await loadTrackAudio(track);
         const analysis = loaded.analysis;
         if (get().decks[id].trackId !== track.id) return; // a newer load won
-        eng.decks[id].load(loaded);
+        eng.all[id].load(loaded);
         originals[id] = loaded.buffer;
         patchDeck(id, { analysis, loading: false, playing: false, rate: 1 });
         void get().refreshLibrary();
@@ -159,7 +173,7 @@ export const useApp = create<State>((set, get) => {
     togglePlay: async (id) => {
       const eng = getEngine();
       await eng.resume();
-      const d = eng.decks[id];
+      const d = eng.all[id];
       if (!d.track) return;
       if (d.playing) d.stop();
       else d.play();
@@ -167,22 +181,32 @@ export const useApp = create<State>((set, get) => {
     },
 
     cue: (id) => {
-      const d = getEngine().decks[id];
+      const d = getEngine().all[id];
       if (!d.track) return;
       d.seek(posOfBar(d.grid!, d.track.analysis.startBar));
       patchDeck(id, { playing: d.playing });
     },
 
     /**
-     * Match tempo to the other deck and, if both are playing, land this deck's
-     * next downbeat on the other's next downbeat. Refuses beyond +-8% (no
-     * keylock yet), because the pitch shift would be audible.
+     * Match tempo to the master deck (see syncTarget) and, if both are
+     * playing, land this deck's next downbeat on the master's next downbeat.
+     * Refuses beyond +-8%, because the pitch shift would be audible.
      */
+    syncPlaying: () => {
+      const eng = peekEngine();
+      if (!eng) return;
+      const views = get().decks;
+      for (const id of DECK_IDS) {
+        const p = eng.all[id].playing;
+        if (views[id].playing !== p) patchDeck(id, { playing: p });
+      }
+    },
+
     sync: (id) => {
       const eng = getEngine();
-      const me = eng.decks[id];
-      const other = eng.decks[id === "A" ? "B" : "A"];
-      if (!me.track || !other.track) return get().setStatus("Load both decks to sync.");
+      const me = eng.all[id];
+      const other = syncTarget(eng, id);
+      if (!me.track || !other?.track) return get().setStatus("Load another deck to sync to.");
       const rate = matchRate(other.bpm, me.track.analysis.bpm);
       if (rate === null) return get().setStatus(`Too far apart to beatmatch (${other.bpm.toFixed(1)} vs ${me.track.analysis.bpm.toFixed(1)} BPM).`);
       if (other.playing && me.playing) {
@@ -194,7 +218,7 @@ export const useApp = create<State>((set, get) => {
       }
       patchDeck(id, { rate, playing: me.playing });
       const pct = `${rate >= 1 ? "+" : ""}${((rate - 1) * 100).toFixed(2)}%`;
-      get().setStatus(`Deck ${id} synced to ${other.bpm.toFixed(2)} BPM (${pct}).`);
+      get().setStatus(`Deck ${id} synced to deck ${other.id}: ${other.bpm.toFixed(2)} BPM (${pct}).`);
       // Keylock: re-render the next few minutes at the corrected pitch, then swap it in seamlessly.
       const orig = originals[id];
       if (get().settings?.keylock !== false && orig && me.track && Math.abs(keylockSemitones(rate)) >= 0.01) {

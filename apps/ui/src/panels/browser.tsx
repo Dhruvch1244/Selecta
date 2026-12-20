@@ -1,4 +1,5 @@
 import * as React from "react";
+import type { AnyDeckId } from "@selecta/engine";
 import type { TrackSummary } from "@selecta/protocol";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/dsgn/button";
@@ -110,7 +111,7 @@ export function Browser() {
   );
 }
 
-function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top: number; selected: boolean; onSelect: () => void; onLoad: (d: "A" | "B") => void }) {
+function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top: number; selected: boolean; onSelect: () => void; onLoad: (d: AnyDeckId) => void }) {
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -159,6 +160,8 @@ function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top
         <ContextMenuItem onSelect={() => onLoad("B")}>
           Load to deck B<ContextMenuShortcut>⇧Enter</ContextMenuShortcut>
         </ContextMenuItem>
+        <ContextMenuItem onSelect={() => onLoad("C")}>Load to deck C</ContextMenuItem>
+        <ContextMenuItem onSelect={() => onLoad("D")}>Load to deck D</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem disabled>{t.path.split(/[\\/]/).slice(-2).join("/")}</ContextMenuItem>
       </ContextMenuContent>

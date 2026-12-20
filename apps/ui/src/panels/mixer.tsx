@@ -1,5 +1,5 @@
 import * as React from "react";
-import { EQ_KILL_DB, type Band, type DeckId, type Stem } from "@selecta/engine";
+import { type AnyDeckId, EQ_KILL_DB, type Band, type Stem } from "@selecta/engine";
 import { Fader } from "@/components/studio/fader";
 import { Knob } from "@/components/studio/knob";
 import { Lcd } from "@/components/studio/lcd";
@@ -21,13 +21,15 @@ const db = (v: number) => (v <= EQ_KILL_DB ? "kill" : `${v > 0 ? "+" : ""}${v.to
 export function Mixer() {
   // One grid for the whole console, flowing by column: 8 shared rows
   // (name, trim, hi, mid, low, filter, stems, fader). Every control sits on
-  // the same row as its neighbour's, and all three faders start and end level
+  // the same row as its neighbour's, and all five faders start and end level
   // (the master's readouts span the knob rows).
   return (
     <Panel title="Mixer" bodyClassName="p-1.5">
-      <div className="grid h-full grid-flow-col grid-cols-[repeat(2,4rem)_3.5rem] grid-rows-[repeat(7,auto)_minmax(6rem,1fr)] justify-center gap-x-1 gap-y-1">
+      <div className="grid h-full grid-flow-col grid-cols-[repeat(4,3.75rem)_3.5rem] grid-rows-[repeat(7,auto)_minmax(6rem,1fr)] justify-center gap-x-1 gap-y-1">
         <Strip id="A" />
         <Strip id="B" />
+        <Strip id="C" />
+        <Strip id="D" />
         <MasterStrip />
       </div>
     </Panel>
@@ -37,9 +39,9 @@ export function Mixer() {
 /** A console cell: one row of one channel. */
 const cell = "flex justify-center items-center";
 
-function Strip({ id }: { id: DeckId }) {
+function Strip({ id }: { id: AnyDeckId }) {
   const color = DECK_COLOR[id];
-  const deck = getEngine().decks[id];
+  const deck = getEngine().all[id];
   const [trim, setTrim] = React.useState(0);
   const [eq, setEq] = React.useState<Record<Band, number>>({ high: 0, mid: 0, low: 0 });
   const [filter, setFilter] = React.useState(0);
@@ -99,8 +101,8 @@ function Strip({ id }: { id: DeckId }) {
  * instrumental of this deck. They read the engine's real gains each frame,
  * so they also light up when a set's mashup moves automate them.
  */
-function StemKills({ id, color }: { id: DeckId; color: string }) {
-  const deck = getEngine().decks[id];
+function StemKills({ id, color }: { id: AnyDeckId; color: string }) {
+  const deck = getEngine().all[id];
   const [st, setSt] = React.useState({ has: false, vox: 1, inst: 1 });
   React.useEffect(
     () =>
