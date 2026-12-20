@@ -377,7 +377,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            if !e.file_name().to_string_lossy().starts_with('.') {
+            // Hidden folders, and recorded sets (they'd come back as "tracks").
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && name != crate::record::RECORDINGS_DIR {
                 walk(&p, out);
             }
         } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| AUDIO_EXTS.contains(&x.to_ascii_lowercase().as_str())) {

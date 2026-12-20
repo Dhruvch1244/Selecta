@@ -1,6 +1,6 @@
 import * as React from "react";
-import { type AnyDeckId, EQ_KILL_DB, type Band, type Stem } from "@selecta/engine";
-import { Fader } from "@/components/studio/fader";
+import { type AnyDeckId, EQ_KILL_DB, type Band, type Stem, type XfAssign, type XfCurve } from "@selecta/engine";
+import { Crossfader, Fader } from "@/components/studio/fader";
 import { Knob } from "@/components/studio/knob";
 import { Lcd } from "@/components/studio/lcd";
 import { Meter } from "@/components/studio/meter";
@@ -19,19 +19,21 @@ const db = (v: number) => (v <= EQ_KILL_DB ? "kill" : `${v > 0 ? "+" : ""}${v.to
  * engine; the engine stays the source of truth for audio.
  */
 export function Mixer() {
-  // One grid for the whole console, flowing by column: 8 shared rows
-  // (name, trim, hi, mid, low, filter, stems, fader). Every control sits on
-  // the same row as its neighbour's, and all five faders start and end level
-  // (the master's readouts span the knob rows).
+  // One grid for the whole console, flowing by column: 10 shared rows
+  // (name, trim, hi, mid, low, filter, stems, cue, fader, crossfader side).
+  // Every control sits on the same row as its neighbour's, and all five
+  // faders start and end level (the master's readouts span the knob rows).
+  // The crossfader runs under it all.
   return (
-    <Panel title="Mixer" bodyClassName="p-1.5">
-      <div className="grid h-full grid-flow-col grid-cols-[repeat(4,3.75rem)_3.5rem] grid-rows-[repeat(7,auto)_minmax(6rem,1fr)] justify-center gap-x-1 gap-y-1">
+    <Panel title="Mixer" bodyClassName="flex flex-col gap-1.5 p-1.5">
+      <div className="grid min-h-0 flex-1 grid-flow-col grid-cols-[repeat(4,3.75rem)_3.5rem] grid-rows-[repeat(8,auto)_minmax(6rem,1fr)_auto] justify-center gap-x-1 gap-y-1">
         <Strip id="A" />
         <Strip id="B" />
         <Strip id="C" />
         <Strip id="D" />
         <MasterStrip />
       </div>
+      <CrossfaderRow />
     </Panel>
   );
 }
@@ -88,10 +90,12 @@ function Strip({ id }: { id: AnyDeckId }) {
         onChange={(v) => { setFilter(v); deck.setFilter(v); }}
       /></div>
       <div className={cell}><StemKills id={id} color={color} /></div>
-      <div className="flex min-h-0 items-stretch justify-center gap-1 rounded-b-sm bg-[var(--glass)] py-1.5">
+      <div className={cell}><CueButton id={id} color={color} /></div>
+      <div className="flex min-h-0 items-stretch justify-center gap-1 bg-[var(--glass)] py-1.5">
         <Fader color={color} label={`Deck ${id} volume`} min={0} max={1} defaultValue={1} value={fader} onChange={(v) => { setFader(v); deck.setFader(v); }} />
         <Meter label={`Deck ${id}`} read={read} onResetClip={() => (deck.meter = { ...deck.meter, clipped: false })} />
       </div>
+      <div className={cn(cell, "rounded-b-sm bg-[var(--glass)] pb-1")}><XfAssignToggle id={id} color={color} /></div>
     </>
   );
 }
@@ -163,14 +167,130 @@ function MasterStrip() {
       <div className={cn(cell, "rounded-t-sm border-t-2 border-accent bg-[var(--glass)] py-1")}>
         <span className="font-display text-[13px] font-semibold tracking-wider text-accent">MST</span>
       </div>
-      <div className="row-span-6 flex flex-col items-center justify-start gap-3 pt-1">
+      <div className="row-span-7 flex flex-col items-center justify-start gap-3 pt-1">
         <Lcd label="Lim dB" valueRef={gr} width="w-[3.25rem]" hint="Limiter gain reduction: how hard the -1 dBFS brickwall is working">--</Lcd>
         <Lcd label="Out ms" valueRef={lat} width="w-[3.25rem]" hint="Output delay the visuals allow for (Settings → Output to calibrate)">--</Lcd>
+        <SplitCueToggle />
       </div>
-      <div className="flex min-h-0 items-stretch justify-center gap-1 rounded-b-sm bg-[var(--glass)] py-1.5">
+      <div className="flex min-h-0 items-stretch justify-center gap-1 bg-[var(--glass)] py-1.5">
         <Fader label="Master volume" min={0} max={1} defaultValue={0.85} value={vol} onChange={(v) => { setVol(v); getEngine().setVolume(v); }} />
         <Meter label="Master" read={read} onResetClip={() => { const e = peekEngine(); if (e) e.master = { ...e.master, clipped: false }; }} />
       </div>
+      <div className={cn(cell, "rounded-b-sm bg-[var(--glass)] pb-1")}><CurveToggle /></div>
     </>
+  );
+}
+
+const pill = "h-5 rounded-[2px] border font-mono text-[9px] tracking-wider transition-colors duration-100";
+
+/**
+ * Headphone cue (PFL): send this deck, pre-fader, to the cue bus. Heard in
+ * the right ear once split cue is on in the master section.
+ */
+function CueButton({ id, color }: { id: AnyDeckId; color: string }) {
+  const [on, setOn] = React.useState(false);
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={`Deck ${id} headphone cue`}
+      onClick={() => {
+        getEngine().setCue(id, !on);
+        setOn(!on);
+      }}
+      {...hintProps({ label: `Cue deck ${id} in the headphones`, value: "Pre-fader. You hear it in the right ear when Split cue (master) is on" })}
+      className={cn(pill, "mx-1 w-full", on ? "border-transparent text-background" : "border-border bg-secondary text-muted-foreground hover:text-foreground")}
+      style={on ? { background: color } : undefined}
+    >
+      CUE
+    </button>
+  );
+}
+
+const SIDES: [XfAssign, string][] = [["L", "L"], ["thru", "T"], ["R", "R"]];
+
+/** Which side of the crossfader this deck sits on (T: thru, not affected). */
+function XfAssignToggle({ id, color }: { id: AnyDeckId; color: string }) {
+  const [side, setSide] = React.useState<XfAssign>(() => getEngine().crossfader.assign[id]);
+  return (
+    <div className="flex w-full gap-px px-1" role="radiogroup" aria-label={`Deck ${id} crossfader side`}>
+      {SIDES.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={side === v}
+          onClick={() => {
+            getEngine().setCrossfader({ assign: { [id]: v } });
+            setSide(v);
+          }}
+          {...hintProps({ label: `Deck ${id} on the crossfader`, value: v === "thru" ? "Thru: the crossfader doesn't touch it" : `Left/right side: ${v === "L" ? "left" : "right"}` })}
+          className={cn(pill, "flex-1", side === v ? "border-transparent text-background" : "border-border bg-secondary text-muted-foreground")}
+          style={side === v ? { background: color } : undefined}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Split cue: the mix in the left ear, the cued decks in the right. Headphones only. */
+function SplitCueToggle() {
+  const [on, setOn] = React.useState(false);
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={() => {
+        getEngine().setSplitCue(!on);
+        setOn(!on);
+      }}
+      {...hintProps({ label: on ? "Split cue on" : "Split cue (headphones)", value: "Mix in the left ear, cued decks in the right. Only on headphones: speakers would play the mix on one side" })}
+      className={cn(pill, "w-[3.25rem] leading-tight", on ? "border-transparent bg-accent text-accent-foreground" : "border-border bg-secondary text-muted-foreground hover:text-foreground")}
+    >
+      SPLIT
+    </button>
+  );
+}
+
+function CurveToggle() {
+  const [curve, setCurve] = React.useState<XfCurve>(() => getEngine().crossfader.curve);
+  const next: XfCurve = curve === "smooth" ? "sharp" : "smooth";
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        getEngine().setCrossfader({ curve: next });
+        setCurve(next);
+      }}
+      {...hintProps({ label: `Crossfader curve: ${curve}`, value: curve === "smooth" ? "Gentle blend to each end. Click for a sharp scratch cut" : "Full until the very end (scratching). Click for a smooth blend" })}
+      className={cn(pill, "mx-1 w-full border-border bg-secondary text-muted-foreground hover:text-foreground")}
+    >
+      {curve === "smooth" ? "SMTH" : "SHRP"}
+    </button>
+  );
+}
+
+/** The crossfader, under the whole console. Centre: every deck at full. */
+function CrossfaderRow() {
+  const [x, setX] = React.useState(() => getEngine().crossfader.x);
+  return (
+    <div className="flex items-center gap-2 rounded-sm bg-[var(--glass)] px-2 py-1">
+      <span className="font-display text-[10px] uppercase tracking-wider text-muted-foreground">L</span>
+      <Crossfader
+        label="Crossfader"
+        min={-1}
+        max={1}
+        defaultValue={0}
+        value={x}
+        onChange={(v) => {
+          const snapped = Math.abs(v) < 0.03 ? 0 : v;
+          setX(snapped);
+          getEngine().setCrossfader({ x: snapped });
+        }}
+      />
+      <span className="font-display text-[10px] uppercase tracking-wider text-muted-foreground">R</span>
+    </div>
   );
 }

@@ -1286,6 +1286,14 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             q -= 0.4 * vc;
         }
     }
+    // No dead air waiting for a drop: once the outgoing has gone, the incoming
+    // must carry the room. A filter fade that hands over 6 bars before the
+    // incoming's drop left a 10 LU hole in a real set.
+    if !matches!(t.kind, K::DoubleDrop | K::Mashup) {
+        let before = e_mean(pa, t.enter_at.saturating_sub(8), t.enter_at.max(1));
+        let after: Vec<f64> = (0..16).map(|k| e_at(a, ib + k)).collect();
+        q -= 0.9 * energy_hole(before, &after);
+    }
     // Played about as long as intended.
     let played = moment.saturating_sub(prev_in) as f64 * p.bar_sec(prev_rate);
     q -= 0.8 * ((played - p.est_play).abs() / p.est_play.max(1.0)).min(1.0);
@@ -1300,6 +1308,23 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
         q -= 0.3;
     }
     q
+}
+
+/// How badly the first bars after a hand-off sag (0 none, 1 bad): `before` is
+/// the outgoing's level coming into the transition, `after` the incoming's
+/// bar energies from the hand-off on (16 bars). It's a hole when the
+/// incoming sits well under both the set's level and the level it reaches
+/// itself a few bars later: the room waiting for a drop with nobody
+/// playing. A move into a real breakdown (the incoming stays low) isn't one.
+fn energy_hole(before: f64, after: &[f64]) -> f64 {
+    let (head, rest) = after.split_at(after.len().min(8));
+    if head.is_empty() || rest.is_empty() {
+        return 0.0;
+    }
+    let peak = rest.iter().cloned().fold(0.0, f64::max);
+    let carry = before.min(peak);
+    let sag = head.iter().map(|e| (carry - e - 0.15).max(0.0)).sum::<f64>() / head.len() as f64;
+    (sag / 0.3).min(1.0)
 }
 
 fn script(
@@ -1952,6 +1977,19 @@ mod tests {
             }
         }
         assert!(cuts > 0, "rapid sets should contain cuts");
+    }
+
+    #[test]
+    fn a_hand_off_into_a_quiet_build_before_the_drop_is_a_hole() {
+        // The set was loud; the incoming idles at 0.3 for 6 bars, then drops.
+        let waiting: Vec<f64> = [0.3; 6].into_iter().chain([0.95; 10]).collect();
+        assert!(energy_hole(0.9, &waiting) > 0.6, "{}", energy_hole(0.9, &waiting));
+        // Landing on the drop: no hole.
+        assert_eq!(energy_hole(0.9, &[0.95; 16]), 0.0);
+        // Into a real breakdown that stays down: a choice, not a hole.
+        assert_eq!(energy_hole(0.9, &[0.3; 16]), 0.0);
+        // From a quiet outgoing into a quiet build: nothing to fall from.
+        assert_eq!(energy_hole(0.35, &waiting), 0.0);
     }
 
     #[test]
