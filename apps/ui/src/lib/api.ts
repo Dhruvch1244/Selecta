@@ -2,7 +2,7 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, Intent, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
+import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
 import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
@@ -71,6 +71,8 @@ export const api = {
   set: (id: string) => call<SetPlan>("set_get", { id }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),
   aiStatus: () => call<AiStatus>("ai_status"),
+  cuesGet: (id: string) => call<HotCue[]>("cues_get", { id }),
+  cuesSet: (id: string, cues: HotCue[]) => call<void>("cues_set", { id, cues }),
   recordStart: (title: string, when: string, rate: number) => call<string>("record_start", { title, when, rate }),
   /** Raw IPC body: 16-bit PCM bytes go over as-is, not as JSON. */
   recordChunk: (pcm: Int16Array) => call<void>("record_chunk", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),

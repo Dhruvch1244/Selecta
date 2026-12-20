@@ -5,7 +5,7 @@ import { onFrame } from "@/lib/frame";
 import { startNowPlaying } from "@/lib/now-playing";
 import { getEngine, useApp } from "@/lib/store";
 import { Browser } from "@/panels/browser";
-import { DECK_KEYS, DeckLane } from "@/panels/deck-lane";
+import { cueTriggers, DECK_KEYS, DeckLane } from "@/panels/deck-lane";
 import { DECK_IDS } from "@selecta/engine";
 import { Mixer } from "@/panels/mixer";
 import { SetPanel } from "@/panels/set-panel";
@@ -55,6 +55,13 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.ctrlKey || e.metaKey || e.altKey) return;
+      // Hot cues: 1-8 on deck A, Shift+1-8 on deck B (by key position, so Shift's symbols don't matter).
+      const digit = /^Digit([1-8])$/.exec(e.code);
+      if (digit) {
+        e.preventDefault();
+        cueTriggers[e.shiftKey ? "B" : "A"]?.(Number(digit[1]) - 1);
+        return;
+      }
       const f = keys[e.key.toLowerCase()];
       if (f) {
         e.preventDefault();
@@ -84,7 +91,7 @@ export function App() {
           </button>
         )}
         {/* A and B carry the set, full width so their beat grids line up; C and D side by side below. */}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(110px,1.2fr)_minmax(110px,1.2fr)_minmax(150px,1fr)_auto] gap-1.5">
+        <div className="grid min-h-0 grid-rows-[auto_minmax(130px,1.1fr)_minmax(130px,1.1fr)_minmax(180px,1fr)_auto] gap-1.5">
           <SetPanel />
           <DeckLane id="A" />
           <DeckLane id="B" />

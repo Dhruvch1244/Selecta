@@ -1,5 +1,7 @@
 import * as React from "react";
-import { type AnyDeckId, barOfPos, fire, posOfBar, type Deck } from "@selecta/engine";
+import { type AnyDeckId, autoCues, barOfPos, CUE_SLOTS, type Cue, fire, jumpToCue, mergeCues, posOfBar, snapToBeat, type Deck } from "@selecta/engine";
+import type { Analysis } from "@selecta/protocol";
+import { api } from "@/lib/api";
 import { getConductor, useSet } from "@/lib/set-store";
 import { Button } from "@/components/dsgn/button";
 import { Panel } from "@/components/studio/panel";
@@ -35,6 +37,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
   const deck = getEngine().all[id];
   const color = DECK_COLOR[id];
   const layer = useSet((s) => (id === "C" || id === "D" ? s.layers[id]?.layer : undefined));
+  const { cues, setMine } = useDeckCues(view.trackId, view.analysis);
   const readout = React.useRef<HTMLSpanElement>(null);
   const [over, setOver] = React.useState(false);
 
@@ -131,6 +134,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
         <span ref={readout} className="font-mono text-[11px] tabular-nums text-muted-foreground" />
       </div>
       <PerformRow deck={deck} color={color} enabled={!!a} compact={id === "C" || id === "D"} />
+      {!layer && <HotCueRow id={id} deck={deck} color={color} cues={cues} setMine={setMine} compact={id === "C" || id === "D"} />}
       <div className="relative min-h-0 flex-1">
         <DetailWave deck={deck} color={color} className="h-full" />
         {view.loading && <Overlay>Analysing and decoding…</Overlay>}
@@ -139,7 +143,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
       {layer ? (
         <LoopWave deck={deck} color={color} className="h-6" />
       ) : (
-        <OverviewWave deck={deck} color={color} className="h-6" onSeek={(pos) => seekInPhase(deck, pos)} />
+        <OverviewWave deck={deck} color={color} className="h-6" cues={cues} onSeek={(pos) => seekInPhase(deck, pos)} />
       )}
     </Panel>
   );
@@ -247,6 +251,98 @@ function PerformRow({ deck, color, enabled, compact }: { deck: Deck; color: stri
           ECHO
         </button>
       </div>
+    </div>
+  );
+}
+
+type MyCue = { slot: number; pos: number; label: string };
+/** Hit a deck's hot cue from the keyboard (registered by each lane). */
+export const cueTriggers: Partial<Record<AnyDeckId, (slot: number) => void>> = {};
+
+/** A track's cues: automatic ones from its analysis, yours (saved per track) on top. */
+function useDeckCues(trackId: string | null, analysis: Analysis | null) {
+  const [mine, setMineState] = React.useState<MyCue[]>([]);
+  React.useEffect(() => {
+    setMineState([]);
+    if (!trackId) return;
+    let live = true;
+    api.cuesGet(trackId).then((c) => live && setMineState(c)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [trackId]);
+  const cues = React.useMemo(() => (analysis ? mergeCues(autoCues(analysis), mine) : []), [analysis, mine]);
+  const setMine = React.useCallback(
+    (next: MyCue[]) => {
+      setMineState(next);
+      if (trackId) void api.cuesSet(trackId, next).catch((e) => useHintStore.getState().set({ label: "Couldn't save the cue", value: String(e) }));
+    },
+    [trackId],
+  );
+  return { cues, mine, setMine: (f: (m: MyCue[]) => MyCue[]) => setMine(f(mine)) };
+}
+
+/**
+ * Eight hot cues, as on a CDJ: the analysis fills them (start, drops,
+ * breaks, outro: outlined pads), yours override them (filled pads). Hit one
+ * to jump on the next beat, in phase; an empty pad saves a cue at the
+ * playhead; Shift-click saves over a pad; right-click clears yours.
+ */
+function HotCueRow({ id, deck, color, cues, setMine, compact }: { id: AnyDeckId; deck: Deck; color: string; cues: Cue[]; setMine: (f: (m: MyCue[]) => MyCue[]) => void; compact: boolean }) {
+  const enabled = !!deck.track;
+  const save = (slot: number) => {
+    const tr = deck.track;
+    if (!tr) return;
+    const pos = snapToBeat(tr.analysis, deck.position(deck.heardTime()));
+    const label = `Cue ${slot + 1}`;
+    setMine((m) => [...m.filter((c) => c.slot !== slot), { slot, pos, label }]);
+    useHintStore.getState().set({ label: `Cue ${slot + 1} saved on deck ${id}`, value: `bar ${Math.floor(barOfPos(deck.grid!, pos))}` });
+  };
+  const hit = (slot: number, shift = false) => {
+    const c = cues.find((x) => x.slot === slot);
+    if (!c || shift) return save(slot);
+    if (!guarded(deck)) return;
+    jumpToCue(deck, c.pos);
+  };
+  React.useEffect(() => {
+    cueTriggers[id] = (slot) => hit(slot);
+    return () => {
+      delete cueTriggers[id];
+    };
+  });
+  const pad = "h-5 min-w-0 flex-1 truncate rounded-[2px] border px-1 text-left font-mono text-[9.5px] tracking-wide transition-colors duration-100 disabled:opacity-30 active:translate-y-px";
+  return (
+    <div className="flex gap-0.5" role="group" aria-label={`Deck ${id} hot cues`}>
+      {Array.from({ length: CUE_SLOTS }, (_, slot) => {
+        const c = cues.find((x) => x.slot === slot);
+        const key = id === "A" ? `${slot + 1}` : id === "B" ? `Shift+${slot + 1}` : undefined;
+        return (
+          <button
+            key={slot}
+            type="button"
+            disabled={!enabled}
+            onClick={(e) => hit(slot, e.shiftKey)}
+            onContextMenu={(e) => {
+              if (c && !c.auto) {
+                e.preventDefault();
+                setMine((m) => m.filter((x) => x.slot !== slot));
+              }
+            }}
+            {...hintProps({
+              label: c ? `${c.label} (cue ${slot + 1})` : `Cue ${slot + 1}: empty`,
+              value: c
+                ? `${c.auto ? "Placed from the analysis" : "Yours"} · bar ${Math.floor(barOfPos(deck.grid ?? { beat: 1, downbeat0: 0 }, c.pos))}. Jumps on the next beat, in phase.${c.auto ? " Shift-click to save over it." : " Right-click to clear."}`
+                : "Click to save a cue at the playhead (snapped to the beat)",
+              ...(key ? { keys: key } : {}),
+            })}
+            className={cn(pad, c ? (c.auto ? "border-[var(--ink-faint)] bg-transparent text-foreground" : "border-transparent text-background") : "border-dashed border-border bg-transparent text-[var(--ink-faint)]")}
+            style={c && !c.auto ? { background: color } : c ? { borderColor: color } : undefined}
+          >
+            <span className="opacity-70">{slot + 1}</span>
+            {!compact && c && <span> {c.label}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }

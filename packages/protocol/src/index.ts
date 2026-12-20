@@ -7,6 +7,7 @@ export type { FxCue } from "./generated/FxCue";
 export type { FxDef } from "./generated/FxDef";
 export type { FxTarget } from "./generated/FxTarget";
 export type { GroupProgress } from "./generated/GroupProgress";
+export type { HotCue } from "./generated/HotCue";
 export type { Intent } from "./generated/Intent";
 export type { Layer } from "./generated/Layer";
 export type { LayerKind } from "./generated/LayerKind";

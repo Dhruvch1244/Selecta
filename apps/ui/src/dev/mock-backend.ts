@@ -77,8 +77,17 @@ function recordingHandlers(): Record<string, (args: Record<string, unknown>) => 
   };
 }
 
+/** Hot cues you set, kept per track id for the session. */
+function cueHandlers(): Record<string, (args: Record<string, unknown>) => unknown> {
+  const cues = new Map<string, unknown[]>();
+  return {
+    cues_get: (a) => cues.get(String(a.id)) ?? [],
+    cues_set: (a) => void cues.set(String(a.id), a.cues as unknown[]),
+  };
+}
+
 function install(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
-  Object.assign(handlers, recordingHandlers());
+  Object.assign(handlers, recordingHandlers(), cueHandlers());
   Object.assign(window, {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {

@@ -19,7 +19,7 @@ use selecta_core::compose;
 use selecta_core::decode::{decode_mono, to_analysis_rate};
 use selecta_core::intent;
 use selecta_core::jobs::{GroupProgress, Priority, Scheduler};
-use selecta_core::library::{Library, ScanReport, SetSummary, TrackSummary};
+use selecta_core::library::{HotCue, Library, ScanReport, SetSummary, TrackSummary};
 use selecta_core::llm::{self, AiConfig, AiStatus};
 use selecta_core::planner::{self, SetPlan};
 use selecta_core::record;
@@ -95,6 +95,19 @@ fn detect_output() -> AudioOutput {
         }
     };
     AudioOutput { description: prop("device.description").unwrap_or_else(|| name.clone()), name, bluetooth, codec, suggested_delay_ms }
+}
+
+/// Hot cues you set on a track.
+#[tauri::command(async)]
+async fn cues_get(app: State<'_, App>, id: String) -> Res<Vec<HotCue>> {
+    let lib = app.lib.clone();
+    blocking(move || lib.hot_cues(&id).map_err(err)).await
+}
+
+#[tauri::command(async)]
+async fn cues_set(app: State<'_, App>, id: String, cues: Vec<HotCue>) -> Res<()> {
+    let lib = app.lib.clone();
+    blocking(move || lib.set_hot_cues(&id, &cues).map_err(err)).await
 }
 
 /// The recording in progress (the master mix streaming to a WAV), and its set title.
@@ -733,7 +746,9 @@ pub fn run() {
             track_vocals,
             record_start,
             record_chunk,
-            record_stop
+            record_stop,
+            cues_get,
+            cues_set
         ])
         .run(tauri::generate_context!())
         .expect("error while running Selecta");
