@@ -12,6 +12,7 @@ export type { Intent } from "./generated/Intent";
 export type { Layer } from "./generated/Layer";
 export type { LayerKind } from "./generated/LayerKind";
 export type { LayerPart } from "./generated/LayerPart";
+export type { LyricLine } from "./generated/LyricLine";
 export type { Priority } from "./generated/Priority";
 export type { ScanReport } from "./generated/ScanReport";
 export type { Section } from "./generated/Section";

@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod layers;
 pub mod library;
 pub mod llm;
+pub mod lyrics;
 pub mod planner;
 pub mod record;
 pub mod stems;

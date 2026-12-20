@@ -133,6 +133,12 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
           >
             <Switch checked={settings.keylock} onCheckedChange={(v) => void saveSettings({ ...settings, keylock: v })} aria-label="Keylock" />
           </Row>
+          <Row
+            label="Stage lyrics"
+            hint="Show synced lyrics in the stage view (P), looked up on lrclib.net. This sends each played track's artist, title, album and length to lrclib.net; answers are cached in your library."
+          >
+            <Switch checked={settings.lyricsOnline ?? false} onCheckedChange={(v) => void saveSettings({ ...settings, lyricsOnline: v })} aria-label="Look up stage lyrics on lrclib.net" />
+          </Row>
         </Section>
 
         <StemsSection />
