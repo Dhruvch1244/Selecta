@@ -2,7 +2,7 @@
 // Kept apart from the deck store so manual DJing and set playback stay
 // independent; while a set plays the conductor owns both decks.
 
-import { Conductor, type ConductorEvent, type DeckId, type LayerDeckId } from "@selecta/engine";
+import { type AnyDeckId, Conductor, type ConductorEvent, type DeckId, type LayerDeckId } from "@selecta/engine";
 import type { Layer, SetPlan, SetSummary } from "@selecta/protocol";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
@@ -55,6 +55,7 @@ export const useSet = create<SetState>((set, get) => {
       status(`✦ ${label}: ${e.reason}`);
     } else if (e.type === "layer") {
       set({ layers: { ...get().layers, [e.deck]: { layer: e.layer, host: e.index } } });
+      syncDeckView(e.deck, e.layer.id, e.layer.artist, e.layer.title);
       const what = e.layer.part === "vocal" ? "vocal hook" : "riff";
       status(`⟲ ${e.layer.kind}: ${e.layer.title} ${what} on deck ${e.deck}`);
     } else if (e.type === "postponed") status("Next track still decoding; holding this one for another phrase.");
@@ -190,8 +191,8 @@ async function spliceIntoPlaying(final: SetPlan): Promise<SetPlan | null> {
 }
 
 /** Mirror conductor-loaded tracks into the deck lanes' header state. */
-function syncDeckView(id: DeckId, trackId: string, artist: string, title: string) {
-  const d = getEngine().decks[id];
+function syncDeckView(id: AnyDeckId, trackId: string, artist: string, title: string) {
+  const d = getEngine().all[id];
   useApp.setState((s) => ({
     decks: { ...s.decks, [id]: { ...s.decks[id], trackId, artist, title, analysis: d.track?.analysis ?? null, loading: false, playing: true, rate: d.rate, error: null } },
   }));

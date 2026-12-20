@@ -1,5 +1,5 @@
 import * as React from "react";
-import { fire, type DeckId } from "@selecta/engine";
+import { type AnyDeckId, fire } from "@selecta/engine";
 import catalog from "@selecta/protocol/fx-catalog.json";
 import { Panel } from "@/components/studio/panel";
 import { hintProps, useHintStore } from "@/lib/hint";
@@ -18,7 +18,7 @@ const QUANT: [string, number][] = [["Beat", 1], ["Bar", 4], ["Off", 0]];
  */
 export function FxPad() {
   const [cat, setCat] = React.useState<(typeof CATEGORIES)[number]>("build");
-  const [target, setTarget] = React.useState<"lead" | DeckId>("lead");
+  const [target, setTarget] = React.useState<"lead" | AnyDeckId>("lead");
   const [quant, setQuant] = React.useState(1);
   const [flash, setFlash] = React.useState<string | null>(null);
   const lead = useSet((s) => s.leadDeck);
@@ -26,8 +26,8 @@ export function FxPad() {
 
   const play = (id: string, beats: number) => {
     const eng = getEngine();
-    const want: DeckId | null = target === "lead" ? (lead ?? (decks.A.playing ? "A" : decks.B.playing ? "B" : null)) : target;
-    const deck = want ? eng.decks[want] : null;
+    const want: AnyDeckId | null = target === "lead" ? (lead ?? (decks.A.playing ? "A" : decks.B.playing ? "B" : null)) : target;
+    const deck = want ? eng.all[want] : null;
     if (!deck?.track || !deck.playing) {
       useHintStore.getState().set({ label: "Nothing playing on that deck", value: "Play a deck or a set first" });
       return;
@@ -45,7 +45,7 @@ export function FxPad() {
       title="FX"
       tools={
         <div className="flex items-center gap-2 text-[11px]">
-          <Segmented label="Target" value={target} options={[["Lead", "lead"], ["A", "A"], ["B", "B"]]} onChange={(v) => setTarget(v as typeof target)} />
+          <Segmented label="Target" value={target} options={[["Lead", "lead"], ["A", "A"], ["B", "B"], ["C", "C"], ["D", "D"]]} onChange={(v) => setTarget(v as typeof target)} />
           <Segmented label="Quantise" value={String(quant)} options={QUANT.map(([l, v]) => [l, String(v)])} onChange={(v) => setQuant(Number(v))} />
         </div>
       }

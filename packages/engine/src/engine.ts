@@ -1,8 +1,8 @@
-// The audio graph: two decks into a mix bus, a brick-wall-ish limiter, master
+// The audio graph: four decks into a mix bus, a brick-wall-ish limiter, master
 // volume and master metering. The UI talks to this object only; it never
 // creates audio nodes itself.
 
-import { Deck, type DeckId } from "./deck";
+import { type AnyDeckId, Deck, type DeckId } from "./deck";
 import { type MeterState, newMeter, stepMeter } from "./meter";
 
 export class Engine {
@@ -10,6 +10,8 @@ export class Engine {
   readonly decks: Record<DeckId, Deck>;
   /** Loop decks C and D: other songs' hooks and riffs layered over A/B. */
   readonly layers: readonly [Deck, Deck];
+  /** All four decks by id (A/B are `decks`, C/D are `layers`). */
+  readonly all: Record<AnyDeckId, Deck>;
   readonly limiterReady: Promise<void>;
   /** The limiter worklet is in the signal path (false: it failed to load and the mix runs unlimited). */
   limiterActive = false;
@@ -47,7 +49,8 @@ export class Engine {
     this.volume.connect(this.analyser);
     this.decks = { A: new Deck(ctx, "A", this.mix), B: new Deck(ctx, "B", this.mix) };
     this.layers = [new Deck(ctx, "C", this.mix), new Deck(ctx, "D", this.mix)];
-    for (const d of [...Object.values(this.decks), ...this.layers]) d.heardTime = () => this.heardTime();
+    this.all = { ...this.decks, C: this.layers[0], D: this.layers[1] };
+    for (const d of Object.values(this.all)) d.heardTime = () => this.heardTime();
   }
 
   /** Browsers start contexts suspended until a user gesture. */
@@ -67,9 +70,7 @@ export class Engine {
   tickMeters(nowMs: number, dtMs: number): void {
     this.analyser.getFloatTimeDomainData(this.buf);
     this.master = stepMeter(this.master, this.buf, nowMs, dtMs);
-    this.decks.A.tickMeter(nowMs, dtMs);
-    this.decks.B.tickMeter(nowMs, dtMs);
-    for (const l of this.layers) l.tickMeter(nowMs, dtMs);
+    for (const d of Object.values(this.all)) d.tickMeter(nowMs, dtMs);
   }
 
   /**

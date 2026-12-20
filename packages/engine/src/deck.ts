@@ -12,6 +12,9 @@ import type { Move, Target } from "./schedule";
 export type DeckId = "A" | "B";
 /** The loop decks that layer other songs over A/B (see conductor layers). */
 export type LayerDeckId = "C" | "D";
+/** Any of the four decks: A/B carry the set, C/D layer over them (or play whatever you load). */
+export type AnyDeckId = DeckId | LayerDeckId;
+export const DECK_IDS: readonly AnyDeckId[] = ["A", "B", "C", "D"];
 export type Band = "low" | "mid" | "high";
 
 export interface LoadedTrack {
@@ -32,7 +35,7 @@ export const dbToGain = (db: number): number => (db <= EQ_KILL_DB ? 0 : Math.pow
 export const EQ_KILL_DB = -40;
 
 export class Deck {
-  readonly id: DeckId | LayerDeckId;
+  readonly id: AnyDeckId;
   track: LoadedTrack | null = null;
   wave: Waveform | null = null;
   meter: MeterState = newMeter();
@@ -68,7 +71,7 @@ export class Deck {
   private readonly analyser: AnalyserNode;
   private readonly meterBuf: Float32Array<ArrayBuffer>;
 
-  constructor(ctx: BaseAudioContext, id: DeckId | LayerDeckId, out: AudioNode) {
+  constructor(ctx: BaseAudioContext, id: AnyDeckId, out: AudioNode) {
     this.ctx = ctx;
     this.id = id;
     this.vca = ctx.createGain();
