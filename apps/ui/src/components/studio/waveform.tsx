@@ -214,7 +214,7 @@ export function DetailWave({ deck, color, className }: { deck: Deck; color: stri
 }
 
 /** Whole-track strip: click jumps to the nearest bar, so a seek never lands off-grid. */
-export function OverviewWave({ deck, color, onSeek, className }: { deck: Deck; color: string; onSeek: (pos: number) => void; className?: string }) {
+export function OverviewWave({ deck, color, onSeek, className, cues = [] }: { deck: Deck; color: string; onSeek: (pos: number) => void; className?: string; cues?: { slot: number; pos: number }[] }) {
   const ref = React.useRef<HTMLCanvasElement>(null);
   const palette = usePalette(ref, color);
   React.useEffect(() => {
@@ -233,7 +233,7 @@ export function OverviewWave({ deck, color, onSeek, className }: { deck: Deck; c
       if (!tr) return;
       const p = pal.p;
       const a = tr.analysis;
-      const key = `${tr.id}|${w}|${h}|${pal.key}`;
+      const key = `${tr.id}|${w}|${h}|${pal.key}|${cues.map((q) => `${q.slot}@${q.pos}`).join(",")}`;
       if (key !== sig || !img) {
         sig = key;
         img = newCanvas(w, h);
@@ -253,6 +253,17 @@ export function OverviewWave({ deck, color, onSeek, className }: { deck: Deck; c
           ic.fillStyle = p.warm;
           const bx = (bar: number) => (posOfBar({ beat: a.beat, downbeat0: a.downbeat0 }, bar) / a.duration) * w;
           for (const d of a.drops) ic.fillRect(bx(d), 0, dpr, h);
+          // Hot cues: a numbered flag at the top of the strip.
+          ic.font = `${Math.round(8 * dpr)}px ui-monospace, monospace`;
+          ic.textBaseline = "top";
+          for (const q of cues) {
+            const x = (q.pos / a.duration) * w;
+            ic.fillStyle = p.ink;
+            ic.fillRect(x, 0, dpr, h);
+            ic.fillRect(x, 0, 9 * dpr, 9 * dpr);
+            ic.fillStyle = p.background;
+            ic.fillText(String(q.slot + 1), x + 2 * dpr, dpr);
+          }
         }
       }
       c.drawImage(img, 0, 0);
@@ -264,7 +275,7 @@ export function OverviewWave({ deck, color, onSeek, className }: { deck: Deck; c
       c.fillStyle = p.ink;
       c.fillRect(px - dpr / 2, 0, 1.5 * dpr, h);
     });
-  }, [deck, color, palette]);
+  }, [deck, color, palette, cues]);
   return (
     <canvas
       ref={ref}
