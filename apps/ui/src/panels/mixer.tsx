@@ -45,9 +45,12 @@ function Strip({ id }: { id: AnyDeckId }) {
   const color = DECK_COLOR[id];
   const deck = getEngine().all[id];
   const [trim, setTrim] = React.useState(0);
-  const [eq, setEq] = React.useState<Record<Band, number>>({ high: 0, mid: 0, low: 0 });
-  const [filter, setFilter] = React.useState(0);
-  const [fader, setFader] = React.useState(1);
+  // EQ, filter and fader show what the deck is really doing: a set
+  // automates them directly (bass swaps, filter sweeps, fades), and knobs
+  // that only showed your last touch looked like the AI never used them.
+  const live = useLiveMix(deck);
+  const eq = { high: live.high, mid: live.mid, low: live.low };
+  const { filter, fader } = live;
   const read = React.useCallback(() => (deck.track ? deck.meter : null), [deck]);
   const band = (b: Band, label: string) => (
     <Knob
@@ -62,7 +65,6 @@ function Strip({ id }: { id: AnyDeckId }) {
       value={eq[b]}
       format={db}
       onChange={(v) => {
-        setEq((s) => ({ ...s, [b]: v }));
         deck.setEq(b, v);
       }}
     />
@@ -87,17 +89,33 @@ function Strip({ id }: { id: AnyDeckId }) {
         defaultValue={0}
         value={filter}
         format={(v) => (Math.abs(v) < 0.02 ? "off" : v < 0 ? `low-pass ${Math.round(-v * 100)}%` : `high-pass ${Math.round(v * 100)}%`)}
-        onChange={(v) => { setFilter(v); deck.setFilter(v); }}
+        onChange={(v) => deck.setFilter(v)}
       /></div>
       <div className={cell}><StemKills id={id} color={color} /></div>
       <div className={cell}><CueButton id={id} color={color} /></div>
       <div className="flex min-h-0 items-stretch justify-center gap-1 bg-[var(--glass)] py-1.5">
-        <Fader color={color} label={`Deck ${id} volume`} min={0} max={1} defaultValue={1} value={fader} onChange={(v) => { setFader(v); deck.setFader(v); }} />
+        <Fader color={color} label={`Deck ${id} volume`} min={0} max={1} defaultValue={1} value={fader} onChange={(v) => deck.setFader(v)} />
         <Meter label={`Deck ${id}`} read={read} onResetClip={() => (deck.meter = { ...deck.meter, clipped: false })} />
       </div>
       <div className={cn(cell, "rounded-b-sm bg-[var(--glass)] pb-1")}><XfAssignToggle id={id} color={color} /></div>
     </>
   );
+}
+
+/** The deck's live mixer values (see `Deck.mixView`), redrawn only when one moves. */
+function useLiveMix(deck: ReturnType<typeof getEngine>["all"][AnyDeckId]) {
+  const [v, setV] = React.useState(() => deck.mixView());
+  React.useEffect(
+    () =>
+      onFrame(() => {
+        const n = deck.mixView();
+        setV((p) =>
+          Math.abs(p.high - n.high) < 0.2 && Math.abs(p.mid - n.mid) < 0.2 && Math.abs(p.low - n.low) < 0.2 && Math.abs(p.filter - n.filter) < 0.01 && Math.abs(p.fader - n.fader) < 0.005 ? p : n,
+        );
+      }),
+    [deck],
+  );
+  return v;
 }
 
 /**

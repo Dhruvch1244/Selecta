@@ -11,12 +11,12 @@ const TILE = 1024;
 const MAX_TILES = 10;
 
 /** Canvas can't resolve CSS custom properties; `fillStyle = "var(--cyan)"` is silently ignored. */
-function resolveColor(css: CSSStyleDeclaration, color: string): string {
+export function resolveColor(css: CSSStyleDeclaration, color: string): string {
   const m = /^var\((--[\w-]+)\)$/.exec(color);
   return m?.[1] ? css.getPropertyValue(m[1]).trim() : color;
 }
 
-function fit(cv: HTMLCanvasElement) {
+export function fit(cv: HTMLCanvasElement) {
   const dpr = Math.min(2, devicePixelRatio || 1);
   const w = Math.round(cv.clientWidth * dpr);
   const h = Math.round(cv.clientHeight * dpr);

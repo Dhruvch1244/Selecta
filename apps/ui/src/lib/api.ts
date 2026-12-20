@@ -2,7 +2,7 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
+import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LyricLine, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
 import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
@@ -14,6 +14,8 @@ export interface Settings {
   keylock: boolean;
   /** Calibrated speaker delay (ms); null = the detected output's typical delay. */
   outputDelayMs: number | null;
+  /** Look up synced lyrics on lrclib.net for the stage view (opt-in: sends artist/title/album/length). */
+  lyricsOnline: boolean;
 }
 
 /** The desktop's audio output and its typical extra delay (Bluetooth buffers 100-300 ms). */
@@ -71,6 +73,8 @@ export const api = {
   set: (id: string) => call<SetPlan>("set_get", { id }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),
   aiStatus: () => call<AiStatus>("ai_status"),
+  /** Synced lyrics (cached, or from lrclib.net if the user allowed it); null when none. */
+  lyrics: (id: string) => call<LyricLine[] | null>("track_lyrics", { id }),
   cuesGet: (id: string) => call<HotCue[]>("cues_get", { id }),
   cuesSet: (id: string, cues: HotCue[]) => call<void>("cues_set", { id, cues }),
   recordStart: (title: string, when: string, rate: number) => call<string>("record_start", { title, when, rate }),

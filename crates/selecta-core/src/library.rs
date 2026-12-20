@@ -113,6 +113,8 @@ impl Library {
             ("stems_mtime", "INTEGER NOT NULL DEFAULT 0"),
             ("stems_error", "TEXT"),
             ("hot_cues", "TEXT"),
+            // Synced lyrics (LRC) from lrclib; "" = asked, none found.
+            ("lyrics", "TEXT"),
         ] {
             if !cols.iter().any(|c| c == col) {
                 conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {col} {ty}"), [])?;
@@ -367,6 +369,25 @@ impl Library {
     }
 
     /// The hot cues you set on a track (the automatic ones come from its analysis, in the UI).
+    /// Cached lyrics: None = never asked, Some("") = asked, none found.
+    pub fn lyrics(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row("SELECT lyrics FROM tracks WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+    }
+    pub fn set_lyrics(&self, id: &str, lrc: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE tracks SET lyrics=?2 WHERE id=?1", params![id, lrc])?;
+        Ok(())
+    }
+    /// Artist, title, album and length, for looking a track up elsewhere.
+    pub fn track_tags(&self, id: &str) -> Result<Option<(String, String, String, f64)>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row("SELECT artist, title, album, duration FROM tracks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?)
+    }
+
     pub fn hot_cues(&self, id: &str) -> Result<Vec<HotCue>> {
         let conn = self.conn.lock().unwrap();
         let s: Option<Option<String>> = conn.query_row("SELECT hot_cues FROM tracks WHERE id=?1", [id], |r| r.get(0)).optional()?;

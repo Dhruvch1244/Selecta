@@ -27,7 +27,7 @@ interface NowPlaying {
 
 let lastLead: DeckId | null = null;
 
-function leadDeck(): DeckId | null {
+export function leadDeck(): DeckId | null {
   const eng = getEngine();
   const set = useSet.getState();
   if (set.playing && set.leadDeck) return set.leadDeck;

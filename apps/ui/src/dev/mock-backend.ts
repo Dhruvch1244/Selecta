@@ -27,7 +27,7 @@ async function installRealLibrary(): Promise<boolean> {
   const tracks: TrackSummary[] = lib.map((t) => ({ id: t.id, path: t.path, artist: t.artist, title: t.title, album: t.album, genreTag: t.genreTag, duration: t.duration, analyzed: true, bpm: t.analysis.bpm, key: t.analysis.key, camelot: t.analysis.camelot, mood: t.mood, error: null, stems: !!t.vocals }));
   const planList = Object.entries(plans).map(([prompt, p], i) => ({ ...p, id: `real${i}`, prompt }));
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true }),
     ai_status: () => ({ available: false, provider: "off", model: "", detail: "AI off (real-library mock)" }),
     library_tracks: () => tracks,
     library_scan: () => ({ found: tracks.length, added: 0, updated: 0, removed: 0 }),
@@ -83,6 +83,8 @@ function cueHandlers(): Record<string, (args: Record<string, unknown>) => unknow
   return {
     cues_get: (a) => cues.get(String(a.id)) ?? [],
     cues_set: (a) => void cues.set(String(a.id), a.cues as unknown[]),
+    // Placeholder synced lines (every 4 s) so the stage view's lyrics can be seen in the browser.
+    track_lyrics: (a) => Array.from({ length: 60 }, (_, i) => ({ t: 2 + i * 4, text: `Line ${i + 1} of ${String(a.id).slice(0, 6)}` })),
   };
 }
 
@@ -127,7 +129,7 @@ export async function installMockBackend(): Promise<void> {
     }
   }
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true }),
     stems_status: () => ({ installed: true, installing: false, device: "cuda", detail: "", done: 0, total: 0 }),
     stems_install: () => null,
     audio_output: () => ({ name: "mock", description: "Mock speakers", bluetooth: false, codec: null, suggestedDelayMs: 0 }),

@@ -21,6 +21,7 @@ use selecta_core::intent;
 use selecta_core::jobs::{GroupProgress, Priority, Scheduler};
 use selecta_core::library::{HotCue, Library, ScanReport, SetSummary, TrackSummary};
 use selecta_core::llm::{self, AiConfig, AiStatus};
+use selecta_core::lyrics;
 use selecta_core::planner::{self, SetPlan};
 use selecta_core::record;
 use selecta_core::stems::{self, Separator, StemPaths, StemQueue, StemsStatus};
@@ -43,6 +44,10 @@ struct Settings {
     /// the user. None: use the detected output's typical delay.
     #[serde(default)]
     output_delay_ms: Option<f64>,
+    /// Look up synced lyrics on lrclib.net for the stage view (sends the
+    /// track's artist, title, album and length). Off until the user opts in.
+    #[serde(default)]
+    lyrics_online: bool,
 }
 
 /// The audio output the desktop is using, and how late it typically is.
@@ -95,6 +100,29 @@ fn detect_output() -> AudioOutput {
         }
     };
     AudioOutput { description: prop("device.description").unwrap_or_else(|| name.clone()), name, bluetooth, codec, suggested_delay_ms }
+}
+
+/// Synced lyrics for a track, for the stage view: from the library's cache,
+/// or (if the user turned it on) looked up on lrclib.net and cached. None
+/// when there are none, or lookups are off.
+#[tauri::command(async)]
+async fn track_lyrics(app: State<'_, App>, id: String) -> Res<Option<Vec<lyrics::LyricLine>>> {
+    let lib = app.lib.clone();
+    let online = app.settings.lock().unwrap().lyrics_online;
+    blocking(move || {
+        if let Some(lrc) = lib.lyrics(&id).map_err(err)? {
+            return Ok((!lrc.is_empty()).then(|| lyrics::parse_lrc(&lrc)));
+        }
+        if !online {
+            return Ok(None);
+        }
+        let Some((artist, title, album, duration)) = lib.track_tags(&id).map_err(err)? else { return Ok(None) };
+        // A network failure isn't cached: the next play asks again.
+        let lrc = lyrics::fetch(&lyrics::Query { artist: &artist, title: &title, album: &album, duration })?.unwrap_or_default();
+        lib.set_lyrics(&id, &lrc).map_err(err)?;
+        Ok((!lrc.is_empty()).then(|| lyrics::parse_lrc(&lrc)))
+    })
+    .await
 }
 
 /// Hot cues you set on a track.
@@ -699,6 +727,7 @@ pub fn run() {
                     stems: true,
                     keylock: true,
                     output_delay_ms: None,
+                    lyrics_online: false,
                 });
             allow_dirs(app.handle(), &settings.music_dirs);
             let lib = Arc::new(Library::open(&data.join("library.db")).map_err(|e| e.to_string())?);
@@ -725,6 +754,7 @@ pub fn run() {
             library_tracks,
             library_scan,
             track_analysis,
+            track_lyrics,
             jobs_progress,
             plan_set,
             sets_list,

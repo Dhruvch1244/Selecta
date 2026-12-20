@@ -327,7 +327,8 @@ export class Conductor {
       const v = measureLoudness({ numberOfChannels: 2, sampleRate: buffer.sampleRate, getChannelData: (c) => buffer.getChannelData(2 + c) });
       if (v.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - v.lufs, 2 - v.peakDb));
     }
-    return { track: { ...src, buffer, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len };
+    // (Leveled here already: no isolation lift on top.)
+    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len };
   }
 
   /**
