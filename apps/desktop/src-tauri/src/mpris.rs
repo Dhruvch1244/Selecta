@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::{ObjectPath, OwnedVariant, Variant};
 use zbus::{connection, interface, Connection};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -98,7 +98,7 @@ struct Player {
     on_key: OnKey,
 }
 
-fn ov(v: Value<'_>) -> OwnedValue {
+fn ov(v: Variant<'_>) -> OwnedVariant {
     v.try_to_owned().expect("plain values always convert")
 }
 
@@ -155,24 +155,24 @@ impl Player {
         false
     }
     #[zbus(property)]
-    fn metadata(&self) -> HashMap<String, OwnedValue> {
+    fn metadata(&self) -> HashMap<String, OwnedVariant> {
         let st = self.st.lock().unwrap();
         let mut m = HashMap::new();
         let Some(n) = &st.np else {
             m.insert(
                 "mpris:trackid".into(),
-                ov(Value::from(ObjectPath::from_static_str_unchecked("/org/mpris/MediaPlayer2/TrackList/NoTrack"))),
+                ov(Variant::from(ObjectPath::from_static_str_unchecked("/org/mpris/MediaPlayer2/TrackList/NoTrack"))),
             );
             return m;
         };
         // Track ids are hex, so always a valid object path element.
         if let Ok(p) = ObjectPath::try_from(format!("/org/selecta/track/t{}", n.id)) {
-            m.insert("mpris:trackid".into(), ov(Value::from(p)));
+            m.insert("mpris:trackid".into(), ov(Variant::from(p)));
         }
-        m.insert("mpris:length".into(), ov(Value::from((n.length_sec * 1e6) as i64)));
-        m.insert("xesam:title".into(), ov(Value::from(n.title.clone())));
-        m.insert("xesam:artist".into(), ov(Value::from(vec![n.artist.clone()])));
-        m.insert("xesam:album".into(), ov(Value::from(n.album.clone())));
+        m.insert("mpris:length".into(), ov(Variant::from((n.length_sec * 1e6) as i64)));
+        m.insert("xesam:title".into(), ov(Variant::from(n.title.clone())));
+        m.insert("xesam:artist".into(), ov(Variant::from(vec![n.artist.clone()])));
+        m.insert("xesam:album".into(), ov(Variant::from(n.album.clone())));
         m
     }
     #[zbus(property)]
@@ -232,10 +232,10 @@ impl Mpris {
 
     async fn start_named(name: &str, on_key: OnKey) -> zbus::Result<Self> {
         let st: Shared = Arc::default();
-        let conn = connection::Builder::session()?
-            .name(name.to_string())?
-            .serve_at(PATH, Root)?
-            .serve_at(PATH, Player { st: st.clone(), on_key })?
+        let conn = connection::Builder::session()
+            .name(name.to_string())
+            .serve_at(PATH, Root)
+            .serve_at(PATH, Player { st: st.clone(), on_key })
             .build()
             .await?;
         Ok(Mpris { conn, st })
@@ -326,11 +326,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            r.body().deserialize::<HashMap<String, OwnedValue>>().unwrap()
+            r.body().deserialize::<HashMap<String, OwnedVariant>>().unwrap()
         };
         let mut p = get_all().await;
         assert_eq!(String::try_from(p.remove("PlaybackStatus").unwrap()).unwrap(), "Playing");
-        let meta = <HashMap<String, OwnedValue>>::try_from(p.remove("Metadata").unwrap()).unwrap();
+        let meta = <HashMap<String, OwnedVariant>>::try_from(p.remove("Metadata").unwrap()).unwrap();
         assert_eq!(meta["xesam:title"].downcast_ref::<&str>().unwrap(), "Brown Munde");
         assert_eq!(meta["mpris:length"].downcast_ref::<i64>().unwrap(), 267_000_000);
         let pos1 = i64::try_from(p.remove("Position").unwrap()).unwrap();
