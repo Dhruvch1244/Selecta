@@ -31,7 +31,8 @@ const BINS: usize = NFFT / 2 + 1;
 const ONSET_LAG: f64 = 0.039;
 /// Bump when analysis output changes; stored tracks with an older version are re-analysed.
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
-pub const ANALYSIS_VERSION: u32 = 6;
+/// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
+pub const ANALYSIS_VERSION: u32 = 7;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -518,6 +519,77 @@ pub fn kick_phase_offset(samples: &[f32], rate: f64, beat: f64, phase: f64, rang
     (best, if mean > 0.0 { top / mean } else { 0.0 })
 }
 
+/// Corrects a tempo that is a few hundredths of a BPM off, which no single
+/// phase offset can fix: the grid sits on the kicks at one point and drifts
+/// away from them across the track. Measured on a real library: "Karate"
+/// read -9 / -4 / 0 ms over its thirds before and -1 / 0 / 0 after, and 17
+/// tracks got tighter with none worse. It can't fix tracks whose tempo
+/// really changes, or whose kicks are too weak to measure per window.
+///
+/// The kick offset is measured on every 8-bar window with clear kicks
+/// (`KICK_SHARPNESS`) and a straight line is fitted to offset against time.
+/// The line is a Theil-Sen fit, so a few wild windows (kickless breaks,
+/// fills) can't pull it; windows more than 6 ms from it are dropped and the
+/// rest are fitted by least squares. Its slope is the tempo error, its
+/// intercept the phase error. Changes nothing unless at least 6 windows,
+/// and three quarters of the clear ones, agree with the line, and the grid
+/// drifts by more than 5 ms over the track: looser gates let hip-hop and
+/// tempo-changing intros tilt grids that were right. A correction over
+/// 0.3% means the fit is wrong, not the BPM, and is refused.
+pub fn refine_tempo_by_kicks(samples: &[f32], rate: f64, beat: f64, phase: f64) -> (f64, f64) {
+    let win = (32.0 * beat * rate) as usize;
+    if win == 0 {
+        return (beat, phase);
+    }
+    let range = (0.25 * beat).min(0.125);
+    let mut pts: Vec<(f64, f64)> = vec![];
+    let mut s0 = 0;
+    while s0 + win <= samples.len() {
+        let t0 = s0 as f64 / rate;
+        let ph = (phase - t0).rem_euclid(beat);
+        let (o, sharp) = kick_phase_offset(&samples[s0..s0 + win], rate, beat, ph, range);
+        if sharp >= KICK_SHARPNESS {
+            pts.push((t0 + win as f64 / rate / 2.0, o));
+        }
+        s0 += win;
+    }
+    let fit = |p: &[(f64, f64)]| -> (f64, f64) {
+        let n = p.len() as f64;
+        let (mt, mo) = (p.iter().map(|q| q.0).sum::<f64>() / n, p.iter().map(|q| q.1).sum::<f64>() / n);
+        let var = p.iter().map(|q| (q.0 - mt).powi(2)).sum::<f64>();
+        let b = if var > 0.0 { p.iter().map(|q| (q.0 - mt) * (q.1 - mo)).sum::<f64>() / var } else { 0.0 };
+        (mo - b * mt, b)
+    };
+    if pts.len() < 6 {
+        return (beat, phase);
+    }
+    // Theil-Sen: the median of the pairwise slopes and the median intercept
+    // ignore a minority of wild windows that pull a least-squares line.
+    let med = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let mut slopes = vec![];
+    for (i, p) in pts.iter().enumerate() {
+        for q in &pts[i + 1..] {
+            slopes.push((q.1 - p.1) / (q.0 - p.0));
+        }
+    }
+    let b0 = med(slopes);
+    let a0 = med(pts.iter().map(|q| q.1 - b0 * q.0).collect());
+    let inl: Vec<(f64, f64)> = pts.iter().copied().filter(|q| (q.1 - (a0 + b0 * q.0)).abs() <= 0.006).collect();
+    if inl.len() < 6 || inl.len() * 4 < pts.len() * 3 {
+        return (beat, phase);
+    }
+    let (a, b) = fit(&inl);
+    let span = samples.len() as f64 / rate;
+    if (b * span).abs() < 0.005 || b.abs() > 0.003 {
+        return (beat, phase);
+    }
+    // Kick k lands at T_k + a + b*T_k with T_k = phase + k*beat.
+    (beat * (1.0 + b), phase * (1.0 + b) + a)
+}
+
 /// Joint (bpm, phase) search for one grid over the whole track. The peak is
 /// very sharp (measured: 706 at 174.0 vs 220 at 173.8 on a synthetic DnB
 /// track), so a coarse +-2.5% pass at 0.05 BPM finds it and a fine pass pins
@@ -707,7 +779,9 @@ pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     };
     let bpm0 = estimate_tempo(&onset, fps, center, width);
     let (bpm, phase_t, grid_conf) = fit_grid(&onset, bpm0, fps);
-    let beat = 60.0 / bpm;
+    // The kicks then correct a tempo the onset fit got slightly wrong.
+    let (beat, phase_t) = refine_tempo_by_kicks(x, rate as f64, 60.0 / bpm, phase_t);
+    let bpm = 60.0 / beat;
     // Pin the grid to the kicks themselves. The fit above works on 23 ms
     // frames of a 93 ms-window flux, corrected by one average lag; measured on
     // a real library its error ran from -60 to +51 ms per track, so two
@@ -957,6 +1031,19 @@ pub(crate) mod tests {
         let err = ((a.downbeat0 - 1.37 % bar + bar / 2.0).rem_euclid(bar) - bar / 2.0).abs();
         assert!(err < 0.03, "downbeat {} err {}", a.downbeat0, err);
         assert!(a.grid_conf > 2.0, "grid_conf {}", a.grid_conf);
+    }
+
+    #[test]
+    fn kicks_correct_a_tempo_a_few_hundredths_off() {
+        // 0.05 BPM off drifts ~55 ms over this track: the grid starts on the
+        // kicks and ends a 16th-of-a-beat away from them.
+        let pcm = synth(174.0, 1.37, &LAYOUT, 22_050, 1);
+        let (beat, phase) = refine_tempo_by_kicks(&pcm.samples, 22_050.0, 60.0 / 174.05, 1.37);
+        assert!((60.0 / beat - 174.0).abs() < 0.01, "bpm {}", 60.0 / beat);
+        assert!((phase - 1.37).abs() < 0.005, "phase {phase}");
+        // A grid that is already right is left alone.
+        let (b2, p2) = refine_tempo_by_kicks(&pcm.samples, 22_050.0, 60.0 / 174.0, 1.37);
+        assert_eq!((b2, p2), (60.0 / 174.0, 1.37));
     }
 
     #[test]
