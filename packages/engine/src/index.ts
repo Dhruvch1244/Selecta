@@ -13,5 +13,6 @@ export { fire, FAMILIES, type FxContext, type FireOptions } from "./fx";
 export { keylockSemitones, shiftPitch } from "./keylock";
 export { BOOST_PEAK_CEIL_DB, MAX_BOOST_DB, measureLoudness, measureLoudnessAsync, normGain, runSliced, TARGET_LUFS } from "./loudness";
 export { autoCues, CUE_SLOTS, cueLanding, type Cue, jumpToCue, mergeCues, snapToBeat } from "./cues";
+export { type ChopStyle, findHook, type Hit, pattern, renderChops, type Slice } from "./chops";
 export { inRamp, rateAtBar } from "./ramp";
 export { MAX_VOX_LIFT_DB, VOCAL_ALONE_LUFS, voxLiftDb } from "./deck";

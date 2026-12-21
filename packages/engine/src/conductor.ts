@@ -16,6 +16,7 @@ import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
 import { waveformAsync } from "./waveform";
 import { loopBuffer } from "./loop";
+import { type ChopStyle, findHook, pattern, renderChops } from "./chops";
 import { measureLoudness, TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
 
@@ -51,6 +52,30 @@ interface LayerAudio {
 /** A/B deck id (conductor events about the main decks). */
 const ab = (d: Deck): DeckId => d.id as DeckId;
 
+/** Bars in a layered chop rhythm; a longer layer plays it again. */
+const CHOP_BARS = 8;
+
+/**
+ * The hook of `buffer`'s vocal between `from` and `to` (seconds) as a chop
+ * rhythm, or null when it has no vocal stem or no clear hook word. `beat` is
+ * a beat of the rhythm, in buffer seconds.
+ */
+function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number): AudioBuffer | null {
+  if (buffer.numberOfChannels < 4) return null;
+  // The search only needs the hook itself, not the whole track.
+  const s0 = Math.max(0, Math.floor((from - 0.1) * buffer.sampleRate));
+  const s1 = Math.min(buffer.length, Math.ceil((to + 0.1) * buffer.sampleRate));
+  const [l, r] = [buffer.getChannelData(2).subarray(s0, s1), buffer.getChannelData(3).subarray(s0, s1)];
+  const mono = l.map((x, i) => 0.5 * (x + r[i]!));
+  const at = s0 / buffer.sampleRate;
+  const hook = findHook(mono, buffer.sampleRate, from - at, to - at, beat);
+  if (!hook) return null;
+  const chs = renderChops(buffer, [{ ...hook[0], at: hook[0].at + at }, { ...hook[1], at: hook[1].at + at }], pattern(style, bars), beat, bars);
+  const out = ctx.createBuffer(chs.length, chs[0]!.length, buffer.sampleRate);
+  chs.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+  return out;
+}
+
 interface Pending {
   out: Deck;
   inn: Deck;
@@ -78,6 +103,8 @@ export class Conductor {
   private failed = new Set<SetTrack>();
   /** Each track's layer loops, rendered while the track itself is prepared (null = unavailable). */
   private layerAudio = new WeakMap<SetTrack, (LayerAudio | null | undefined)[]>();
+  /** Each track's chopped hook for its own stem move, rendered while the track is prepared. */
+  private buildAudio = new WeakMap<SetTrack, { bars: number; buffer: AudioBuffer }>();
   /** Until when each loop deck is taken (a layer is booked a lookahead before it sounds). */
   private layerBusy = new Map<Deck, number>();
   /** Loops the conductor put on C/D: anything else there was loaded by hand, and is left alone. */
@@ -239,6 +266,7 @@ export class Conductor {
         .then((track) => this.keylocked(t, track))
         .then(async (track) => {
           await waveformAsync(track.buffer).catch(() => {});
+          this.prepareBuild(t, track);
           return track;
         });
       // Its layers' loops render alongside (a whole track ahead of use).
@@ -272,6 +300,16 @@ export class Conductor {
       console.warn("keylock render failed, playing the original:", e);
       return track;
     }
+  }
+
+  /** An acapella build or bootleg: its hook, chopped tighter and tighter into the drop. */
+  private prepareBuild(t: SetTrack, track: LoadedTrack): void {
+    const { loopFrom, loopBars, swapAt, enterAt } = t.trans;
+    if (loopFrom == null || !loopBars || swapAt == null) return;
+    const g = { beat: track.analysis.beat, downbeat0: track.analysis.downbeat0 };
+    const bars = swapAt - enterAt;
+    const buffer = chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), g.beat, "build", bars);
+    if (buffer) this.buildAudio.set(t, { bars, buffer });
   }
 
   private prepareLayers(t: SetTrack): void {
@@ -318,9 +356,15 @@ export class Conductor {
     const a = a0 - s0 / b.sampleRate;
     // The loop as its own seamless buffer (crossfaded wrap, see loop.ts),
     // starting on its first downbeat: the loop deck loops it whole.
-    const buffer = loopBuffer(this.engine.ctx, shifted, a, len);
+    // A vocal is chopped instead: one hook word in a rhythm. No clear hook
+    // word, no layer: a mumble looped over a drop is only clutter.
+    const vocal = l.part === "vocal";
+    const beat = g.beat / l.beatRatio; // a host beat, in source seconds
+    const style: ChopStyle = Math.floor(l.fromBar / 8) % 2 ? "bounce" : "call";
+    const buffer = vocal ? chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS) : loopBuffer(this.engine.ctx, shifted, a, len);
+    if (!buffer) return null;
     let gainDb = src.analysis.gainDb;
-    if (l.part === "vocal") {
+    if (vocal) {
       // A sung hook alone is far quieter than the song it came from, and
       // stems differ a lot: some hooks came in 8-10 dB under the host and
       // were lost. Level the vocal itself to VOCAL_LUFS.
@@ -328,7 +372,7 @@ export class Conductor {
       if (v.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - v.lufs, 2 - v.peakDb));
     }
     // (Leveled here already: no isolation lift on top.)
-    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len };
+    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len: vocal ? CHOP_BARS * 4 * beat : len };
   }
 
   /**
@@ -595,12 +639,19 @@ export class Conductor {
       const len = posOfBar(g, trans.loopFrom + trans.loopBars) - a;
       const t0 = sched.startIn;
       const drop = posOfBar(g, next.inBar + (trans.swapAt - trans.enterAt));
+      const chops = this.buildAudio.get(next);
+      const chopped = chops?.bars === trans.swapAt - trans.enterAt ? chops.buffer : null;
       inn.play(t0, a);
       inn.override(
         t0,
         sched.handoverAt,
         (start) => {
-          // Crossfaded wrap: a sung hook cut at the bar line clicked every loop.
+          if (chopped) {
+            const s = inn.source(chopped);
+            s.start(start, 0);
+            return [s];
+          }
+          // No clear hook word: loop the phrase (crossfaded wrap: cut at the bar line it clicked).
           const s = inn.source(loopBuffer(this.engine.ctx, inn.track!.buffer, a, len));
           s.loop = true;
           s.loopStart = 0;
