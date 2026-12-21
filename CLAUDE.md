@@ -128,8 +128,8 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   `--example grid_check` (every third of each track should read ~0 ms).
 - **A grid can be exact and still on the hi-hats:** 36 of 101 steady tracks
   sat half a beat off, pinned to the off-beat hats, and `grid_check` read ~0 ms
-  on them because it only looks +-60 ms around the grid. `on_offbeat` compares
-  the low jump and mid knock on the beat with those half a beat later;
+  on them because it only looks +-60 ms around the grid. `kick_part` compares
+  the low jump and mid knock on the beat with those a half and quarter later;
   `undot_tempo` catches beats 1.5x too long (175 BPM read as 117). Check
   grid changes against an independent beat tracker, not only the kicks.
 - **Headless test browsers must be muted:** start Chrome with `--mute-audio`
