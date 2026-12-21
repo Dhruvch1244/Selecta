@@ -5,6 +5,11 @@ import { autoCues, cueLanding, mergeCues, snapToBeat } from "./cues";
 const a = { beat: 0.5, downbeat0: 0.1, startBar: 2, drops: [16, 48], breaks: [32], outroBar: 64, bars: 80 } as unknown as Analysis;
 
 describe("hot cues", () => {
+  it("names a tempo switch by its BPM and a beat that restarts by what it is", () => {
+    const at = (beat: number) => autoCues({ ...a, change: { bar: 12, time: a.downbeat0 + 48 * a.beat, beat } }).map((c) => c.label);
+    expect(at(a.beat / 2)).toContain(`${Math.round(120 / a.beat)} BPM`);
+    expect(at(a.beat)).toContain("Beat shift");
+  });
   it("places the automatic ones where a DJ would, in track order", () => {
     const c = autoCues(a);
     expect(c.map((x) => x.label)).toEqual(["Start", "Drop 1", "Break", "Drop 2", "Outro"]);

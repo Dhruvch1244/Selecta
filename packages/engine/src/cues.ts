@@ -3,7 +3,7 @@
 // the breakdowns, the outro); the ones you set override them slot by slot.
 
 import type { Analysis } from "@selecta/protocol";
-import { barOfPos, type GridSpec, gridOf, posOfBar } from "./grid";
+import { barOfPos, type GridSpec, gridOf, posOfBar, switchesTempo } from "./grid";
 import type { Deck } from "./deck";
 
 export const CUE_SLOTS = 8;
@@ -24,7 +24,7 @@ export function autoCues(a: Analysis): Cue[] {
   a.drops.slice(0, 3).forEach((b, i) => marks.push([b, a.drops.length > 1 ? `Drop ${i + 1}` : "Drop"]));
   a.breaks.slice(0, 2).forEach((b, i) => marks.push([b, a.breaks.length > 1 ? `Break ${i + 1}` : "Break"]));
   if (a.outroBar > a.startBar && a.outroBar < a.bars) marks.push([a.outroBar, "Outro"]);
-  if (a.change) marks.push([a.change.bar, `${Math.round(60 / a.change.beat)} BPM`]);
+  if (a.change) marks.push([a.change.bar, switchesTempo(a) ? `${Math.round(60 / a.change.beat)} BPM` : "Beat shift"]);
   const seen = new Set<number>();
   return marks
     .filter(([b]) => b >= 0 && b < a.bars && !seen.has(b) && seen.add(b))

@@ -17,6 +17,9 @@ export interface GridSpec {
 /** A track's grid, from its analysis. */
 export const gridOf = (a: GridSpec): GridSpec => ({ beat: a.beat, downbeat0: a.downbeat0, change: a.change ?? null });
 
+/** Whether a song's second grid is another tempo, not the same beat starting again elsewhere. */
+export const switchesTempo = (g: { beat: number; change?: GridSpec["change"] }): boolean => !!g.change && Math.abs(g.change.beat / g.beat - 1) > 0.01;
+
 export interface BaseLine {
   t: number;
   pos: number;

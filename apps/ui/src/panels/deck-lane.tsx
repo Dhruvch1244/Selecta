@@ -1,5 +1,5 @@
 import * as React from "react";
-import { type AnyDeckId, autoCues, barOfPos, CUE_SLOTS, type Cue, fire, jumpToCue, mergeCues, posOfBar, snapToBeat, type Deck } from "@selecta/engine";
+import { type AnyDeckId, autoCues, barOfPos, CUE_SLOTS, type Cue, fire, jumpToCue, mergeCues, posOfBar, snapToBeat, switchesTempo, type Deck } from "@selecta/engine";
 import type { Analysis } from "@selecta/protocol";
 import { api } from "@/lib/api";
 import { getConductor, useSet } from "@/lib/set-store";
@@ -103,7 +103,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
             )}
             <span className="truncate">
             <span ref={bpmRef} className="text-foreground">{(a.bpm * view.rate).toFixed(2)}</span> BPM
-            {a.change && <span {...hintProps({ label: "This song changes tempo", value: `${a.bpm.toFixed(0)} BPM, then ${(60 / a.change.beat).toFixed(0)} from bar ${a.change.bar}` })}> ({a.bpm.toFixed(0)}→{(60 / a.change.beat).toFixed(0)})</span>}
+            {a.change && switchesTempo(a) && <span {...hintProps({ label: "This song changes tempo", value: `${a.bpm.toFixed(0)} BPM, then ${(60 / a.change.beat).toFixed(0)} from bar ${a.change.bar}` })}> ({a.bpm.toFixed(0)}→{(60 / a.change.beat).toFixed(0)})</span>}
             {Math.abs(pct) > 0.005 && <span className={pct > 0 ? "text-[var(--warm)]" : "text-[var(--cyan)]"}> {pct > 0 ? "+" : ""}{pct.toFixed(2)}%</span>}
             {" · "}
             <span className="text-[var(--cyan)]">{a.camelot}</span> {a.key}

@@ -34,7 +34,7 @@ const ONSET_LAG: f64 = 0.039;
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
 /// 11: section kinds, per-bar bass and drums, bar line checked against the snare.
-pub const ANALYSIS_VERSION: u32 = 11;
+pub const ANALYSIS_VERSION: u32 = 12;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -83,7 +83,9 @@ pub struct WaveOverview {
     pub peak: Vec<u8>,
 }
 
-/// Where a track switches tempo for good ("ALL THE TIME": 138 -> 174 BPM).
+/// Where a track switches tempo for good ("ALL THE TIME": 138 -> 174 BPM), or
+/// keeps its tempo and starts its beat again somewhere else ("Scrap Attack":
+/// half a beat off after the breakdown).
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -966,7 +968,7 @@ fn percentile(v: &[f32], p: f32) -> f32 {
 /// part-way, on two joined at a bar line.
 pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     let whole = analyze_part(pcm, bpm_range);
-    match find_tempo_change(pcm) {
+    match find_tempo_change(pcm).or_else(|| find_beat_jump(pcm, &whole)) {
         Some(at) => join_parts(pcm, bpm_range, &whole, at).unwrap_or(whole),
         None => whole,
     }
@@ -989,6 +991,60 @@ fn find_tempo_change(pcm: &Pcm) -> Option<f64> {
     let ratio = ratio.min(2.0 / ratio);
     (gain >= CHANGE_GAIN && ratio >= 1.05).then_some(at as f64 * TEMPO_STEP + (TEMPO_WIN - TEMPO_STEP) / 2.0)
 }
+
+/// Roughly when (s) the beat jumps off the grid for good at the same tempo,
+/// if it does: an edit, or a breakdown that isn't a whole number of beats.
+///
+/// Each window's attacks are averaged as an angle around the beat, low end and
+/// high end apart. A new groove moves one of them (off-beat hats alone are
+/// half a beat away from the kick); a jump moves both. On 125 real tracks the
+/// one that jumps gained 0.61 with both bands 0.4+ beats away, and no other
+/// track with both away gained over 0.28.
+fn find_beat_jump(pcm: &Pcm, whole: &Analysis) -> Option<f64> {
+    let sp = stft(&pcm.samples, pcm.rate);
+    let fps = sp.fps();
+    let (win, step) = ((TEMPO_WIN * fps) as usize, (TEMPO_STEP * fps) as usize);
+    let tau = 2.0 * std::f64::consts::PI;
+    // Per band: every window's mean attack, summed up to each window.
+    let sums = [(sp.bin_of(40.0), sp.bin_of(150.0)), (sp.bin_of(1000.0), sp.bin_of(5500.0))].map(|(lo, hi)| {
+        let on = flux(&sp, lo, hi);
+        let mut sum = vec![(0.0, 0.0, 0.0)]; // x, y, length
+        for s in (0..).map(|k| k * step).take_while(|s| s + win <= on.len()) {
+            let (mut x, mut y, mut n) = (0.0, 0.0, 1e-9);
+            for (i, v) in on[s..s + win].iter().enumerate() {
+                let a = tau * ((s + i) as f64 / fps + ONSET_LAG - whole.downbeat0) / whole.beat;
+                (x, y, n) = (x + v * a.cos(), y + v * a.sin(), n + v);
+            }
+            let l = sum[sum.len() - 1];
+            sum.push((l.0 + x / n, l.1 + y / n, l.2 + (x / n).hypot(y / n)));
+        }
+        sum
+    });
+    let n = sums[0].len() - 1;
+    let min = 6; // windows on each side, as for tempos
+                 // One band's (length before, length after, angle between them in beats) for a split.
+    let split = |b: &[(f64, f64, f64)], k: usize| {
+        let (p, q) = (b[k], b[n]);
+        let (u, v) = ((p.0, p.1), (q.0 - p.0, q.1 - p.1));
+        let turn = (v.1.atan2(v.0) - u.1.atan2(u.0)) / tau;
+        (u.0.hypot(u.1), v.0.hypot(v.1), (turn - turn.round()).abs())
+    };
+    let gain = |k: usize| -> f64 {
+        let total: f64 = sums.iter().map(|b| b[n].2).sum();
+        let one: f64 = sums.iter().map(|b| b[n].0.hypot(b[n].1)).sum();
+        let two: f64 = sums.iter().map(|b| split(b, k)).map(|(u, v, _)| u + v).sum();
+        (two - one) / total.max(1e-9)
+    };
+    let k = (min..=n.saturating_sub(min)).max_by(|&a, &b| gain(a).total_cmp(&gain(b)))?;
+    let jumped = sums.iter().all(|b| {
+        let (u, v, turn) = split(b, k);
+        turn >= 0.25 && u >= 0.6 * b[k].2 && v >= 0.6 * (b[n].2 - b[k].2)
+    });
+    (jumped && gain(k) >= JUMP_GAIN).then_some(k as f64 * TEMPO_STEP + (TEMPO_WIN - TEMPO_STEP) / 2.0)
+}
+
+/// How much of the attacks' strength one grid must lose, and two keep, for a jump.
+const JUMP_GAIN: f64 = 0.4;
 
 /// How much better (share of the one-tempo score) two tempos must fit than one.
 const CHANGE_GAIN: f64 = 0.25;
@@ -1099,10 +1155,33 @@ fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -
         let e = |t: f64| evidence[((t * fps) as usize).saturating_sub(span.start).min(evidence.len() - 1)];
         e(*a).total_cmp(&e(*b))
     })?;
-    let (p1, p2) = (analyze_part(&cut(0.0, time), range), analyze_part(&cut(time, whole.duration), range));
+    let (p1, mut p2) = (analyze_part(&cut(0.0, time), range), analyze_part(&cut(time, whole.duration), range));
     let same = |a: f64, b: f64| (a / b - 1.0).abs() < 0.01;
-    if !same(p1.beat, g1.beat) || !same(p2.beat, g2.beat) || same(p1.beat, p2.beat) {
+    if !same(p1.beat, g1.beat) || !same(p2.beat, g2.beat) {
         return None; // a part too short or loose to hold its own grid
+    }
+    if same(p1.beat, p2.beat) {
+        // One tempo, one rhythm: the kick stands in the same place of it on
+        // both sides. A part whose own grid is weaker can sit on something
+        // else (Scrap Attack's second: on the bass a third of a beat after the
+        // kick), so turn it until the two rhythms line up.
+        let one = rhythm(p1.first_beat, p1.beat, 0.0, time - margin);
+        let two = rhythm(time + p2.first_beat, p2.beat, time + margin, whole.duration);
+        let fit = |k: usize| (0..SLOTS).map(|i| one[i] * two[(i + k) % SLOTS]).sum::<f64>();
+        let turn = (0..SLOTS).max_by(|a, b| fit(*a).total_cmp(&fit(*b))).unwrap_or(0);
+        if turn != 0 && p1.grid_conf > p2.grid_conf {
+            let turn = if turn > SLOTS / 2 { turn as f64 - SLOTS as f64 } else { turn as f64 };
+            let moved = turn / SLOTS as f64 * p2.beat;
+            let part = cut(time, whole.duration);
+            let moved = moved + kick_phase_offset(&part.samples, rate, p2.beat, p2.first_beat + moved, 0.05).0;
+            p2.first_beat += moved;
+            p2.downbeat0 += moved;
+        }
+        // And the second part must really be off the first one's beat.
+        let off = (time + p2.first_beat - p1.first_beat) / p1.beat;
+        if (off - off.round()).abs() < 0.2 {
+            return None;
+        }
     }
     // The second part's bar 0 sits on its first downbeat, at most a bar in.
     let time = time + p2.downbeat0;
@@ -1612,6 +1691,21 @@ pub(crate) mod tests {
         assert!(a.sections.windows(2).all(|w| w[0].end == w[1].start), "{:?}", a.sections);
         assert!((a.bpm_at(0) - 138.0).abs() < 0.1 && (a.exit_bpm() - 174.0).abs() < 0.1);
         assert!(analyze_pcm(&synth(128.0, 0.4, &LAYOUT, 22_050, 5), None).change.is_none());
+    }
+
+    #[test]
+    fn a_beat_that_starts_again_elsewhere_gets_a_second_grid() {
+        let beat = 60.0 / 150.0;
+        let mut x = synth(150.0, 0.3, &LAYOUT, 22_050, 3);
+        // The same tempo goes on 0.45 of a beat late.
+        let at = 0.3 + (LAYOUT.iter().map(|l| l.1).sum::<usize>() as f64 * 4.0 + 0.45) * beat;
+        x.samples.resize((at * 22_050.0) as usize, 0.0);
+        x.samples.extend(synth(150.0, 0.0, &LAYOUT, 22_050, 4).samples);
+        let a = analyze_pcm(&x, None);
+        let c = a.change.expect("the jump is found");
+        assert!((60.0 / c.beat - 150.0).abs() < 0.1 && (a.bpm - 150.0).abs() < 0.1);
+        let off = (c.time - at) / beat;
+        assert!((off - off.round()).abs() < 0.06 && off.abs() < 17.0, "restarts at {:.3} s, really {at:.3}", c.time);
     }
 
     #[test]
