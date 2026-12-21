@@ -32,7 +32,7 @@ const ONSET_LAG: f64 = 0.039;
 /// Bump when analysis output changes; stored tracks with an older version are re-analysed.
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
-pub const ANALYSIS_VERSION: u32 = 7;
+pub const ANALYSIS_VERSION: u32 = 8;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -602,6 +602,81 @@ fn fit_grid(onset: &[f64], bpm: f64, fps: f64) -> (f64, f64, f64) {
     (b, phase / fps + ONSET_LAG, score / (mean + 1e-9))
 }
 
+/// A beat 1.5x too long ("dotted"): half-time DnB and hip-hop at 175 or 150 BPM
+/// read as 117 or 100. The rhythm gives it away: on such a grid the onsets
+/// repeat at 1/3 and 2/3 of the beat but not at 1/2 or 3/2 of it, the reverse
+/// of a real beat. Triplet-heavy tracks look a little like that too, so one
+/// more sign is needed: 2/3 of the beat repeats about as well as the beat
+/// itself, or the kicks don't repeat on the beat at all. Measured on 125 real
+/// tracks: six were dotted, all caught; the closest right one ("Twerk Anthem")
+/// reads 0.54 for the ratio with kicks repeating at 0.23.
+///
+/// Returns the corrected tempo: 3/2 or 3/4 of `bpm`, whichever the prior
+/// (`center`, `width`) prefers.
+fn undot_tempo(onset: &[f64], low: &[f64], bpm: f64, fps: f64, center: f64, width: f64) -> f64 {
+    let lag = 60.0 * fps / bpm;
+    let (ac, ac_low) = (autocorr(onset), autocorr(low));
+    // +-1 frame: the lags fall between 23 ms frames.
+    let at = |ac: &[f64], q: f64| (-2..=2).map(|d| interp(ac, lag * q + d as f64 * 0.5)).fold(f64::MIN, f64::max);
+    let two_thirds = at(&ac, 2.0 / 3.0);
+    let sign = at(&ac, 1.0 / 3.0).min(two_thirds) - at(&ac, 0.5).max(at(&ac, 1.5));
+    let ratio = two_thirds / at(&ac, 1.0).max(1e-3);
+    if sign < 0.2 || !(ratio >= 0.8 || (ratio >= 0.5 && at(&ac_low, 1.0) < 0.1)) {
+        return bpm;
+    }
+    let prior = |b: f64| if (70.0..190.0).contains(&b) { -((b / center).log2() / width).powi(2) } else { f64::MIN };
+    if prior(bpm * 1.5) >= prior(bpm * 0.75) {
+        bpm * 1.5
+    } else {
+        bpm * 0.75
+    }
+}
+
+/// Whether the grid sits on the off-beat: half a beat from the kicks.
+///
+/// House hi-hats are sharper than the kicks they alternate with, so the onset
+/// fit and `kick_phase_offset` (which only looks a few ms around it) can both
+/// settle on them. Measured on a real library: 36 of 101 steady tracks were
+/// half a beat out ("Losing It", "Where You Are"), so mixed with a right one
+/// the kicks alternated instead of landing together.
+///
+/// Averaged over all beats, the kick is where the lows (< 110 Hz) jump and
+/// the mids (300-1500 Hz, its knock) attack; an off-beat bass swells in later
+/// and has no knock. The half-beat wins only if it is clearly more kick-like
+/// than the grid. That agreed with a neural beat tracker (Beat This!) on all
+/// 96 tracks it placed on either half.
+fn on_offbeat(samples: &[f32], rate: f64, beat: f64, phase: f64) -> bool {
+    const N: usize = 24;
+    let k = |f: f64| 1.0 - (-2.0 * std::f64::consts::PI * f / rate).exp();
+    let (k_low, k_hi, k_lo) = (k(110.0), k(1500.0), k(300.0));
+    let (mut l1, mut l2, mut m1, mut m2) = (0.0, 0.0, 0.0, 0.0);
+    let (mut low, mut mid) = ([0.0f64; N], [0.0f64; N]);
+    for (i, s) in samples.iter().enumerate() {
+        let x = *s as f64;
+        l1 += k_low * (x - l1);
+        l2 += k_low * (l1 - l2);
+        m1 += k_hi * (x - m1);
+        m2 += k_lo * (m1 - m2);
+        let b = (((i as f64 / rate - phase) / beat).rem_euclid(1.0) * N as f64) as usize % N;
+        low[b] += l2 * l2;
+        mid[b] += (m1 - m2) * (m1 - m2);
+    }
+    for v in [&mut low, &mut mid] {
+        let top = v.iter().cloned().fold(1e-12, f64::max);
+        v.iter_mut().for_each(|x| *x /= top);
+    }
+    // How much like a kick the hit at bin `q` is.
+    let kick = |q: usize| {
+        let at = |v: &[f64; N], d: i32| v[(q as i32 + d).rem_euclid(N as i32) as usize];
+        let mean = |v: &[f64; N], a: i32, b: i32| (a..b).map(|d| at(v, d)).sum::<f64>() / (b - a) as f64;
+        let rise = mean(&low, 1, 7) - mean(&low, -3, 0);
+        let jump = (1..5).map(|d| at(&low, d) - at(&low, d - 3)).fold(f64::MIN, f64::max);
+        let knock = at(&mid, 0) - mean(&mid, -2, 0);
+        rise + jump + 0.5 * knock
+    };
+    kick(N / 2) - kick(0) > 0.45
+}
+
 const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 const MAJ: [f64; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
 const MIN: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
@@ -778,7 +853,12 @@ pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         None => (125.0, 1.0),
     };
     let bpm0 = estimate_tempo(&onset, fps, center, width);
-    let (bpm, phase_t, grid_conf) = fit_grid(&onset, bpm0, fps);
+    let mut fit = fit_grid(&onset, bpm0, fps);
+    let undotted = undot_tempo(&onset, &low_on, fit.0, fps, center, width);
+    if undotted != fit.0 {
+        fit = fit_grid(&onset, undotted, fps);
+    }
+    let (bpm, phase_t, grid_conf) = fit;
     // The kicks then correct a tempo the onset fit got slightly wrong.
     let (beat, phase_t) = refine_tempo_by_kicks(x, rate as f64, 60.0 / bpm, phase_t);
     let bpm = 60.0 / beat;
@@ -789,6 +869,12 @@ pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     // clear (sharpness), else the fit stands.
     let (d, sharp) = kick_phase_offset(x, rate as f64, beat, phase_t, (0.25 * beat).min(0.125));
     let mut phase_t = if sharp >= KICK_SHARPNESS { phase_t + d } else { phase_t };
+    if on_offbeat(x, rate as f64, beat, phase_t) {
+        phase_t += 0.5 * beat;
+        // Pin to the kicks, which rarely sit exactly between the hats.
+        let (d, _) = kick_phase_offset(x, rate as f64, beat, phase_t, 0.04);
+        phase_t = (phase_t + d).rem_euclid(beat);
+    }
     while phase_t < 0.0 {
         phase_t += beat;
     }
@@ -1097,6 +1183,53 @@ pub(crate) mod tests {
         assert!((norm_gain(-5.0, 2.5) - (TARGET_LUFS + 5.0)).abs() < 1e-9);
         // A boost stops where the peak would pass the ceiling.
         assert!((norm_gain(-16.0, 0.0) - BOOST_PEAK_CEIL_DB).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_dotted_tempo_is_corrected_and_a_right_one_kept() {
+        let fps = 43.0;
+        // Onsets every `period` frames, each a small bump.
+        let train = |period: f64| -> Vec<f64> {
+            let mut v = vec![0.0; 6000];
+            let mut t = 5.0;
+            while t < 5990.0 {
+                v[t as usize] += 1.0;
+                v[t as usize + 1] += 0.5;
+                t += period;
+            }
+            v
+        };
+        let beat = 60.0 * fps / 175.0;
+        // Eighths with the beat accented, as in any real groove.
+        let hats: Vec<f64> = train(beat / 2.0).iter().zip(&train(beat)).map(|(h, k)| h + 0.5 * k).collect();
+        let fixed = undot_tempo(&hats, &hats, 175.0 / 1.5, fps, 125.0, 1.0);
+        assert!((fixed - 175.0).abs() < 1e-6, "{fixed}");
+        assert_eq!(undot_tempo(&hats, &hats, 175.0, fps, 125.0, 1.0), 175.0);
+        // Triplet hats over a kick on every beat are a rhythm, not a wrong tempo.
+        let b = 60.0 * fps / 128.0;
+        let kick = train(b);
+        let mix: Vec<f64> = train(b / 3.0).iter().zip(&kick).map(|(h, k)| 0.6 * h + 2.0 * k).collect();
+        assert_eq!(undot_tempo(&mix, &kick, 128.0, fps, 125.0, 1.0), 128.0);
+    }
+
+    #[test]
+    fn a_grid_on_the_offbeat_hats_is_spotted() {
+        let (rate, beat) = (22050.0f64, 60.0 / 126.0);
+        // Kicks at 0.1 s + k beats, louder and sharper open hats between them.
+        let mut seed = 1u32;
+        let x: Vec<f32> = (0..(rate * 60.0) as usize)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = seed as f64 / u32::MAX as f64 - 0.5;
+                let since = |off: f64| (i as f64 / rate - 0.1 - off).rem_euclid(beat);
+                let (k, h) = (since(0.0), since(beat / 2.0));
+                let body = (2.0 * std::f64::consts::PI * 55.0 * k).sin() * (-k / 0.09).exp();
+                let knock = (2.0 * std::f64::consts::PI * 700.0 * k).sin() * (-k / 0.01).exp();
+                (0.4 * body + 0.2 * knock + 0.5 * noise * (-h / 0.04).exp()) as f32
+            })
+            .collect();
+        assert!(on_offbeat(&x, rate, beat, 0.1 + beat / 2.0));
+        assert!(!on_offbeat(&x, rate, beat, 0.1));
     }
 
     #[test]
