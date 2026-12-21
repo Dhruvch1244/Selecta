@@ -555,8 +555,9 @@ export class Conductor {
       // drops still hit together. Pushing it 8 bars landed the incoming's
       // drop in the middle of the outgoing's (heard as "out of sync").
       let by = 8;
-      if ((tr.kind === "double_drop" || tr.kind === "mashup") && tr.swapAt !== null) {
-        const swap = tr.swapAt;
+      if ((tr.kind === "double_drop" || tr.kind === "mashup" || tr.kind === "trade") && tr.swapAt !== null) {
+        // (A trade starts on the shared drop; the others arrive at it.)
+        const swap = tr.kind === "trade" ? tr.fromBar : tr.swapAt;
         const bars = live.track.analysis.bars;
         const d = live.track.analysis.drops.find((x) => x >= swap + 8 && x <= swap + 48 && x + 16 < bars);
         if (d !== undefined) by = d - swap;
@@ -604,7 +605,7 @@ export class Conductor {
     const next = plan.tracks[index]!;
     const inn = out === this.engine.decks.A ? this.engine.decks.B : this.engine.decks.A;
     let trans = next.trans;
-    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup"].includes(trans.kind);
+    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in"].includes(trans.kind);
     // A stem move needs stems on both decks (a stem can fail to load, or the
     // plan predates a re-scan): degrade to the plain move with the same timing.
     if (["acapella_build", "bootleg", "mashup"].includes(trans.kind) && (track.buffer.numberOfChannels < 4 || !out.hasStems)) {

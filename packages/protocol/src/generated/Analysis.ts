@@ -17,6 +17,14 @@ downbeat0: number,
  */
 gridConf: number, key: string, camelot: string, keyConf: number, bars: number, startBar: number, sections: Array<Section>, drops: Array<number>, breaks: Array<number>, outroBar: number, barEnergy: Array<number>, 
 /**
+ * How much bass each bar has, 0..1 of the track's own full level.
+ */
+barBass: Array<number>, 
+/**
+ * How hard the kick and snare hit in each bar, 0..1 of the track's own full level.
+ */
+barDrums: Array<number>, 
+/**
  * Playback gain bringing the loud parts to `TARGET_LUFS`.
  */
 gainDb: number, 

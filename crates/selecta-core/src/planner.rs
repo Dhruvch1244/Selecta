@@ -57,6 +57,19 @@ pub enum TransitionKind {
     /// Stems: double drop with one singer. Both drops land together, the
     /// outgoing keeps the bass, the incoming brings its vocal and top end.
     Mashup,
+    /// Both drops run in sync and the crossfader trades them: two bars each,
+    /// one bar each, then beats, until the incoming keeps it. They are never
+    /// heard together, so the keys don't have to fit.
+    Trade,
+    /// The incoming's groove is cut in over the outgoing in short stabs that
+    /// come closer and closer, then stays. For two grooves without a drop.
+    ChopIn,
+    /// The outgoing's breakdown is the bed: the incoming rises under it from
+    /// behind a closed filter and drops where the outgoing's beat would return.
+    Melt,
+    /// The outgoing's last two bars roll up (1 to 1/16 beat) over the
+    /// incoming's build, and the incoming drops. Nothing stops playing.
+    RollIn,
 }
 
 impl TransitionKind {
@@ -75,6 +88,10 @@ impl TransitionKind {
             "acapella_build" => Self::AcapellaBuild,
             "bootleg" => Self::Bootleg,
             "mashup" => Self::Mashup,
+            "trade" => Self::Trade,
+            "chop_in" => Self::ChopIn,
+            "melt" => Self::Melt,
+            "roll_in" => Self::RollIn,
             _ => return None,
         })
     }
@@ -95,10 +112,18 @@ impl TransitionKind {
             Self::AcapellaBuild => "acapella_build",
             Self::Bootleg => "bootleg",
             Self::Mashup => "mashup",
+            Self::Trade => "trade",
+            Self::ChopIn => "chop_in",
+            Self::Melt => "melt",
+            Self::RollIn => "roll_in",
         }
     }
     pub fn beatmatched(self) -> bool {
-        matches!(self, Self::Blend | Self::BassSwap | Self::DoubleDrop | Self::Filter) || self.stems()
+        matches!(self, Self::Blend | Self::BassSwap | Self::DoubleDrop | Self::Filter) || self.situational() || self.stems()
+    }
+    /// Beatmatched moves that only fit certain moments of two songs.
+    pub fn situational(self) -> bool {
+        matches!(self, Self::Trade | Self::ChopIn | Self::Melt | Self::RollIn)
     }
     /// Needs vocal stems on both tracks.
     pub fn stems(self) -> bool {
@@ -1102,6 +1127,15 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         weights.push((TransitionKind::Bootleg, 0.8 * w));
         weights.push((TransitionKind::Mashup, w));
     }
+    if compat {
+        // Situational moves aren't in the tables either: `place_move` finds
+        // the moment for them, or the pair doesn't get one.
+        let wild = 0.5 + chaos;
+        weights.push((TransitionKind::Trade, 1.8 * wild));
+        weights.push((TransitionKind::ChopIn, 2.0 * wild));
+        weights.push((TransitionKind::RollIn, 2.2 * wild));
+        weights.push((TransitionKind::Melt, 3.0));
+    }
     if !compat {
         weights.retain(|(k, _)| !k.beatmatched());
         if weights.is_empty() {
@@ -1126,7 +1160,11 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
             *w *= if beat_genre { 0.45 } else { 0.4 };
         }
         if it.smooth {
-            *w *= if k.beatmatched() { 1.6 } else { 0.25 };
+            *w *= match *k {
+                TransitionKind::Trade | TransitionKind::ChopIn | TransitionKind::RollIn => 0.15,
+                k if k.beatmatched() => 1.6,
+                _ => 0.25,
+            };
         }
         if it.turntablism
             && matches!(k, TransitionKind::Rewind | TransitionKind::Backspin | TransitionKind::TapeStop | TransitionKind::LoopRoll)
@@ -1136,6 +1174,7 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         if it.rapid {
             *w *= match k {
                 TransitionKind::DoubleDrop | TransitionKind::Mashup => 2.5,
+                TransitionKind::Trade => 1.6,
                 TransitionKind::Slam | TransitionKind::Rewind | TransitionKind::EchoOut | TransitionKind::Backspin => 1.3,
                 TransitionKind::Blend | TransitionKind::Filter => 0.35,
                 _ => 1.0,
@@ -1150,8 +1189,12 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
             *w *= (if it.turntablism { 0.75f64 } else { 0.45 }).powi(used.get(k).copied().unwrap_or(0) as i32);
         }
     }
+    for (k, w) in weights.iter_mut().filter(|x| matches!(x.0, TransitionKind::Trade | TransitionKind::ChopIn)) {
+        // A trick too: every one makes the next less likely.
+        *w *= 0.6f64.powi(used.get(k).copied().unwrap_or(0) as i32);
+    }
     if p.a().drops.is_empty() || t.a().drops.is_empty() {
-        weights.retain(|(k, _)| !matches!(k, TransitionKind::DoubleDrop | TransitionKind::Mashup));
+        weights.retain(|(k, _)| !matches!(k, TransitionKind::DoubleDrop | TransitionKind::Mashup | TransitionKind::Trade));
     }
     weights
 }
@@ -1165,6 +1208,17 @@ struct Placed {
 
 fn e_at(a: &Analysis, b: u32) -> f64 {
     a.bar_energy.get(b as usize).copied().unwrap_or(0.0) as f64
+}
+
+/// Mean of a per-bar curve over bars [lo, hi).
+fn curve(v: &[f32], lo: u32, hi: u32) -> f64 {
+    let r = &v[(lo as usize).min(v.len())..(hi as usize).min(v.len())];
+    r.iter().sum::<f32>() as f64 / r.len().max(1) as f64
+}
+
+/// Beat and bass both running over bars [lo, hi).
+fn grooves(a: &Analysis, lo: u32, hi: u32) -> bool {
+    curve(&a.bar_drums, lo, hi) >= 0.6 && curve(&a.bar_bass, lo, hi) >= 0.6
 }
 
 fn e_mean(a: &Analysis, lo: u32, hi: u32) -> f64 {
@@ -1225,6 +1279,52 @@ fn place_move(
                 return None;
             }
             Some(Placed { in_bar: idrop - lead, out_bar: od + 16, trans: blank(od - lead, lead + 16, od - lead, Some(od)) })
+        }
+        TransitionKind::Trade => {
+            // Two drops that each keep going for the whole exchange.
+            let idrop = a.drops.iter().cloned().find(|d| d + 24 < a.bars && grooves(a, *d, d + 8))?;
+            let od = pa
+                .drops
+                .iter()
+                .cloned()
+                .filter(|d| *d >= prev_in + 16 && *d >= free && d + 9 < pa.bars && grooves(pa, *d, d + 8))
+                .min_by(|x, y| target(*x).total_cmp(&target(*y)))?;
+            Some(Placed { in_bar: idrop, out_bar: od + 8, trans: blank(od, 8, od, Some(od + 8)) })
+        }
+        TransitionKind::ChopIn => {
+            // The incoming is already grooving in the 8 bars that get chopped.
+            let land = landings(a, 8).into_iter().find(|l| grooves(a, l - 8, *l) && grooves(a, *l, l + 8))?;
+            let ob = choose_out(p, prev_in, prev_rate, 8);
+            if ob < (prev_in + 16).max(free + 8) || !grooves(pa, ob - 8, ob) {
+                return None;
+            }
+            Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
+        }
+        TransitionKind::Melt => {
+            // (Soft drums over a full bass are a mellow groove, not a breakdown.)
+            let thin = |b: u32| {
+                let (drums, bass) = (curve(&pa.bar_drums, b, b + 1), curve(&pa.bar_bass, b, b + 1));
+                bass < 0.4 || (drums < 0.5 && bass < 0.8)
+            };
+            // A stretch of the outgoing without its beat, and an incoming that
+            // brings one: its drop lands where the outgoing's beat would return.
+            [16u32, 8].into_iter().find_map(|len| {
+                let land = a.drops.iter().cloned().find(|d| *d >= a.start_bar + len && d + 8 < a.bars)?;
+                let from = (free.max(prev_in + 8)..pa.bars.saturating_sub(len))
+                    .filter(|b| phrases(pa, *b, *b).contains(b) || pa.breaks.contains(b))
+                    .filter(|b| (*b..b + len).filter(|x| thin(*x)).count() as u32 * 4 >= len * 3)
+                    .min_by(|x, y| target(x + len).total_cmp(&target(y + len)))?;
+                Some(Placed { in_bar: land - len, out_bar: from + len, trans: blank(from, len, from, Some(from + len)) })
+            })
+        }
+        TransitionKind::RollIn => {
+            // The incoming's build (bass held back) under the outgoing's groove.
+            let land = a.drops.iter().cloned().find(|d| *d >= a.start_bar + 8 && d + 8 < a.bars && curve(&a.bar_bass, d - 8, *d) < 0.75)?;
+            let ob = choose_out(p, prev_in, prev_rate, 8);
+            if ob < (prev_in + 16).max(free + 8) || curve(&pa.bar_drums, ob - 4, ob) < 0.6 {
+                return None;
+            }
+            Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
         }
         TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter => {
             let mut ov = match kind {
@@ -1308,6 +1408,8 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
     };
     let ib = inc(moment);
     let mut q = 0.0;
+    // (Traded drops meet at the start: that is where the incoming's has to land.)
+    let ib = if t.kind == K::Trade { inc(t.from_bar) } else { ib };
     // The incoming arrives on its drop (or at least a lift), not mid-phrase.
     q += if a.drops.contains(&ib) {
         1.0
@@ -1329,6 +1431,17 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
                 0.0
             }
         }
+        // Two drops traded: the exchange starts right on the outgoing's.
+        K::Trade => {
+            if pa.drops.contains(&t.from_bar) {
+                0.6
+            } else {
+                0.0
+            }
+        }
+        // Placed only where the moment is there: the outgoing's beat gone, or both grooving.
+        K::Melt => 0.5,
+        K::ChopIn | K::RollIn => 0.4,
         // The incoming's voice over the outgoing's breakdown, its beat on the outgoing's way out.
         K::AcapellaBuild | K::Bootleg => {
             if falls || pa.breaks.contains(&moment) || moment >= pa.outro_bar || out_drop {
@@ -1363,7 +1476,7 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             q -= 0.5 * clash;
         }
         // Two singers at once (the vocal guard mutes one, but it's still a cut-off line).
-        if !t.kind.stems() {
+        if !t.kind.stems() && !matches!(t.kind, K::Trade | K::ChopIn) {
             let vc = over.iter().map(|x| vox(p.c, *x, x + 1).min(vox(w.c, inc(*x), inc(*x) + 1))).sum::<f64>() / n;
             q -= 0.4 * vc;
         }
@@ -1518,6 +1631,14 @@ fn script(
                 !k.beatmatched() || compat
             }
         });
+        // A breakdown is all harmony: only melt into a key that fits it.
+        if ksc < 0.7 {
+            weights.retain(|x| x.0 != TransitionKind::Melt);
+        }
+        // Drops in keys that fit are better heard together than traded.
+        if ksc >= 0.85 {
+            weights.iter_mut().filter(|x| x.0 == TransitionKind::Trade).for_each(|x| x.1 *= 0.4);
+        }
         if let Some(k) = wanted.filter(|k| !weights.iter().any(|x| x.0 == *k)) {
             weights.push((k, 1.0));
         }
@@ -1581,7 +1702,15 @@ fn script(
         if let Some((od, _, _)) = dd_lead.filter(|(_, sp, sw)| *sp >= 0.5 && *sp > sw + 0.15) {
             st.trans.vox_out = Some(od + 8);
             st.trans.vox_in_from = Some(od + 8);
-        } else if matches!(kind, TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::DoubleDrop | TransitionKind::Filter) {
+        } else if matches!(
+            kind,
+            TransitionKind::Blend
+                | TransitionKind::BassSwap
+                | TransitionKind::DoubleDrop
+                | TransitionKind::Filter
+                | TransitionKind::Melt
+                | TransitionKind::RollIn
+        ) {
             let t = &st.trans;
             let first_sung = (0..t.len).find(|k| vox(w.c, st.in_bar + k, st.in_bar + k + 1) >= 0.3);
             if let Some(k) = first_sung {
@@ -1627,7 +1756,12 @@ fn script(
         // Keylock: shift the key when that's what makes this pair harmonic.
         // Cuts don't need it (no overlap), so only overlapping moves shift.
         // +-1 for blends; +-2 only where a vocal must sit in key over another track.
-        st.key_shift = if kind.beatmatched() && (ks.abs() <= 1 || kind.stems()) { ks } else { 0 };
+        st.key_shift =
+            if kind.beatmatched() && !matches!(kind, TransitionKind::Trade | TransitionKind::ChopIn) && (ks.abs() <= 1 || kind.stems()) {
+                ks
+            } else {
+                0
+            };
         // The key lift: once, at the set's peak, a cut lands the incoming a
         // semitone (else a whole tone) above the key the room just heard:
         // the "truck driver's gear change" that makes a peak feel higher.
@@ -1654,6 +1788,68 @@ mod tests {
     use crate::analysis::analyze_pcm;
     use crate::analysis::tests::{synth, LAYOUT};
     use crate::intent;
+
+    /// A song from its section map, for checking where moves land.
+    fn mapped(id: &str, bpm: f64, camelot: &str, layout: &[(&str, usize)]) -> Candidate {
+        let mut c = library().remove(0);
+        c.track.id = id.into();
+        c.track.title = id.into();
+        let a = &mut c.analysis;
+        (a.bpm, a.beat, a.camelot, a.key_conf, a.grid_conf) = (bpm, 60.0 / bpm, camelot.into(), 1.0, 6.0);
+        (a.start_bar, a.drops, a.breaks, a.sections) = (0, vec![], vec![], vec![]);
+        (a.bar_energy, a.bar_bass, a.bar_drums) = (vec![], vec![], vec![]);
+        for (part, bars) in layout {
+            let at = a.bar_energy.len() as u32;
+            let (e, bass, drums) = match *part {
+                "drop" => (0.95, 1.0, 1.0),
+                "groove" => (0.8, 0.9, 0.9),
+                "build" => (0.7, 0.3, 0.7),
+                "break" => (0.4, 0.2, 0.1),
+                _ => (0.35, 0.3, 0.6),
+            };
+            match *part {
+                "drop" => a.drops.push(at),
+                "break" => a.breaks.push(at),
+                _ => {}
+            }
+            a.sections.push(crate::analysis::Section { start: at, end: at + *bars as u32, energy: e, kind: Default::default() });
+            for (v, x) in [(&mut a.bar_energy, e), (&mut a.bar_bass, bass), (&mut a.bar_drums, drums)] {
+                v.extend(std::iter::repeat_n(x, *bars));
+            }
+        }
+        a.bars = a.bar_energy.len() as u32;
+        a.outro_bar = a.bars - 8;
+        a.duration = a.bars as f64 * 4.0 * a.beat;
+        c
+    }
+
+    #[test]
+    fn situational_moves_wait_for_their_moment() {
+        let it = intent::parse("crazy house set", &[]);
+        let edm: &[(&str, usize)] = &[("intro", 16), ("build", 8), ("drop", 32), ("break", 16), ("build", 8), ("drop", 32), ("outro", 16)];
+        let flat: &[(&str, usize)] = &[("groove", 48), ("groove", 64)];
+        let (a, b, f, g) =
+            (mapped("a", 126.0, "8A", edm), mapped("b", 126.0, "3A", edm), mapped("f", 126.0, "8A", flat), mapped("g", 126.0, "8A", flat));
+        let place = |kind, x: &Candidate, y: &Candidate| {
+            let pool: Vec<(&Candidate, f64)> = vec![(x, 1.0), (y, 1.0)];
+            let w = make_works(&it, &pool, None);
+            place_move(kind, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1))
+        };
+        // Trade: from both drops at once.
+        let t = place(TransitionKind::Trade, &a, &b).expect("two drops can be traded");
+        assert!(a.analysis.drops.contains(&t.trans.from_bar) && b.analysis.drops.contains(&t.in_bar));
+        assert!(place(TransitionKind::Trade, &f, &g).is_none(), "no drops, nothing to trade");
+        // Melt: over the outgoing's breakdown, into the incoming's drop.
+        let m = place(TransitionKind::Melt, &a, &b).expect("a has a breakdown");
+        assert!(m.trans.from_bar >= 56 && m.trans.from_bar + m.trans.len <= 80, "{:?}", m.trans);
+        assert!(b.analysis.drops.contains(&(m.in_bar + m.trans.len)));
+        assert!(place(TransitionKind::Melt, &f, &b).is_none(), "f never drops its beat");
+        // Roll in: over the incoming's build. Chop in: groove into groove.
+        let r = place(TransitionKind::RollIn, &f, &b).expect("b has a build");
+        assert!(b.analysis.drops.contains(&(r.in_bar + 8)));
+        assert!(place(TransitionKind::ChopIn, &f, &g).is_some());
+        assert!(place(TransitionKind::ChopIn, &f, &mapped("q", 126.0, "8A", &[("intro", 16), ("break", 64), ("outro", 16)])).is_none());
+    }
 
     fn library() -> Vec<Candidate> {
         // name, artist, bpm, tag

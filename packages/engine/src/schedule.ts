@@ -43,6 +43,24 @@ export const KILL_DB = -40;
 export const POCKET_DB = -4;
 /** How far the outgoing's hats step back under the incoming's in a double drop. */
 export const DD_HIGH_DB = -9;
+/**
+ * "chop_in": when the incoming is cut in, [from, to) in beats, bar by bar. A
+ * stab on the 4, then the off-beats, then every eighth, and it stays.
+ */
+const STABS: [number, number][][] = [
+  [[3, 4]],
+  [[3, 4]],
+  [[1, 2], [3, 4]],
+  [[1, 2], [3, 4]],
+  [[1, 2], [2.5, 3], [3.5, 4]],
+  [[1, 2], [2.5, 3], [3.5, 4]],
+  [[0, 2], [3, 4]],
+  [[0.5, 1], [1.5, 2], [2.5, 3], [3.5, 4]],
+];
+/** "trade": the same for two drops: 2 bars each, 1 bar each, half a bar, then beats. */
+const TRADES: [number, number][] = [[8, 16], [20, 24], [26, 28], [29, 30], [31, 32]];
+/** Crossfader cut: fast enough to sound like a cut, slow enough not to click. */
+const CUT = 0.004;
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
 
@@ -154,6 +172,55 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("out", "fader", bassAt, 1);
       m("out", "fader", bassAt, 0, tEnd);
       return { kind: t.kind, startIn: tEnter, handoverAt: drop, outEndsAt: tEnd, moves };
+    }
+    case "trade":
+    case "chop_in": {
+      // Both decks run locked together and the crossfader cuts between them,
+      // so exactly one is heard at any moment: no mud, no clash of keys.
+      const beats = t.kind === "trade" ? TRADES : STABS.flatMap((bar, i) => bar.map(([a, b]): [number, number] => [i * 4 + a, i * 4 + b]));
+      const at = (beat: number) => barTime(t.enterAt + beat / 4);
+      const total = t.len * 4;
+      m("in", "fader", tEnter, 0);
+      const cut = (when: number, toIn: boolean) => {
+        m("out", "fader", when - CUT, toIn ? 1 : 0);
+        m("out", "fader", when - CUT, toIn ? 0 : 1, when);
+        m("in", "fader", when - CUT, toIn ? 0 : 1);
+        m("in", "fader", when - CUT, toIn ? 1 : 0, when);
+      };
+      for (const [a, b] of beats) {
+        if (b > total) break;
+        cut(at(a), true);
+        // A stab that runs into the end is the incoming staying.
+        if (b < total) cut(at(b), false);
+      }
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves };
+    }
+    case "melt": {
+      // The outgoing's breakdown floats on top while the incoming comes up
+      // from under water, its bass held back until its drop.
+      const L = tEnd - tEnter;
+      m("in", "fader", tEnter, 0);
+      m("in", "fader", tEnter, 1, tEnter + L * 0.5);
+      m("in", "low", tEnter, -12);
+      m("in", "low", tEnd, 0);
+      m("in", "lp", tEnter, LP_CLOSED);
+      m("in", "lp", tEnter, 22000, tEnd);
+      m("out", "hp", tEnter + L * 0.5, 10);
+      m("out", "hp", tEnter + L * 0.5, HP_OPEN, tEnd);
+      m("out", "fader", tEnd - beatSec, 1);
+      m("out", "fader", tEnd - beatSec, 0, tEnd);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves, echo: { at: tEnd - 2 * beatSec, until: tEnd, delaySec: 0.1875 * barSec } };
+    }
+    case "roll_in": {
+      // The incoming's build plays under the outgoing, whose last two bars
+      // roll up and away over it; the incoming's drop takes the bass.
+      m("in", "fader", tEnter, 0);
+      m("in", "fader", tEnter, 1, tEnter + (tEnd - tEnter) * 0.5);
+      m("in", "low", tEnter, KILL_DB);
+      m("in", "low", tEnd, 0);
+      m("out", "fader", tEnd - CUT, 1);
+      m("out", "fader", tEnd - CUT, 0, tEnd);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves, exitFx: { id: "roll_build:2", at: barTime(t.fromBar + t.len - 2), until: tEnd } };
     }
     case "filter": {
       m("out", "hp", tEnter, 10);
