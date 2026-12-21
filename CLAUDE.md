@@ -126,6 +126,18 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   the phase on a 2.9 ms envelope, scoring low-thump x high-click so a
   tech-house bassline a 16th after the kick can't capture it. Check with
   `--example grid_check` (every third of each track should read ~0 ms).
+- **A grid can be exact and still on the hi-hats:** 36 of 101 steady tracks
+  sat half a beat off, pinned to the off-beat hats, and `grid_check` read ~0 ms
+  on them because it only looks +-60 ms around the grid. `kick_part` compares
+  the low jump and mid knock on the beat with those a half and quarter later;
+  `undot_tempo` catches beats 1.5x too long (175 BPM read as 117). Check
+  grid changes against an independent beat tracker, not only the kicks.
+- **A track can switch tempo for good** (138 -> 174 BPM halfway; 3 of 125
+  real tracks): `Analysis.change` holds the second grid. Never write
+  `downbeat0 + bar * 4 * beat`: use `bar_time`/`bpm_at`/`bpm_over` in Rust and
+  `gridOf` + `posOfBar`/`beatAtBar`/`deck.beatSec(bar)` in the engine. No move,
+  ride, loop or effect may span the switch. It is located by each part's own
+  rhythm, not by onsets on the beat (that put it 15 s early).
 - **Headless test browsers must be muted:** start Chrome with `--mute-audio`
   (or route it to a null sink). An unmuted CDP test once played whole test sets
   through the user's Bluetooth speaker.
@@ -174,8 +186,33 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   places loops in a track's solo bars. The exception is a double drop where
   nobody really sings (vocal presence < 0.6: stems pick up synth bleed in
   loud drops): a third track's sung hook loops over both drops
-  (`over_mix`), and both decks' vocals duck for it. Vocal loops are
-  preferred over riffs unless the prompt asks for basslines.
+  (`over_mix`), and both decks' vocals duck for it. Riffs (a second
+  song's bass and synths) are placed only when the prompt or the AI asks.
+- **Vocal loops are chopped, not looped:** a whole sung phrase on repeat was
+  heard as a stuck record. `engine/chops.ts` finds the hook *word* on the
+  stem (clear start, held, repeated through the hook) and retriggers it in 1,
+  1/2, 1/4 and 1/8 beat rhythms with gaps; no clear word, no layer. Builds
+  tighten into the drop and leave its last half beat empty.
+- **Noise adds up:** risers, crashes, sirens, bitcrush, phaser and gates each
+  sounded fine alone and like hiss together. `fx.rs` never places horns,
+  sirens, crush, phaser, flanger or gate by itself; risers and crashes stay
+  under 0.2 peak. When comparing recordings, compare the same songs: one
+  bright track moved a 5-minute average by 4 dB.
+
+- **A new GainNode is at gain 1 until its first event:** effects scheduled
+  ~1 s ahead played over the dry track for the whole lookahead (+6 dB before
+  every build), and step gains clicked when a source started a sample
+  early. Create every scheduled gain at `gain.value = 0`; the self-test
+  checks the level before each effect and gate/roll clicks.
+- **signalsmith `schedule()` means "from now on":** each call drops the
+  segments before its time, so a pitch curve queued up front collapses into
+  its last value. `shiftPitch` with a curve pauses the offline render
+  (`ctx.suspend`) at each step, sends the pitch, and waits for a
+  `dropBuffers(0)` reply before resuming.
+- **Tempo rides must end before the move:** transitions and effects are
+  scheduled from `timeOfBar` on a steady grid, and loops on C/D are locked
+  to the host's rate. A ramp ends 2 bars before the next move, and layers
+  are kept out of its bars (`solo_range`).
 
 ## Dependencies
 

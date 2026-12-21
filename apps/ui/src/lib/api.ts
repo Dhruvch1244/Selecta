@@ -2,8 +2,8 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, Intent, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LyricLine, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
+import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
   musicDirs: string[];
@@ -14,6 +14,8 @@ export interface Settings {
   keylock: boolean;
   /** Calibrated speaker delay (ms); null = the detected output's typical delay. */
   outputDelayMs: number | null;
+  /** Look up synced lyrics on lrclib.net for the stage view (opt-in: sends artist/title/album/length). */
+  lyricsOnline: boolean;
 }
 
 /** The desktop's audio output and its typical extra delay (Bluetooth buffers 100-300 ms). */
@@ -38,9 +40,22 @@ export interface PlanOptions {
   draft?: boolean;
 }
 
+/** One line of a recorded set's tracklist (seconds from the start of the recording). */
+export interface TracklistEntry {
+  at: number;
+  artist: string;
+  title: string;
+  how: string | null;
+}
+export interface RecordingDone {
+  wav: string;
+  tracklist: string;
+  seconds: number;
+}
+
 export const inTauri = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+function call<T>(cmd: string, args?: InvokeArgs): Promise<T> {
   if (!inTauri()) return Promise.reject(new Error("Selecta's backend isn't running. Start the app with `npm run dev`, not the bare UI."));
   return invoke<T>(cmd, args);
 }
@@ -58,6 +73,14 @@ export const api = {
   set: (id: string) => call<SetPlan>("set_get", { id }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),
   aiStatus: () => call<AiStatus>("ai_status"),
+  /** Synced lyrics (cached, or from lrclib.net if the user allowed it); null when none. */
+  lyrics: (id: string) => call<LyricLine[] | null>("track_lyrics", { id }),
+  cuesGet: (id: string) => call<HotCue[]>("cues_get", { id }),
+  cuesSet: (id: string, cues: HotCue[]) => call<void>("cues_set", { id, cues }),
+  recordStart: (title: string, when: string, rate: number) => call<string>("record_start", { title, when, rate }),
+  /** Raw IPC body: 16-bit PCM bytes go over as-is, not as JSON. */
+  recordChunk: (pcm: Int16Array) => call<void>("record_chunk", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+  recordStop: (entries: TracklistEntry[]) => call<RecordingDone>("record_stop", { entries }),
   aiTest: () => call<string>("ai_test"),
   tagLibrary: () => call<number>("library_tag"),
   stemsStatus: () => call<StemsStatus>("stems_status"),

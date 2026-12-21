@@ -17,12 +17,15 @@ export interface DragValueOptions {
   label: string;
   format: (v: number) => string;
   keys?: string;
-  /** Pixels of vertical drag for the full range. */
+  /** Pixels of drag for the full range. */
   travel?: number;
+  /** Drag direction: vertical (knobs, faders) or horizontal (crossfader). */
+  axis?: "x" | "y";
 }
 
-export function useDragValue({ value, min, max, defaultValue, onChange, label, format, keys, travel = 200 }: DragValueOptions) {
+export function useDragValue({ value, min, max, defaultValue, onChange, label, format, keys, travel = 200, axis = "y" }: DragValueOptions) {
   const drag = React.useRef<{ y: number; v: number } | null>(null);
+  const at = (e: React.PointerEvent<HTMLElement>) => (axis === "x" ? -e.clientX : e.clientY);
   const span = max - min;
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
   const show = (v: number) => useHintStore.getState().set({ label, value: format(v), ...(keys ? { keys } : {}) });
@@ -43,14 +46,14 @@ export function useDragValue({ value, min, max, defaultValue, onChange, label, f
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.button !== 0) return;
       e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { y: e.clientY, v: value };
+      drag.current = { y: at(e), v: value };
       show(value);
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
       const d = drag.current;
       if (!d) return;
       const fine = e.shiftKey ? 0.15 : 1;
-      commit(d.v + ((d.y - e.clientY) / travel) * span * fine);
+      commit(d.v + ((d.y - at(e)) / travel) * span * fine);
     },
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => {
       drag.current = null;

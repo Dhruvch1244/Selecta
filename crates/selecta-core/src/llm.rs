@@ -264,8 +264,7 @@ fn track_row(i: usize, c: &Candidate) -> String {
     let g = c.genres.iter().max_by(|x, y| x.1.partial_cmp(y.1).unwrap()).map(|(g, _)| g.as_str()).unwrap_or("?");
     let tags = c.tags.as_ref();
     let mmss = |s: f64| format!("{}:{:02}", (s / 60.0) as u32, (s % 60.0) as u32);
-    let bar_t = |b: u32| a.downbeat0 + b as f64 * 4.0 * a.beat;
-    let drops: Vec<String> = a.drops.iter().take(3).map(|d| mmss(bar_t(*d))).collect();
+    let drops: Vec<String> = a.drops.iter().take(3).map(|d| mmss(a.bar_time(*d))).collect();
     let hot = a.bar_energy.iter().filter(|e| **e > 0.75).count() as f64 / a.bar_energy.len().max(1) as f64;
     let vocal = c
         .vocals
@@ -274,11 +273,11 @@ fn track_row(i: usize, c: &Candidate) -> String {
         .unwrap_or_else(|| "?".into());
     let hook = if crate::planner::has_vocal_hook(c) { "hook" } else { "-" };
     format!(
-        "{} | {} | {} | {:.0} | {} | {:.2} | {} | {} | {} | {} | {} | {} | {}",
+        "{} | {} | {} | {} | {} | {:.2} | {} | {} | {} | {} | {} | {} | {}",
         i + 1,
         c.track.artist,
         c.track.title,
-        a.bpm,
+        a.change.map_or(format!("{:.0}", a.bpm), |c| format!("{:.0}->{:.0}", a.bpm, 60.0 / c.beat)),
         a.camelot,
         hot,
         vocal,

@@ -41,6 +41,8 @@ export const KILL_DB = -40;
  * without the bed sounding thin.
  */
 export const POCKET_DB = -4;
+/** How far the outgoing's hats step back under the incoming's in a double drop. */
+export const DD_HIGH_DB = -9;
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
 
@@ -96,6 +98,12 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
         // Hard swap exactly on the downbeat (double drop: both drops land here).
         m("out", "low", swap, KILL_DB);
         m("in", "low", swap, 0);
+        if (t.kind === "double_drop") {
+          // Two full drops are two sets of hats and synths: the outgoing
+          // steps back once its bass is gone, so it reads as one record.
+          m("out", "high", swap, DD_HIGH_DB);
+          m("out", "mid", swap, POCKET_DB);
+        }
       }
       const fadeLen = Math.min(L * 0.35, 8 * barSec);
       m("out", "fader", tEnd - fadeLen, 1);
@@ -139,6 +147,8 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       // The outgoing (beat, bass, no vocal) makes room for the incoming's vocal.
       m("out", "mid", drop, 0);
       m("out", "mid", drop, POCKET_DB, drop + beatSec);
+      m("out", "high", drop, 0);
+      m("out", "high", drop, DD_HIGH_DB, drop + beatSec);
       m("out", "low", bassAt, KILL_DB);
       m("in", "low", bassAt, 0);
       m("out", "fader", bassAt, 1);
@@ -186,8 +196,11 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
     case "slam":
     case "start":
     default: {
-      m("out", "fader", tEnter - 0.004, 1);
-      m("out", "fader", tEnter - 0.004, 0, tEnter);
+      // Drop switch with air: the outgoing drops out `air` beats early and
+      // the riser hangs alone until the incoming's drop.
+      const cut = tEnter - (t.air ?? 0) * beatSec;
+      m("out", "fader", cut - 0.004, 1);
+      m("out", "fader", cut - 0.004, 0, cut);
       m("in", "fader", tEnter, 1);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.02, moves };
     }

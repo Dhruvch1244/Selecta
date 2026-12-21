@@ -148,6 +148,9 @@ const FAMILIES: &[Family] = &[
         target: FxTarget::Deck,
         label: "Gate",
     },
+    // The DJ's bass cut: low EQ killed for the last beat(s) before a drop,
+    // slammed back on the one (moves the deck's own Low knob).
+    Family { family: "bass_cut", params: &["1", "2"], category: "filter", beats: |p| frac(p), target: FxTarget::Deck, label: "Bass Cut" },
     Family { family: "flanger", params: &["slow", "jet"], category: "mod", beats: |_| 8.0, target: FxTarget::Deck, label: "Flanger" },
     Family { family: "phaser", params: &["slow", "fast"], category: "mod", beats: |_| 8.0, target: FxTarget::Deck, label: "Phaser" },
     Family { family: "crush", params: &["8", "4"], category: "dist", beats: |_| 4.0, target: FxTarget::Deck, label: "Bitcrush" },
@@ -181,14 +184,13 @@ pub fn def(id: &str) -> Option<FxDef> {
     catalog().into_iter().find(|d| d.id == id)
 }
 
-/// Genre style for hits: which drop hits suit it (weights).
+/// Genre style for hits: which drop hits suit it (weights). Horns and sirens
+/// are for the user's own finger: placed automatically they were just noise.
 fn hits_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
-        Some("dnb" | "dubstep") => &[("impact:boom", 3.0), ("sub_drop:2", 3.0), ("siren:dub", 2.0), ("horn:triple", 1.0)],
-        Some("bollywood" | "punjabi" | "edm") => &[("horn:triple", 4.0), ("impact:boom", 2.0), ("sub_drop:2", 1.0)],
-        Some("desi_hiphop" | "hiphop" | "trap") => &[("impact:boom", 2.0), ("horn:single", 2.0), ("sub_drop:2", 2.0)],
-        Some("house" | "techno" | "trance") => &[("impact:crash", 3.0), ("sub_drop:2", 1.0)],
-        _ => &[("impact:boom", 2.0), ("impact:crash", 1.0)],
+        Some("dnb" | "dubstep" | "desi_hiphop" | "hiphop" | "trap") => &[("sub_drop:2", 3.0), ("impact:boom", 2.0)],
+        Some("house" | "techno" | "trance") => &[("impact:crash", 2.0), ("sub_drop:2", 1.0)],
+        _ => &[("impact:boom", 2.0), ("sub_drop:2", 1.0)],
     }
 }
 
@@ -199,14 +201,15 @@ fn throws_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     }
 }
 
+/// Phrase flavour: rhythmic edits of the track itself. (Bitcrush, phasers,
+/// flangers and trance gates over a full mix read as noise, not as a move.)
 fn flavour_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
-        Some("dnb" | "dubstep") => &[("roll:1/4", 2.0), ("stutter:1/16", 2.0), ("gate:chop", 1.0), ("phaser:fast", 1.0), ("crush:8", 1.0)],
-        Some("house" | "techno") => &[("gate:trance", 2.0), ("flanger:slow", 2.0), ("lp_sweep:2", 2.0), ("phaser:slow", 1.0)],
-        Some("trance" | "edm") => &[("gate:trance", 3.0), ("roll:1/2", 1.0), ("flanger:jet", 1.0)],
-        Some("desi_hiphop" | "hiphop" | "trap") => &[("stutter:1/8", 2.0), ("tape_stop:1", 1.0), ("crush:8", 1.0), ("roll:1/2", 1.0)],
-        Some("bollywood" | "punjabi") => &[("roll:1/2", 2.0), ("echo:3/16", 1.0), ("gate:half", 1.0)],
-        _ => &[("echo:3/16", 1.0), ("lp_sweep:2", 1.0), ("flanger:slow", 1.0)],
+        Some("dnb" | "dubstep") => &[("roll:1/4", 2.0), ("stutter:1/16", 1.0), ("roll:1/2", 1.0)],
+        Some("house" | "techno" | "trance" | "edm") => &[("roll:1/2", 2.0), ("lp_sweep:2", 2.0), ("echo:3/16", 1.0)],
+        Some("desi_hiphop" | "hiphop" | "trap") => &[("stutter:1/8", 2.0), ("roll:1/2", 1.0), ("tape_stop:1", 0.5)],
+        Some("bollywood" | "punjabi") => &[("roll:1/2", 2.0), ("echo:3/16", 1.0)],
+        _ => &[("echo:3/16", 1.0), ("lp_sweep:2", 1.0)],
     }
 }
 
@@ -235,6 +238,10 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         return cues;
     }
     let mut taken: Vec<(f64, f64)> = vec![];
+    // An effect is counted in one tempo's beats: none across a switch.
+    if let Some(c) = a.change {
+        taken.push((c.bar as f64 - 0.05, c.bar as f64 + 0.05));
+    }
     let free = |taken: &Vec<(f64, f64)>, a: f64, b: f64| taken.iter().all(|(x, y)| b <= *x || a >= *y);
     let put = |cues: &mut Vec<FxCue>, taken: &mut Vec<(f64, f64)>, bar: f64, id: &str, reason: String| -> bool {
         let Some(d) = def(id) else { return false };
@@ -277,9 +284,21 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 }
                 taken.push((start, d));
             }
+        } else if rng.next_f64() < 0.45 + 0.35 * chaos {
+            // No build stack here (its high-pass already takes the bass
+            // away): kill the low on the last beat (two at higher chaos) and
+            // slam it back on the drop, as a DJ does with the Low knob.
+            let id = if chaos > 0.6 { "bass_cut:2" } else { "bass_cut:1" };
+            if let Some(x) = def(id) {
+                let at = d - x.beats / 4.0;
+                if at >= lo && free(&taken, at, d) {
+                    cues.push(FxCue { bar: at, fx: id.into(), beats: x.beats, reason: format!("Bass cut into the drop at bar {d}") });
+                    taken.push((at, d));
+                }
+            }
         }
         // Hit the one, but not every drop and never twice in a row.
-        if !last_hit && rng.next_f64() < 0.25 + 0.6 * chaos {
+        if !last_hit && rng.next_f64() < 0.2 + 0.3 * chaos {
             let id = *rng.pick(hits_for(genre));
             // Hits are master one-shots; they may overlap the build's last beat.
             if let Some(dd) = def(id) {
@@ -309,7 +328,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         let e = a.bar_energy.get(b as usize).copied().unwrap_or(0.0) as f64;
         // The 8 bars after a drop are the payoff: leave them alone.
         let after_drop = a.drops.iter().any(|&d| (d..d + 8).contains(&b) || (d..d + 8).contains(&(b + 7)));
-        if !after_drop && e > 0.6 && rng.next_f64() < 0.12 + 0.45 * chaos {
+        if !after_drop && e > 0.6 && rng.next_f64() < 0.06 + 0.2 * chaos {
             let id = *rng.pick(flavour_for(genre));
             if let Some(dd) = def(id) {
                 // Short moves end on the phrase line; long ones start on it.
@@ -350,14 +369,14 @@ mod tests {
     #[test]
     fn director_builds_into_drops_and_keeps_transitions_clean() {
         let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
-        let mut rng = Rng::new(9);
-        let cues = direct(&a, Some("dnb"), 0, 110, 0.9, &mut rng);
-        assert!(!cues.is_empty());
-        let builds: Vec<&FxCue> = cues.iter().filter(|c| c.reason.starts_with("Build")).collect();
-        assert!(!builds.is_empty(), "high chaos should build into a drop: {cues:?}");
-        for c in builds {
-            assert!(a.drops.iter().any(|&d| (c.bar + c.beats / 4.0 - d as f64).abs() < 1e-9), "build must end exactly on a drop: {c:?}");
+        // High chaos builds into drops on most seeds; builds and bass cuts always end on one.
+        let runs: Vec<Vec<FxCue>> = (1..9).map(|seed| direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed))).collect();
+        assert!(runs.iter().filter(|c| c.iter().any(|c| c.reason.starts_with("Build"))).count() >= 4, "high chaos should build into drops");
+        for c in runs.iter().flatten().filter(|c| c.reason.starts_with("Build") || c.reason.starts_with("Bass cut")) {
+            assert!(a.drops.iter().any(|&d| (c.bar + c.beats / 4.0 - d as f64).abs() < 1e-9), "must end exactly on a drop: {c:?}");
         }
+        let cues = runs.into_iter().next().unwrap();
+        assert!(!cues.is_empty());
         for c in cues.iter().filter(|c| c.reason.starts_with("Fill") || c.reason.starts_with("Colour")) {
             assert!(
                 !a.drops.iter().any(|&d| c.bar < d as f64 + 8.0 && c.bar + c.beats / 4.0 > d as f64),

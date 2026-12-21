@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 use lofty::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::analysis::{Analysis, ANALYSIS_VERSION};
@@ -112,6 +112,9 @@ impl Library {
             ("vocal_env", "TEXT"),
             ("stems_mtime", "INTEGER NOT NULL DEFAULT 0"),
             ("stems_error", "TEXT"),
+            ("hot_cues", "TEXT"),
+            // Synced lyrics (LRC) from lrclib; "" = asked, none found.
+            ("lyrics", "TEXT"),
         ] {
             if !cols.iter().any(|c| c == col) {
                 conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {col} {ty}"), [])?;
@@ -365,6 +368,42 @@ impl Library {
         Ok(s.flatten().and_then(|j| serde_json::from_str(&j).ok()))
     }
 
+    /// The hot cues you set on a track (the automatic ones come from its analysis, in the UI).
+    /// Cached lyrics: None = never asked, Some("") = asked, none found.
+    pub fn lyrics(&self, id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row("SELECT lyrics FROM tracks WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+    }
+    pub fn set_lyrics(&self, id: &str, lrc: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE tracks SET lyrics=?2 WHERE id=?1", params![id, lrc])?;
+        Ok(())
+    }
+    /// Artist, title, album and length, for looking a track up elsewhere.
+    pub fn track_tags(&self, id: &str) -> Result<Option<(String, String, String, f64)>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row("SELECT artist, title, album, duration FROM tracks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?)
+    }
+
+    pub fn hot_cues(&self, id: &str) -> Result<Vec<HotCue>> {
+        let conn = self.conn.lock().unwrap();
+        let s: Option<Option<String>> = conn.query_row("SELECT hot_cues FROM tracks WHERE id=?1", [id], |r| r.get(0)).optional()?;
+        Ok(s.flatten().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    }
+
+    /// Replace a track's hot cues (slots 0-7, one cue each; an empty list clears them).
+    pub fn set_hot_cues(&self, id: &str, cues: &[HotCue]) -> Result<()> {
+        let mut v: Vec<HotCue> = cues.iter().filter(|c| c.slot < 8 && c.pos.is_finite() && c.pos >= 0.0).cloned().collect();
+        v.sort_by_key(|c| c.slot);
+        v.dedup_by_key(|c| c.slot);
+        let json = if v.is_empty() { None } else { Some(serde_json::to_string(&v)?) };
+        self.conn.lock().unwrap().execute("UPDATE tracks SET hot_cues=?2 WHERE id=?1", params![id, json])?;
+        Ok(())
+    }
+
     pub fn path_of(&self, id: &str) -> Result<Option<PathBuf>> {
         let conn = self.conn.lock().unwrap();
         Ok(conn.query_row("SELECT path FROM tracks WHERE id=?1", [id], |r| r.get::<_, String>(0)).optional()?.map(PathBuf::from))
@@ -377,7 +416,10 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let Ok(ft) = e.file_type() else { continue };
         if ft.is_dir() {
-            if !e.file_name().to_string_lossy().starts_with('.') {
+            // Hidden folders, and recorded sets (they'd come back as "tracks").
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && name != crate::record::RECORDINGS_DIR {
                 walk(&p, out);
             }
         } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| AUDIO_EXTS.contains(&x.to_ascii_lowercase().as_str())) {
@@ -422,9 +464,32 @@ fn read_tags(path: &Path) -> (String, String, String, String, f64) {
     (artist, title, album, genre, dur)
 }
 
+/// A hot cue you set on a track: pad `slot` (0-7) jumps to `pos` seconds.
+#[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct HotCue {
+    pub slot: u8,
+    pub pos: f64,
+    pub label: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hot_cues_round_trip_one_per_slot() {
+        let lib = Library::in_memory().unwrap();
+        lib.conn.lock().unwrap().execute("INSERT INTO tracks (id, path, mtime) VALUES ('t', '/m/t.mp3', 1)", []).unwrap();
+        assert!(lib.hot_cues("t").unwrap().is_empty());
+        let c = |slot, pos: f64| HotCue { slot, pos, label: format!("cue {slot}") };
+        lib.set_hot_cues("t", &[c(3, 64.0), c(0, 1.5), c(3, 99.0), c(9, 1.0), c(1, f64::NAN)]).unwrap();
+        // Sorted, first cue per slot wins, out-of-range slots and bad positions dropped.
+        assert_eq!(lib.hot_cues("t").unwrap(), vec![c(0, 1.5), c(3, 64.0)]);
+        lib.set_hot_cues("t", &[]).unwrap();
+        assert!(lib.hot_cues("t").unwrap().is_empty());
+    }
 
     #[test]
     fn sets_round_trip() {

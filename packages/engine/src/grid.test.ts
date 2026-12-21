@@ -36,4 +36,23 @@ describe("grid", () => {
     const bb = { t: 0, pos: posOfBar(gb, 0), rate };
     for (const t of [0.5, 7.3, 31.1]) expect(Math.abs(phaseError(g, ba, gb, bb, t))).toBeLessThan(1e-9);
   });
+
+  it("counts bars and beats through a tempo switch", () => {
+    // 40 bars at 138 BPM, then 174 from a downbeat 20 ms late.
+    const t0 = 0.3 + (40 * 4 * 60) / 138 + 0.02;
+    const c = { ...g, beat: 60 / 138, downbeat0: 0.3, change: { bar: 40, time: t0, beat: 60 / 174 } };
+    for (const b of [0, 12.25, 39.5, 40, 41.75, 80]) expect(barOfPos(c, posOfBar(c, b))).toBeCloseTo(b, 9);
+    expect(posOfBar(c, 41) - posOfBar(c, 40)).toBeCloseTo(240 / 174, 9);
+    let last = -1;
+    for (let p = t0 - 3; p < t0 + 3; p += 0.005) {
+      const b = barOfPos(c, p);
+      expect(b).toBeGreaterThanOrEqual(last);
+      last = b;
+    }
+    const line = { t: 0, pos: 0, rate: 1 };
+    // The next bar line from just before the switch is the switch itself, then 174's.
+    expect(nextGrid(c, line, t0 - 0.5, 4)).toBeCloseTo(t0, 9);
+    expect(nextGrid(c, line, t0 + 0.1, 1)).toBeCloseTo(t0 + 60 / 174, 9);
+    expect(nextGrid(c, line, t0 + 0.1, 4)).toBeCloseTo(t0 + 240 / 174, 9);
+  });
 });

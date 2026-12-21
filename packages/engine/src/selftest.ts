@@ -4,7 +4,7 @@
 // Run in a dev build: `await selectaSelfTest()` in the console (or via CDP).
 
 import type { Analysis } from "@selecta/protocol";
-import { Deck, type Band } from "./deck";
+import { Deck, type Band, VOCAL_ALONE_LUFS } from "./deck";
 import { loadLimiter } from "./engine";
 import { fire } from "./fx";
 import { shiftPitch } from "./keylock";
@@ -83,7 +83,7 @@ async function fadeInStartDb(): Promise<number> {
  * it fired, and the RMS after the effect window, which must be audible again
  * for slip-mode overrides (the track resumes on its grid afterwards).
  */
-async function renderFx(id: string, beats: number): Promise<{ fired: boolean; peak: number; afterDb: number; finite: boolean }> {
+async function renderFx(id: string, beats: number, at = 0.25): Promise<{ fired: boolean; peak: number; afterDb: number; finite: boolean; jump: number; beforeDb: number }> {
   const secs = 3;
   const ctx = new OfflineAudioContext(2, secs * SR, SR);
   await loadLimiter(ctx); // also loads the crusher worklet module
@@ -92,7 +92,7 @@ async function renderFx(id: string, beats: number): Promise<{ fired: boolean; pe
   deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, secs + 4), analysis: fakeAnalysis(secs + 4) });
   deck.play(0, 0.5);
   // 120 BPM: beat = 0.5 s. Effects start at 0.25 s; at most 2 s long here.
-  const fired = fire({ ctx, master: ctx.destination }, id, { deck, at: 0.25, beats: Math.min(beats, 4) });
+  const fired = fire({ ctx, master: ctx.destination }, id, { deck, at, beats: Math.min(beats, 4) });
   const out = await ctx.startRendering();
   const d = out.getChannelData(0);
   let pk = 0;
@@ -104,7 +104,18 @@ async function renderFx(id: string, beats: number): Promise<{ fired: boolean; pe
   const a = Math.floor(2.6 * SR);
   let sq = 0;
   for (let i = a; i < d.length; i++) sq += (d[i] ?? 0) ** 2;
-  return { fired, peak: pk, afterDb: db(Math.sqrt(sq / (d.length - a))) - db(0.25 / Math.SQRT2), finite };
+  // Worst second difference: a 220 Hz sine at 0.25 curves by ~2e-4 per
+  // sample, a gain step mid-waveform jumps by up to 0.25. Clicks show here.
+  let jump = 0;
+  for (let i = Math.round(0.6 * SR); i < d.length - 1; i++) jump = Math.max(jump, Math.abs((d[i + 1] ?? 0) - 2 * (d[i] ?? 0) + (d[i - 1] ?? 0)));
+  // Level before the effect's window: must be the plain track (an effect is
+  // scheduled ahead and must stay silent until it starts).
+  const b0 = Math.round(0.1 * SR);
+  const b1 = Math.max(b0 + 1, Math.round((at - 0.05) * SR));
+  let pre = 0;
+  for (let i = b0; i < b1; i++) pre += (d[i] ?? 0) ** 2;
+  const beforeDb = db(Math.sqrt(pre / (b1 - b0))) - db(0.25 / Math.SQRT2);
+  return { fired, peak: pk, afterDb: db(Math.sqrt(sq / (d.length - a))) - db(0.25 / Math.SQRT2), finite, jump, beforeDb };
 }
 
 export interface SelfTestResult {
@@ -154,6 +165,31 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     else bad.push(`${f.id}(fired=${res.fired} finite=${res.finite} peak=${res.peak.toFixed(2)} after=${res.afterDb.toFixed(1)}dB)`);
   }
   add(`effects render cleanly (${catalog.length})`, ok, ok === catalog.length, `all ${catalog.length}${bad.length ? `; failing: ${bad.join(", ")}` : ""}`);
+  // Scheduled ahead (as the conductor does, ~1 s), no deck effect may touch
+  // the track before its window opens.
+  {
+    let worst = 0;
+    const early: string[] = [];
+    for (const f of catalog.filter((x) => x.target !== "master")) {
+      const { beforeDb } = await renderFx(f.id, Math.min(f.beats, 2), 1.4);
+      worst = Math.max(worst, Math.abs(beforeDb));
+      if (Math.abs(beforeDb) > 0.1) early.push(`${f.id}=${beforeDb.toFixed(1)}dB`);
+    }
+    add("effects silent before their window (worst level change, dB)", worst, early.length === 0, `within ±0.1 dB${early.length ? `; early: ${early.join(", ")}` : ""}`);
+  }
+  // Gates, stutters and rolls only change gain or loop the audio: none may
+  // click (a gain step mid-waveform, or a loop wrap that jumps).
+  {
+    const gated = catalog.filter((f) => ["gate", "stutter", "roll", "roll_build"].includes(f.family));
+    let worst = 0;
+    const clicky: string[] = [];
+    for (const f of gated) {
+      const { jump } = await renderFx(f.id, f.beats);
+      worst = Math.max(worst, jump);
+      if (jump >= 0.01) clicky.push(`${f.id}=${jump.toFixed(3)}`);
+    }
+    add(`gates and rolls click-free (worst 2nd difference, ${gated.length} effects)`, worst, clicky.length === 0, `< 0.01${clicky.length ? `; clicking: ${clicky.join(", ")}` : ""}`);
+  }
 
   // Keylock: +1 semitone on 440 Hz must give 466.16 Hz (and needs the WASM
   // worklet to load, which a strict CSP can silently block in the app).
@@ -167,9 +203,24 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   } catch (e) {
     add(`keylock +1 semitone on 440 Hz (Hz): ${e instanceof Error ? e.message : e}`, 0, false, "466.16 ± 2.5");
   }
+  // Keylock on a tempo ride: the pitch follows a curve (0 -> +1 semitone
+  // over 4..8 s here); both ends must land on their pitch.
+  try {
+    const shifted = await shiftPitch(sine(new OfflineAudioContext(2, 12 * SR, SR), 440, 0.3, 12), (t) => Math.min(1, Math.max(0, (t - 4) / 4)));
+    const d = shifted.getChannelData(0);
+    const hzAt = (a: number, b: number) => {
+      let z = 0;
+      for (let i = a * SR + 1; i < b * SR; i++) if ((d[i - 1] ?? 0) < 0 && (d[i] ?? 0) >= 0) z++;
+      return z / (b - a);
+    };
+    const lo = hzAt(1, 3), hi = hzAt(9, 11);
+    add("keylock follows a tempo ride, before / after (Hz)", hi, Math.abs(lo - 440) < 2.5 && Math.abs(hi - 466.16) < 2.5, `440 then 466.16 ± 2.5, got ${lo.toFixed(1)} / ${hi.toFixed(1)}`);
+  } catch (e) {
+    add(`keylock follows a tempo ride: ${e instanceof Error ? e.message : e}`, 0, false, "440 then 466.16");
+  }
 
   // Stems: a 4-channel deck plays instrumental + vocals; each kill removes its half.
-  const stem = async (kill?: "vox" | "inst") => {
+  const stem = async (kill?: "vox" | "inst", voxLufs?: number, auto = false) => {
     const ctx = new OfflineAudioContext(2, SR, SR);
     const b = ctx.createBuffer(4, SR, SR);
     for (let c = 0; c < 4; c++) {
@@ -177,8 +228,9 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       for (let i = 0; i < SR; i++) d[i] = (c < 2 ? 0.5 : 0.25) * Math.sin((2 * Math.PI * 440 * i) / SR);
     }
     const deck = new Deck(ctx, "A", ctx.destination);
-    deck.load({ id: "s", artist: "", title: "", buffer: b, analysis: fakeAnalysis(1) });
-    if (kill) deck.setStem(kill, 0);
+    deck.load({ id: "s", artist: "", title: "", buffer: b, analysis: fakeAnalysis(1), ...(voxLufs !== undefined ? { voxLufs } : {}) });
+    if (kill && auto) deck.automate([{ side: "in", target: kill, at: 0, value: 0 }]);
+    else if (kill) deck.setStem(kill, 0);
     deck.play(0, 0);
     return rms(await ctx.startRendering()) * Math.SQRT2;
   };
@@ -245,6 +297,15 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     add("layer loop on the host grid, 40 beats (max ms off)", worst, n > 35 && worst < 1, "< 1 ms");
   }
   add("stem kills: both / vox off / inst off (amplitude)", both, stemOk, `0.75 / 0.50 / 0.25, got ${both.toFixed(2)} / ${noVox.toFixed(2)} / ${noInst.toFixed(2)}`);
+  // Isolation lift: a vocal 6 dB under VOCAL_ALONE_LUFS comes up 6 dB when
+  // the instrumental is muted (by hand or by a set's automation), and not at
+  // all while the instrumental plays.
+  {
+    const quiet = VOCAL_ALONE_LUFS - 6 - fakeAnalysis(1).gainDb;
+    const [full, solo, soloAuto] = [await stem(undefined, quiet), await stem("inst", quiet), await stem("inst", quiet, true)];
+    const want = 0.25 * Math.pow(10, 6 / 20);
+    add("isolated vocal lift: full / VOX solo / automated (amplitude)", solo, Math.abs(full - 0.75) < 0.02 && Math.abs(solo - want) < 0.02 && Math.abs(soloAuto - want) < 0.02, `0.75 / ${want.toFixed(2)} / ${want.toFixed(2)}, got ${full.toFixed(2)} / ${solo.toFixed(2)} / ${soloAuto.toFixed(2)}`);
+  }
   return r;
 }
 

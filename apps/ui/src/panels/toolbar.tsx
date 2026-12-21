@@ -6,6 +6,9 @@ import { Meter } from "@/components/studio/meter";
 import { onFrame } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { getEngine, peekEngine, useApp } from "@/lib/store";
+import { useRecording } from "@/lib/recording";
+import { useSet } from "@/lib/set-store";
+import { cn } from "@/lib/utils";
 import { SettingsDialog } from "./settings-dialog";
 
 /**
@@ -70,6 +73,10 @@ export function Toolbar() {
             {libraryOpen ? "Hide library" : "Show library"}
             <DropdownMenuShortcut>L</DropdownMenuShortcut>
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => useLayout.getState().toggleStage()}>
+            Stage view
+            <DropdownMenuShortcut>P</DropdownMenuShortcut>
+          </DropdownMenuItem>
           <DropdownMenuCheckboxItem checked={autoHide} onCheckedChange={(v) => useLayout.getState().setAutoHide(v === true)}>
             Auto-hide library during sets
           </DropdownMenuCheckboxItem>
@@ -94,6 +101,15 @@ export function Toolbar() {
             {ai?.provider === "claude" ? ai.model : "off"}
           </Lcd>
         </button>
+        <button
+          type="button"
+          className="h-8 rounded-sm border border-border bg-secondary px-2 font-display text-[11px] uppercase tracking-wider text-muted-foreground hover:text-foreground"
+          onClick={() => useLayout.getState().toggleStage()}
+          {...hintProps({ label: "Stage view", value: "Full-screen now playing, bar count and next move", keys: "P" })}
+        >
+          Stage
+        </button>
+        <RecButton />
         <Lcd label="Latency" valueRef={lat} width="w-16" hint="Audio output latency you actually hear">-- ms</Lcd>
         <button
           type="button"
@@ -105,6 +121,50 @@ export function Toolbar() {
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * Record the mix to a WAV (with a tracklist), from the limiter: what the
+ * audience hears, whatever the master volume. Shows the elapsed time.
+ */
+function RecButton() {
+  const recording = useRecording((s) => s.recording);
+  const error = useRecording((s) => s.error);
+  const clock = React.useRef<HTMLSpanElement>(null);
+  React.useEffect(
+    () =>
+      onFrame(() => {
+        const since = useRecording.getState().since;
+        const e = peekEngine();
+        if (!clock.current || since === null || !e) return;
+        const t = Math.max(0, e.ctx.currentTime - since);
+        clock.current.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+      }),
+    [],
+  );
+  const toggle = () => {
+    const r = useRecording.getState();
+    if (r.recording) void r.stop();
+    else void r.start(useSet.getState().plan?.title ?? "Live set");
+  };
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      aria-pressed={recording}
+      className={cn(
+        "flex h-8 items-center gap-1.5 rounded-sm border px-2 font-display text-[11px] uppercase tracking-wider",
+        recording ? "border-destructive bg-destructive/15 text-destructive" : "border-border bg-secondary text-muted-foreground hover:text-foreground",
+      )}
+      {...hintProps({
+        label: recording ? "Stop recording" : "Record the mix",
+        value: error ?? "Saves a WAV and its tracklist to Music/Selecta Recordings. The master volume doesn't change the recording.",
+      })}
+    >
+      <span aria-hidden className={cn("h-2 w-2 rounded-full", recording ? "animate-pulse bg-destructive" : "bg-[var(--ink-faint)]")} />
+      {recording ? <span ref={clock} className="font-mono tabular-nums">0:00</span> : "Rec"}
+    </button>
   );
 }
 

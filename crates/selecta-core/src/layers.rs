@@ -89,9 +89,10 @@ pub struct AiLayer {
 pub fn material(c: &Candidate, part: LayerPart) -> Option<(u32, u32)> {
     let a = &c.analysis;
     match part {
-        // Its whole sung hook, 8 bars when it has one that long (vocal stem
-        // required): a 4-bar chop repeated over 16 bars sounded like a stuck record.
-        LayerPart::Vocal => vocal_hook(c),
+        // Where its hook is sung (vocal stem required). The engine finds the
+        // hook word in there and chops it into a rhythm (engine/chops.ts):
+        // the whole phrase on repeat sounded like a stuck record.
+        LayerPart::Vocal => vocal_hook(c).filter(|(b, n)| a.bpm_over(*b, b + n).is_some()),
         // The first 4 bars of a drop that is energetic and (when known) not sung over.
         LayerPart::Riff => a
             .drops
@@ -102,6 +103,7 @@ pub fn material(c: &Candidate, part: LayerPart) -> Option<(u32, u32)> {
                 // A whole 8-bar riff phrase: 4 bars was heard as "too short".
                 let (lo, hi) = (*d as usize, (*d as usize + 8).min(e.len()));
                 *d + 12 < a.bars
+                    && a.bpm_over(*d, *d + 8).is_some()
                     && hi > lo
                     && e[lo..hi].iter().sum::<f32>() / (hi - lo) as f32 >= 0.6
                     && c.vocals.as_ref().is_none_or(|_| vox(c, *d, *d + 8) < 0.3)
@@ -146,6 +148,8 @@ pub fn solo_range(tracks: &[SetTrack], i: usize) -> (u32, u32) {
     let t = &tracks[i];
     let lo = if i == 0 { t.in_bar + 16 } else { t.in_bar + (t.trans.from_bar + t.trans.len).saturating_sub(t.trans.enter_at) + 2 };
     let hi = tracks.get(i + 1).map(|n| n.trans.from_bar.saturating_sub(1)).unwrap_or(t.out_bar.saturating_sub(8));
+    // A loop locked to the host can't ride its tempo ramp: keep loops before it.
+    let hi = t.ramp.map_or(hi, |r| hi.min(r.from_bar.saturating_sub(1)));
     (lo, hi)
 }
 
@@ -213,10 +217,8 @@ pub fn place(
         }
         let h = hosts[i];
         let ha = &h.analysis;
-        let host_bpm = tracks[i].bpm * tracks[i].rate;
-        let long = intent.chaos >= 0.55 && hi >= lo + 16;
-        // Window lengths: a riff plays its 8-bar phrase twice; vocals 8 or 16.
-        let len_for = |part: LayerPart| if part == LayerPart::Riff || long { 16 } else { 8 };
+        // A riff plays its 8-bar phrase twice; vocal chops say it in 8 bars and leave.
+        let len_for = |part: LayerPart| if part == LayerPart::Riff { 16 } else { 8 };
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
             let kind = match set_at {
                 Some(j) if *j + 2 <= i => LayerKind::Callback,
@@ -233,19 +235,29 @@ pub fn place(
                     continue;
                 }
                 let len = len_for(part);
-                let starts: Vec<u32> = phrases(ha, lo, hi.saturating_sub(len)).into_iter().filter(|b| b + len <= hi).collect();
+                // (Not across the host's own tempo switch: the loop is locked to one tempo.)
+                let starts: Vec<u32> = phrases(ha, lo, hi.saturating_sub(len))
+                    .into_iter()
+                    .filter(|b| b + len <= hi && ha.bpm_over(*b, b + len).is_some())
+                    .collect();
                 if starts.is_empty() {
                     refuse(s, h, part, "its solo part is too short");
+                    continue;
+                }
+                // A second song's bass and synths over a full track is mostly
+                // mud: only when the prompt or the AI asks for it.
+                if part == LayerPart::Riff && !want_riff && !ai_wants(&s.track.id, &h.track.id, part) {
                     continue;
                 }
                 let Some(loop_at) = material(s, part) else {
                     refuse(s, h, part, if part == LayerPart::Vocal { "no separated sung hook" } else { "no clean instrumental drop" });
                     continue;
                 };
-                let Some((ratio, rate)) = fit_tempo(s.analysis.bpm, host_bpm, part) else {
+                let fit_at = |b: u32| fit_tempo(s.analysis.bpm_at(loop_at.0), ha.bpm_at(b) * tracks[i].rate, part);
+                if !starts.iter().any(|b| fit_at(*b).is_some()) {
                     refuse(s, h, part, "tempos too far apart");
                     continue;
-                };
+                }
                 let Some((shift, key)) = fit_key(s, &tracks[i], ha.key_conf, part) else {
                     refuse(s, h, part, "keys clash");
                     continue;
@@ -271,7 +283,8 @@ pub fn place(
                     let late = if kind == LayerKind::Tease { (b + len) as f64 / hi as f64 } else { 0.5 };
                     energy * if part == LayerPart::Riff { 1.4 } else { 0.8 } + free + 0.6 * late
                 };
-                let Some((from, wscore)) = starts.iter().map(|b| (*b, window(*b))).max_by(|a, b| a.1.total_cmp(&b.1)) else { continue };
+                let best = starts.iter().filter_map(|b| Some((*b, window(*b), fit_at(*b)?))).max_by(|a, b| a.1.total_cmp(&b.1));
+                let Some((from, wscore, (ratio, rate))) = best else { continue };
                 // A riff needs a drop to ride.
                 if part == LayerPart::Riff && energy_at(from) < 0.55 {
                     refuse(s, h, part, "no drop to ride");
@@ -320,7 +333,8 @@ pub fn place(
         if vox(hosts[i], drop, to).max(vox(hosts[i + 1], inc(drop), inc(to))) >= 0.6 {
             continue;
         }
-        let host_bpm = tracks[i].bpm * tracks[i].rate;
+        // Over the mix: the host has finished any tempo ride by now.
+        let host_bpm = hosts[i].analysis.bpm_at(drop) * tracks[i].exit_rate();
         let in_key = shift_camelot(&nt.camelot, nt.key_shift);
 
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
@@ -332,7 +346,7 @@ pub fn place(
                 None => LayerKind::Tool,
             };
             let Some(loop_at) = material(s, LayerPart::Vocal) else { continue };
-            let Some((ratio, rate)) = fit_tempo(s.analysis.bpm, host_bpm, LayerPart::Vocal) else { continue };
+            let Some((ratio, rate)) = fit_tempo(s.analysis.bpm_at(loop_at.0), host_bpm, LayerPart::Vocal) else { continue };
             let Some((shift, key)) = fit_key(s, &tracks[i], hosts[i].analysis.key_conf, LayerPart::Vocal) else { continue };
             let confident = s.analysis.key_conf >= 0.6 && hosts[i + 1].analysis.key_conf >= 0.6;
             if confident && camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.7 {
@@ -398,7 +412,7 @@ pub fn place(
         let s = srcs[o.src].0;
         let kind = if motifs.contains(&o.src) { LayerKind::Anthem } else { o.kind };
         let what = match o.part {
-            LayerPart::Vocal => "vocal hook",
+            LayerPart::Vocal => "vocal chops",
             LayerPart::Riff => "riff",
         };
         let reason = match kind {

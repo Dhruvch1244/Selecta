@@ -25,6 +25,9 @@ interface Layout {
   autoHideLibrary: boolean;
   /** The library was hidden by a set starting (so stopping the set reopens it). */
   hiddenBySet: boolean;
+  /** The full-screen stage view is up (session only: it never opens by itself on launch). */
+  stageOpen: boolean;
+  toggleStage: () => void;
   toggleLibrary: () => void;
   setAutoHide: (v: boolean) => void;
   setStarted: () => void;
@@ -35,6 +38,8 @@ export const useLayout = create<Layout>((set, get) => ({
   libraryOpen: read("selecta.libraryOpen", true),
   autoHideLibrary: read("selecta.autoHideLibrary", true),
   hiddenBySet: false,
+  stageOpen: false,
+  toggleStage: () => set({ stageOpen: !get().stageOpen }),
   toggleLibrary: () => {
     const open = !get().libraryOpen;
     write("selecta.libraryOpen", open);

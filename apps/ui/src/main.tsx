@@ -71,9 +71,9 @@ async function runSelfTestIfAsked() {
 /** `SELECTA_AUTOPLAY="prompt"` (or `"set:<saved set id>"`): rescan, plan by rules, play for N minutes, log events, exit. */
 async function runAutoplayIfAsked() {
   const { invoke } = await import("@tauri-apps/api/core");
-  const cfg = await invoke<[string, number, boolean] | null>("autoplay_config").catch(() => null);
+  const cfg = await invoke<[string, number, boolean, boolean] | null>("autoplay_config").catch(() => null);
   if (!cfg) return;
-  const [prompt, minutes, withAi] = cfg;
+  const [prompt, minutes, withAi, record] = cfg;
   const log = (line: string) => void invoke("self_test_log", { line: `[${(performance.now() / 1000).toFixed(1)}s] ${line}` }).catch(() => {});
   const { useApp, getEngine } = await import("@/lib/store");
   const { useSet } = await import("@/lib/set-store");
@@ -94,12 +94,14 @@ async function runAutoplayIfAsked() {
   const plan = useSet.getState().plan;
   if (!plan) return void invoke("self_test_report", { lines: [], ok: false });
   log(`title: ${plan.title} | vibe: ${plan.intent.vibe ?? ""}`);
-  plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)} keyShift ${t.keyShift} in ${t.inBar}`));
+  plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)}${t.ramp ? ` ride ->${t.ramp.rate.toFixed(3)} bars ${t.ramp.fromBar}-${t.ramp.toBar}` : ""}${t.trans.air ? ` air ${t.trans.air}` : ""} keyShift ${t.keyShift} in ${t.inBar}`));
   plan.tracks.forEach((t, i) =>
     t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
   );
   plan.notes.forEach((n) => log(`note: ${n}`));
   const t0 = performance.now();
+  const { useRecording } = await import("@/lib/recording");
+  if (record) await useRecording.getState().start(plan.title);
   await useSet.getState().play();
   log(`playing; latency ${getEngine().latencyMs} ms`);
   while (performance.now() - t0 < minutes * 60000 && useSet.getState().playing) {
@@ -111,6 +113,11 @@ async function runAutoplayIfAsked() {
       const host = Object.values(e.decks).find((d) => d.playing);
       log(`layers: ${live.map((d) => `${d.id} ${d.meter.rmsDb.toFixed(1)} dB`).join(", ")} | host ${host?.id ?? "-"} ${host?.meter.rmsDb.toFixed(1) ?? ""} dB bar ${host ? Math.floor(host.bar()) : ""}`);
     }
+  }
+  if (record) {
+    const done = await useRecording.getState().stop();
+    log(done ? `recorded ${done.seconds.toFixed(1)} s: ${done.wav}` : `recording failed: ${useRecording.getState().error}`);
+    for (const e of useRecording.getState().entries) log(`tracklist ${e.at.toFixed(2)} ${e.how ?? ""} ${e.artist} - ${e.title}`);
   }
   useSet.getState().stop();
   log("autoplay done");

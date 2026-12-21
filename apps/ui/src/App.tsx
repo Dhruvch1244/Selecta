@@ -5,7 +5,7 @@ import { onFrame } from "@/lib/frame";
 import { startNowPlaying } from "@/lib/now-playing";
 import { getEngine, useApp } from "@/lib/store";
 import { Browser } from "@/panels/browser";
-import { DECK_KEYS, DeckLane } from "@/panels/deck-lane";
+import { cueTriggers, DECK_KEYS, DeckLane } from "@/panels/deck-lane";
 import { DECK_IDS } from "@selecta/engine";
 import { Mixer } from "@/panels/mixer";
 import { SetPanel } from "@/panels/set-panel";
@@ -13,6 +13,7 @@ import { FxPad } from "@/panels/fx-pad";
 import { useSet } from "@/lib/set-store";
 import { useLayout } from "@/lib/layout";
 import { hintProps } from "@/lib/hint";
+import { StageView } from "@/panels/stage";
 import { Toolbar } from "@/panels/toolbar";
 
 /**
@@ -46,6 +47,7 @@ export function App() {
     const keys: Record<string, () => void> = {
       n: () => useSet.getState().skip(),
       l: () => useLayout.getState().toggleLibrary(),
+      p: () => useLayout.getState().toggleStage(),
     };
     for (const id of DECK_IDS) {
       const k = DECK_KEYS[id];
@@ -55,6 +57,13 @@ export function App() {
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.ctrlKey || e.metaKey || e.altKey) return;
+      // Hot cues: 1-8 on deck A, Shift+1-8 on deck B (by key position, so Shift's symbols don't matter).
+      const digit = /^Digit([1-8])$/.exec(e.code);
+      if (digit) {
+        e.preventDefault();
+        cueTriggers[e.shiftKey ? "B" : "A"]?.(Number(digit[1]) - 1);
+        return;
+      }
       const f = keys[e.key.toLowerCase()];
       if (f) {
         e.preventDefault();
@@ -66,8 +75,10 @@ export function App() {
   }, []);
 
   const libraryOpen = useLayout((s) => s.libraryOpen);
+  const stageOpen = useLayout((s) => s.stageOpen);
   return (
     <div className="flex h-full flex-col">
+      {stageOpen && <StageView onClose={() => useLayout.getState().toggleStage()} />}
       <Toolbar />
       <HintBar />
       <main className={`grid min-h-0 flex-1 gap-1.5 p-1.5 ${libraryOpen ? "grid-cols-[minmax(240px,300px)_1fr_auto]" : "grid-cols-[1.75rem_1fr_auto]"}`}>
@@ -84,7 +95,7 @@ export function App() {
           </button>
         )}
         {/* A and B carry the set, full width so their beat grids line up; C and D side by side below. */}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(110px,1.2fr)_minmax(110px,1.2fr)_minmax(150px,1fr)_auto] gap-1.5">
+        <div className="grid min-h-0 grid-rows-[auto_minmax(130px,1.1fr)_minmax(130px,1.1fr)_minmax(180px,1fr)_auto] gap-1.5">
           <SetPanel />
           <DeckLane id="A" />
           <DeckLane id="B" />
