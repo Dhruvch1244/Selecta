@@ -32,7 +32,7 @@ const ONSET_LAG: f64 = 0.039;
 /// Bump when analysis output changes; stored tracks with an older version are re-analysed.
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
-pub const ANALYSIS_VERSION: u32 = 8;
+pub const ANALYSIS_VERSION: u32 = 9;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -632,7 +632,8 @@ fn undot_tempo(onset: &[f64], low: &[f64], bpm: f64, fps: f64, center: f64, widt
     }
 }
 
-/// Whether the grid sits on the off-beat: half a beat from the kicks.
+/// Which part of the beat the kicks are really on: 0 (the grid is right), 0.5
+/// (it sits on the off-beat), 0.25 or 0.75.
 ///
 /// House hi-hats are sharper than the kicks they alternate with, so the onset
 /// fit and `kick_phase_offset` (which only looks a few ms around it) can both
@@ -644,8 +645,10 @@ fn undot_tempo(onset: &[f64], low: &[f64], bpm: f64, fps: f64, center: f64, widt
 /// the mids (300-1500 Hz, its knock) attack; an off-beat bass swells in later
 /// and has no knock. The half-beat wins only if it is clearly more kick-like
 /// than the grid. That agreed with a neural beat tracker (Beat This!) on all
-/// 96 tracks it placed on either half.
-fn on_offbeat(samples: &[f32], rate: f64, beat: f64, phase: f64) -> bool {
+/// 96 tracks it placed on either half. A quarter off is rarer and syncopated
+/// kicks can mimic it, so it needs nearly twice the evidence (four more tracks
+/// fixed, none that was right moved).
+fn kick_part(samples: &[f32], rate: f64, beat: f64, phase: f64) -> f64 {
     const N: usize = 24;
     let k = |f: f64| 1.0 - (-2.0 * std::f64::consts::PI * f / rate).exp();
     let (k_low, k_hi, k_lo) = (k(110.0), k(1500.0), k(300.0));
@@ -674,7 +677,10 @@ fn on_offbeat(samples: &[f32], rate: f64, beat: f64, phase: f64) -> bool {
         let knock = at(&mid, 0) - mean(&mid, -2, 0);
         rise + jump + 0.5 * knock
     };
-    kick(N / 2) - kick(0) > 0.45
+    let half = if kick(N / 2) - kick(0) > 0.45 { N / 2 } else { 0 };
+    let quarter = if kick(N / 4) > kick(3 * N / 4) { N / 4 } else { 3 * N / 4 };
+    let part = if kick(quarter) - kick(half) > 0.82 { quarter } else { half };
+    part as f64 / N as f64
 }
 
 const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -869,8 +875,9 @@ pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     // clear (sharpness), else the fit stands.
     let (d, sharp) = kick_phase_offset(x, rate as f64, beat, phase_t, (0.25 * beat).min(0.125));
     let mut phase_t = if sharp >= KICK_SHARPNESS { phase_t + d } else { phase_t };
-    if on_offbeat(x, rate as f64, beat, phase_t) {
-        phase_t += 0.5 * beat;
+    let part = kick_part(x, rate as f64, beat, phase_t);
+    if part > 0.0 {
+        phase_t += part * beat;
         // Pin to the kicks, which rarely sit exactly between the hats.
         let (d, _) = kick_phase_offset(x, rate as f64, beat, phase_t, 0.04);
         phase_t = (phase_t + d).rem_euclid(beat);
@@ -1228,8 +1235,9 @@ pub(crate) mod tests {
                 (0.4 * body + 0.2 * knock + 0.5 * noise * (-h / 0.04).exp()) as f32
             })
             .collect();
-        assert!(on_offbeat(&x, rate, beat, 0.1 + beat / 2.0));
-        assert!(!on_offbeat(&x, rate, beat, 0.1));
+        for (off, part) in [(0.0, 0.0), (0.5, 0.5), (0.25, 0.75), (0.75, 0.25)] {
+            assert_eq!(kick_part(&x, rate, beat, 0.1 + off * beat), part, "grid {off} of a beat late");
+        }
     }
 
     #[test]
