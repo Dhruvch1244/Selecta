@@ -1,9 +1,10 @@
 export { Engine, interleave16, xfGain, type XfAssign, type XfCurve } from "./engine";
 export { Deck, EQ_KILL_DB, type Band, type AnyDeckId, DECK_IDS, type DeckId, type LayerDeckId, type LoadedTrack, type Stem } from "./deck";
-export { alignLag, buildStemChannels, stemBuffer } from "./stems";
+export { alignLag, buildStemChannels } from "./stems";
+export { prepareTrack, workerActive, writeChannels } from "./offload";
 export * from "./grid";
 export * from "./meter";
-export { computeWaveform, waveformAsync, waveformOf, type Waveform } from "./waveform";
+export { computeWaveform, setWaveform, waveformAsync, waveformOf, type Waveform } from "./waveform";
 export { Conductor, type ConductorEvent, type ConductorHost } from "./conductor";
 export { scheduleTransition, KILL_DB, type Move, type TransitionSchedule } from "./schedule";
 export { outputCheck, selfTest, type SelfTestResult } from "./selftest";

@@ -100,12 +100,3 @@ export function buildStemChannels(full: Float32Array[], voc: Float32Array[]): { 
   }
   return { channels: [il, ir, vl, vr], lag };
 }
-
-/** Combine a decoded track and its decoded vocal stem into a stem-deck buffer. */
-export function stemBuffer(ctx: BaseAudioContext, full: AudioBuffer, vocals: AudioBuffer): { buffer: AudioBuffer; lag: number } {
-  const ch = (b: AudioBuffer) => Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i));
-  const { channels, lag } = buildStemChannels(ch(full), ch(vocals));
-  const out = ctx.createBuffer(4, full.length, full.sampleRate);
-  channels.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
-  return { buffer: out, lag };
-}

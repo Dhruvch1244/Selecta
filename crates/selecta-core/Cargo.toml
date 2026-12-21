@@ -16,3 +16,6 @@ lofty = "0.26"
 rusqlite = { version = "0.44", features = ["bundled"] }
 rayon = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

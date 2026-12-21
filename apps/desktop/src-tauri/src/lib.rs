@@ -734,7 +734,7 @@ pub fn run() {
             let stem_paths = StemPaths::new(&data);
             let _ = std::fs::create_dir_all(&stem_paths.out);
             let _ = app.asset_protocol_scope().allow_directory(&stem_paths.out, false);
-            let workers = std::thread::available_parallelism().map(|n| n.get().saturating_sub(1).max(1)).unwrap_or(2);
+            let workers = std::thread::available_parallelism().map(|n| (n.get() / 2).max(1)).unwrap_or(2);
             app.manage(NowPlayingBus::default());
             app.manage(Recorder::default());
             app.manage(App {

@@ -121,7 +121,8 @@ export function SetPanel() {
         <Knob caption="Length" size="sm" label="Set length" min={0} max={120} defaultValue={0} value={minutes} onChange={setMinutes} format={(v) => (v < 2.5 ? "auto (from prompt)" : `${Math.round(v)} min`)} />
         <Knob caption="Chaos" size="sm" label="Chaos" min={-0.05} max={1} defaultValue={-0.05} value={chaos} onChange={setChaos} format={(v) => (v < 0 ? "auto (from prompt)" : `${Math.round(v * 100)}%: ${v > 0.7 ? "slams and double drops" : v > 0.35 ? "mixed" : "smooth blends"}`)} />
       </div>
-      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Set style">
+      {/* While a set plays the room goes to the decks: styles and presets are for building one. */}
+      <div className={cn("flex flex-wrap items-center gap-1", playing && "hidden")} role="group" aria-label="Set style">
         <span className="font-display text-[10px] uppercase tracking-wider text-[var(--ink-faint)]">Style</span>
         {STYLES.map(([key, label, hint]) => (
           <button
@@ -139,7 +140,7 @@ export function SetPanel() {
           </button>
         ))}
       </div>
-      <div className="flex flex-wrap gap-1">
+      <div className={cn("flex flex-wrap gap-1", playing && "hidden")}>
         {CHIPS.map(([label, p]) => (
           <button key={label} type="button" onClick={() => setPrompt(p)} className="rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground hover:border-accent hover:text-foreground" {...hintProps({ label: "Use this prompt", value: p })}>
             {label}
@@ -245,7 +246,7 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
         const c = getConductor();
         const deck = c?.leadDeck;
         if (!el || !c?.running || !deck?.track || current < 0) {
-          if (el) el.style.opacity = "0";
+          if (el && el.style.opacity !== "0") el.style.opacity = "0";
           return;
         }
         const t = tracks[current];
@@ -253,14 +254,16 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
         const before = tracks.slice(0, current).reduce((s, x) => s + Math.max(20, x.estSec), 0);
         const span = Math.max(1, t.outBar - t.inBar);
         const frac = Math.min(1, Math.max(0, (deck.bar(deck.heardTime()) - t.inBar) / span));
-        el.style.opacity = "1";
-        el.style.left = `${((before + frac * Math.max(20, t.estSec)) / total) * 100}%`;
+        if (el.style.opacity !== "1") el.style.opacity = "1";
+        // To 0.05%: under a pixel, and it only moves every second or so.
+        const left = `${(((before + frac * Math.max(20, t.estSec)) / total) * 100).toFixed(2)}%`;
+        if (el.style.left !== left) el.style.left = left;
       }),
     [tracks, current, total],
   );
 
   return (
-    <div ref={clips} className="relative flex h-14 gap-px overflow-hidden rounded-sm bg-muted p-px" role="list" aria-label="Set timeline">
+    <div ref={clips} className="relative flex h-14 shrink-0 gap-px overflow-hidden rounded-sm bg-muted p-px" role="list" aria-label="Set timeline">
       {tracks.map((t, i) => {
         const deck = i % 2 === 0 ? "var(--cyan)" : "var(--magenta)";
         return (

@@ -168,7 +168,19 @@ impl Drop for Scheduler {
     }
 }
 
+/// Background work yields to everything else: the webview draws and mixes on
+/// the same cores, and a library re-analysis must not make a set stutter.
+/// An idle machine still gives it full speed.
+fn yield_to_audio() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: plain syscall; on Linux `who = 0` is the calling thread.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, 0, 10);
+    }
+}
+
 fn worker(state: Arc<(Mutex<State>, Condvar)>) {
+    yield_to_audio();
     let (lock, cv) = &*state;
     loop {
         let job = {

@@ -86,7 +86,6 @@ export class Deck {
   readonly tail: GainNode;
   private readonly slotDry: GainNode;
   private insertWindows: [number, number][] = [];
-  private rev: AudioBuffer | null = null;
   /** End of the current playback override (loop roll, backspin...): another can't start before it. */
   busyUntil = 0;
   private ov: { t0: number; t1: number; posFn: ((t: number) => number) | null } | null = null;
@@ -266,7 +265,6 @@ export class Deck {
     const lift = Math.pow(10, voxLiftDb(track.voxLufs, track.analysis.gainDb) / 20);
     this.voxIso.gain.value = lift;
     this.isoScale.gain.value = 1 - lift;
-    this.rev = null;
     this.busyUntil = 0;
     this.ov = null;
     this.loop = null;
@@ -428,20 +426,19 @@ export class Deck {
     }
   }
 
-  /** The track reversed (for backspins and rewinds), computed once per load. */
-  get reversed(): AudioBuffer | null {
+  /**
+   * The `sec` seconds before track position `pos`, reversed, for backspins
+   * and rewinds. (Reversing the whole track took ~300 ms and another 230 MB,
+   * right as the move was due.)
+   */
+  reversedBefore(pos: number, sec: number): AudioBuffer | null {
     const b = this.track?.buffer;
     if (!b) return null;
-    if (!this.rev) {
-      const r = this.ctx.createBuffer(b.numberOfChannels, b.length, b.sampleRate);
-      for (let ch = 0; ch < b.numberOfChannels; ch++) {
-        const src = b.getChannelData(ch);
-        const dst = r.getChannelData(ch);
-        for (let i = 0, n = src.length; i < n; i++) dst[i] = src[n - 1 - i] ?? 0;
-      }
-      this.rev = r;
-    }
-    return this.rev;
+    const end = Math.min(b.length, Math.max(1, Math.round(pos * b.sampleRate)));
+    const n = Math.max(1, Math.min(end, Math.ceil(sec * b.sampleRate)));
+    const r = this.ctx.createBuffer(b.numberOfChannels, n, b.sampleRate);
+    for (let ch = 0; ch < b.numberOfChannels; ch++) r.copyToChannel(new Float32Array(b.getChannelData(ch).subarray(end - n, end)).reverse(), ch);
+    return r;
   }
 
   /**
@@ -453,7 +450,6 @@ export class Deck {
     const t = this.track;
     if (!t || buffer.length !== t.buffer.length) return;
     this.track = { ...t, buffer };
-    this.rev = null;
     if (!this.src || this.stoppedAt !== Infinity) return;
     const at = Math.max(this.ctx.currentTime + 0.05, this.busyUntil);
     const pos = posAt(this.base, at);

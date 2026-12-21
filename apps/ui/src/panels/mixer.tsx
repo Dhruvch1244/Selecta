@@ -5,7 +5,7 @@ import { Knob } from "@/components/studio/knob";
 import { Lcd } from "@/components/studio/lcd";
 import { Meter } from "@/components/studio/meter";
 import { Panel } from "@/components/studio/panel";
-import { onFrame } from "@/lib/frame";
+import { onFrame, setText } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { getEngine, peekEngine } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -102,19 +102,24 @@ function Strip({ id }: { id: AnyDeckId }) {
   );
 }
 
-/** The deck's live mixer values (see `Deck.mixView`), redrawn only when one moves. */
+/**
+ * The deck's live mixer values (see `Deck.mixView`), redrawn only when one
+ * moves, and at most ~25 times a second: a transition moves a dozen knobs at
+ * once, and re-rendering both strips every frame took time from the waveforms.
+ */
 function useLiveMix(deck: ReturnType<typeof getEngine>["all"][AnyDeckId]) {
   const [v, setV] = React.useState(() => deck.mixView());
-  React.useEffect(
-    () =>
-      onFrame(() => {
+  React.useEffect(() => {
+    let drawn = 0;
+    return onFrame((now) => {
+        if (now - drawn < 38) return;
+        drawn = now;
         const n = deck.mixView();
         setV((p) =>
           Math.abs(p.high - n.high) < 0.2 && Math.abs(p.mid - n.mid) < 0.2 && Math.abs(p.low - n.low) < 0.2 && Math.abs(p.filter - n.filter) < 0.01 && Math.abs(p.fader - n.fader) < 0.005 ? p : n,
         );
-      }),
-    [deck],
-  );
+    });
+  }, [deck]);
   return v;
 }
 
@@ -175,8 +180,8 @@ function MasterStrip() {
       onFrame(() => {
         const e = peekEngine();
         if (!e) return;
-        if (gr.current) gr.current.textContent = e.limiterActive ? `${e.limiterReductionDb <= -0.05 ? e.limiterReductionDb.toFixed(1) : "0.0"}` : "off";
-        if (lat.current) lat.current.textContent = `${e.latencyMs}`;
+        setText(gr.current, e.limiterActive ? `${e.limiterReductionDb <= -0.05 ? e.limiterReductionDb.toFixed(1) : "0.0"}` : "off");
+        setText(lat.current, `${e.latencyMs}`);
       }),
     [],
   );

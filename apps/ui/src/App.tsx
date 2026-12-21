@@ -29,9 +29,10 @@ export function App() {
       useApp.getState().syncPlaying();
     });
     if (inTauri()) {
-      useApp.getState().refreshLibrary().then(() => {
-        if (!useApp.getState().tracks.length) void useApp.getState().scan();
-      }).catch((e) => useApp.getState().setStatus(String(e)));
+      // Every launch: new files show up, and songs analysed by an older version
+      // are re-analysed in the background (their old grid stays until then).
+      // Without this an update's beat-grid fixes only arrived on a manual Rescan.
+      useApp.getState().refreshLibrary().then(() => useApp.getState().scan()).catch((e) => useApp.getState().setStatus(String(e)));
     } else {
       useApp.getState().setStatus("UI-only mode: start the full app with `npm run dev` to load your library.");
     }
@@ -95,7 +96,7 @@ export function App() {
           </button>
         )}
         {/* A and B carry the set, full width so their beat grids line up; C and D side by side below. */}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(130px,1.1fr)_minmax(130px,1.1fr)_minmax(180px,1fr)_auto] gap-1.5">
+        <div className="grid min-h-0 grid-rows-[auto_minmax(130px,1.1fr)_minmax(130px,1.1fr)_minmax(180px,1fr)_auto] [@media(max-height:1080px)]:grid-rows-[auto_minmax(130px,1fr)_minmax(130px,1fr)_122px_auto] gap-1.5">
           <SetPanel />
           <DeckLane id="A" />
           <DeckLane id="B" />
@@ -103,7 +104,9 @@ export function App() {
             <DeckLane id="C" />
             <DeckLane id="D" />
           </div>
-          <FxPad />
+          <div className="min-w-0 [@media(max-height:780px)]:hidden">
+            <FxPad />
+          </div>
         </div>
         <Mixer />
       </main>

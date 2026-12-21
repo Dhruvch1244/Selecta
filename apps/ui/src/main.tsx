@@ -104,8 +104,13 @@ async function runAutoplayIfAsked() {
   if (record) await useRecording.getState().start(plan.title);
   await useSet.getState().play();
   log(`playing; latency ${getEngine().latencyMs} ms`);
+  const { watchFrames } = await import("@/lib/frame-stats");
+  const frames = watchFrames();
   while (performance.now() - t0 < minutes * 60000 && useSet.getState().playing) {
     await new Promise((r) => setTimeout(r, 1000));
+    const f = frames.take();
+    const mixing = Object.values(getEngine().decks).every((d) => d.playing);
+    log(`frames${mixing ? " mixing" : ""}: ${f.fps.toFixed(0)} fps, p95 ${f.p95.toFixed(0)} ms, worst ${f.worst.toFixed(0)} ms, late ${f.late}${f.stalls.length ? `, stalls ${f.stalls.map((s) => s.ms).join(" ")} ms` : ""}`);
     // Loop decks: proof a layer is really sounding, and what the host does meanwhile.
     const e = getEngine();
     const live = e.layers.filter((d) => d.playing);
@@ -114,6 +119,7 @@ async function runAutoplayIfAsked() {
       log(`layers: ${live.map((d) => `${d.id} ${d.meter.rmsDb.toFixed(1)} dB`).join(", ")} | host ${host?.id ?? "-"} ${host?.meter.rmsDb.toFixed(1) ?? ""} dB bar ${host ? Math.floor(host.bar()) : ""}`);
     }
   }
+  frames.stop();
   if (record) {
     const done = await useRecording.getState().stop();
     log(done ? `recorded ${done.seconds.toFixed(1)} s: ${done.wav}` : `recording failed: ${useRecording.getState().error}`);

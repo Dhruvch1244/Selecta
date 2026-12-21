@@ -6,7 +6,7 @@ import { getConductor, useSet } from "@/lib/set-store";
 import { Button } from "@/components/dsgn/button";
 import { Panel } from "@/components/studio/panel";
 import { DetailWave, LoopWave, OverviewWave } from "@/components/studio/waveform";
-import { onFrame } from "@/lib/frame";
+import { onFrame, setText } from "@/lib/frame";
 import { hintProps, useHintStore } from "@/lib/hint";
 import { cn } from "@/lib/utils";
 import { getEngine, useApp } from "@/lib/store";
@@ -36,6 +36,8 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
   const { togglePlay, cue, sync, load } = useApp.getState();
   const deck = getEngine().all[id];
   const color = DECK_COLOR[id];
+  /** C and D sit side by side. */
+  const half = id === "C" || id === "D";
   const layer = useSet((s) => (id === "C" || id === "D" ? s.layers[id]?.layer : undefined));
   const { cues, setMine } = useDeckCues(view.trackId, view.analysis);
   const readout = React.useRef<HTMLSpanElement>(null);
@@ -55,15 +57,15 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
           // A set's loop on this deck: bars left until it echoes out, and free the slot once it has.
           if (!deck.playing && t > deck.stopsAt) {
             useSet.setState((s) => ({ layers: { ...s.layers, [id]: undefined } }));
-            el.textContent = "";
+            setText(el, "");
             return;
           }
           const barSec = lp ? (4 * (lp.len / lp.beats)) / deck.rate : 0;
-          el.textContent = deck.playing && lp && Number.isFinite(deck.stopsAt) ? `loop · ${Math.ceil((deck.stopsAt - t) / barSec)} bars left` : "loop booked";
+          setText(el, deck.playing && lp && Number.isFinite(deck.stopsAt) ? `loop · ${Math.ceil((deck.stopsAt - t) / barSec)} bars left` : "loop booked");
           return;
         }
-        if (bpmRef.current && tr.analysis.change) bpmRef.current.textContent = deck.bpm.toFixed(2); // it moves mid-song
-        el.textContent = `${fmt(pos)} / -${fmt(Math.max(0, (tr.analysis.duration - pos) / deck.rate))} · bar ${Math.floor(deck.bar(t))}`;
+        if (tr.analysis.change) setText(bpmRef.current, deck.bpm.toFixed(2)); // it moves mid-song
+        setText(el, `${fmt(pos)} / -${fmt(Math.max(0, (tr.analysis.duration - pos) / deck.rate))} · bar ${Math.floor(deck.bar(t))}`);
       }),
     [deck, id],
   );
@@ -136,8 +138,15 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
         </div>
         <span ref={readout} className="font-mono text-[11px] tabular-nums text-muted-foreground" />
       </div>
-      <PerformRow deck={deck} color={color} enabled={!!a} compact={id === "C" || id === "D"} />
-      {!layer && <HotCueRow id={id} deck={deck} color={color} cues={cues} setMine={setMine} compact={id === "C" || id === "D"} />}
+      {/* In a short window the waveforms win: C/D lose their pads first, then every deck its cue row (keys 1-8 still work). */}
+      <div className={half ? "[@media(max-height:1080px)]:hidden" : "[@media(max-height:780px)]:hidden"}>
+        <PerformRow deck={deck} color={color} enabled={!!a} compact={half} />
+      </div>
+      {!layer && (
+        <div className={half ? "[@media(max-height:1080px)]:hidden" : "[@media(max-height:980px)]:hidden"}>
+          <HotCueRow id={id} deck={deck} color={color} cues={cues} setMine={setMine} compact={half} />
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         <DetailWave deck={deck} color={color} className="h-full" />
         {view.loading && <Overlay>Analysing and decoding…</Overlay>}
