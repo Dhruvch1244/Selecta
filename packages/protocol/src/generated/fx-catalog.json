@@ -232,6 +232,22 @@
     "target": "deck"
   },
   {
+    "id": "bass_cut:1",
+    "family": "bass_cut",
+    "label": "Bass Cut 1",
+    "category": "filter",
+    "beats": 1.0,
+    "target": "deck"
+  },
+  {
+    "id": "bass_cut:2",
+    "family": "bass_cut",
+    "label": "Bass Cut 2",
+    "category": "filter",
+    "beats": 2.0,
+    "target": "deck"
+  },
+  {
     "id": "flanger:slow",
     "family": "flanger",
     "label": "Flanger slow",
