@@ -16,7 +16,7 @@ declare module "signalsmith-stretch" {
     schedule(s: StretchSchedule): void;
     start(when?: number): void;
     stop(when?: number): void;
-    addBuffers(channels: Float32Array[]): Promise<number>;
+    addBuffers(channels: Float32Array[], transfer?: ArrayBufferLike[]): Promise<number>;
     dropBuffers(toSeconds?: number): Promise<{ start: number; end: number }>;
     latency(): number;
   }

@@ -219,6 +219,30 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     add(`keylock follows a tempo ride: ${e instanceof Error ? e.message : e}`, 0, false, "440 then 466.16");
   }
 
+  // Keylock on part of a stem track, as sets do it: every second of the
+  // region must still sound, on every channel (a silent render once muted a
+  // whole song).
+  try {
+    const long = new OfflineAudioContext(4, SR, SR).createBuffer(4, 90 * SR, SR);
+    for (let c = 0; c < 4; c++) {
+      const d = long.getChannelData(c);
+      for (let i = 0; i < d.length; i++) d[i] = 0.3 * Math.sin((2 * Math.PI * 440 * i) / SR);
+    }
+    const out = await shiftPitch(long, -0.1, { from: 5, to: 85 });
+    let quiet = Infinity;
+    for (let c = 0; c < 4; c++) {
+      const d = out.getChannelData(c);
+      for (let s = 0; s < 90; s++) {
+        let e = 0;
+        for (let i = s * SR; i < (s + 1) * SR; i += 7) e += d[i]! * d[i]!;
+        quiet = Math.min(quiet, db(Math.sqrt((e * 7) / SR) / (0.3 / Math.SQRT2)));
+      }
+    }
+    add("keylock on a region of a stem track, quietest second (dB)", quiet, quiet > -1.5, "0 ± 1.5");
+  } catch (e) {
+    add(`keylock on a region of a stem track: ${e instanceof Error ? e.message : e}`, 0, false, "0 ± 1.5");
+  }
+
   // Stems: a 4-channel deck plays instrumental + vocals; each kill removes its half.
   const stem = async (kill?: "vox" | "inst", voxLufs?: number, auto = false) => {
     const ctx = new OfflineAudioContext(2, SR, SR);

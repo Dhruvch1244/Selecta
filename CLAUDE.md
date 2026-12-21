@@ -209,6 +209,10 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   its last value. `shiftPitch` with a curve pauses the offline render
   (`ctx.suspend`) at each step, sends the pitch, and waits for a
   `dropBuffers(0)` reply before resuming.
+- **signalsmith `addBuffers()` works once per node:** with several pieces it
+  miscounts at the first join, its worklet dies and the render is silent (a
+  whole song was muted). Send the audio in one call, transferring the arrays,
+  and run the self-test after touching `keylock.ts`: Vitest can't see this.
 - **Every panel is its own compositing layer** (`Panel`: `will-change` +
   `contain`). WebKitGTK merges a frame's damage into one rectangle, so a meter
   and a waveform at opposite ends repainted the whole window: 30 fps idle,

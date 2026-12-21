@@ -14,7 +14,7 @@
 // OfflineAudioContext at faster than real time.
 
 import SignalsmithStretch from "signalsmith-stretch";
-import { cloneBuffer, writeChannels } from "./offload";
+import { cloneBuffer, readChannels, writeChannels } from "./offload";
 
 /** Semitones a track must be shifted so that, played at `rate`, it sounds at its original pitch plus `keyShift`. */
 export function keylockSemitones(rate: number, keyShift = 0): number {
@@ -28,9 +28,6 @@ const EPS = 0.01;
 export type SemitoneCurve = (sec: number) => number;
 /** How often a curve's pitch is updated (it moves a few cents a bar at most). */
 const CURVE_STEP = 0.25;
-
-/** Audio is handed to the shifter in pieces this long, so no single message copies a whole track. */
-const FEED = 1 << 19;
 
 /** Samples [a, b) of the buffer, pitch-shifted. */
 async function render(buffer: AudioBuffer, semitones: number | SemitoneCurve, a: number, b: number): Promise<AudioBuffer> {
@@ -66,7 +63,11 @@ async function render(buffer: AudioBuffer, semitones: number | SemitoneCurve, a:
   // schedule() is a message to the worklet; an offline render can finish
   // before it arrives (measured: a silent render, 76 ms). addBuffers replies
   // over the same ordered port, so once it resolves both have landed.
-  for (let i = a; i < b; i += FEED) await node.addBuffers(Array.from({ length: ch }, (_, c) => buffer.getChannelData(c).slice(i, Math.min(b, i + FEED))));
+  // The audio goes over whole: given several pieces the library miscounts at
+  // the first join and its worklet dies, so everything longer than one piece
+  // rendered silent. Copied out in steps and transferred, it never stalls the UI.
+  const chs = await readChannels(buffer, a, b);
+  await node.addBuffers(chs, chs.map((c) => c.buffer));
   return ctx.startRendering();
 }
 
