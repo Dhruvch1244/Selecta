@@ -302,7 +302,10 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          For every pick after the first, choose the transition INTO it from the previous pick:\n\
          - beatmatched (need BPMs within 10% of each other, or half/double): blend (long), bassswap, double_drop (both have drops),\n\
            filter, mashup (both drops at once, one vocal: both need vocals% > 20), bootleg (its vocal rides the previous beat for\n\
-           16-32 bars: it needs a 'hook'), acapella_build (its vocal over the previous track's last phrase: it needs vocals%).\n\
+           16-32 bars: it needs a 'hook'), acapella_build (its vocal over the previous track's last phrase: it needs vocals%),\n\
+           trade (both have drops: they swap 2 bars, 1 bar, then beats; keys may clash), chop_in (its groove stabbed in closer and\n\
+           closer: grooves without big drops), melt (it rises out of the previous track's breakdown; keys must fit),\n\
+           roll_in (the previous track rolls up over its build).\n\
          - any tempo: echo_out, slam, backspin, tape_stop, rewind, loop_roll (use the turntable ones sparingly).\n\
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\

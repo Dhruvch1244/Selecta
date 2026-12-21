@@ -33,7 +33,8 @@ const ONSET_LAG: f64 = 0.039;
 /// Bump when analysis output changes; stored tracks with an older version are re-analysed.
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
-pub const ANALYSIS_VERSION: u32 = 10;
+/// 11: section kinds, per-bar bass and drums, bar line checked against the snare.
+pub const ANALYSIS_VERSION: u32 = 11;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -51,6 +52,26 @@ pub struct Section {
     pub end: u32,
     /// Mean energy 0..1, relative to the track's own loud parts.
     pub energy: f32,
+    /// What this part of the song is.
+    #[serde(default)]
+    pub kind: SectionKind,
+}
+
+/// What a part of a song does, from its bass, drums and energy.
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SectionKind {
+    Intro,
+    /// Beat and bass running, no drop: verses, hooks, a house groove.
+    #[default]
+    Groove,
+    /// Tension before a drop: the bass is held back or the energy climbs.
+    Build,
+    Drop,
+    /// The beat is gone or thin.
+    Break,
+    Outro,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, Default, PartialEq)]
@@ -98,6 +119,12 @@ pub struct Analysis {
     pub breaks: Vec<u32>,
     pub outro_bar: u32,
     pub bar_energy: Vec<f32>,
+    /// How much bass each bar has, 0..1 of the track's own full level.
+    #[serde(default)]
+    pub bar_bass: Vec<f32>,
+    /// How hard the kick and snare hit in each bar, 0..1 of the track's own full level.
+    #[serde(default)]
+    pub bar_drums: Vec<f32>,
     /// Playback gain bringing the loud parts to `TARGET_LUFS`.
     pub gain_db: f64,
     /// Short-term (3 s) BS.1770 loudness of the track's loud parts (90th percentile), LUFS.
@@ -864,9 +891,66 @@ fn sections(feats: &[[f64; 4]], energy: &[f32], start_bar: usize, extra: &[u32])
         .windows(2)
         .map(|p| {
             let (s, e) = (p[0] as usize, p[1] as usize);
-            Section { start: p[0], end: p[1], energy: energy[s..e].iter().sum::<f32>() / (e - s).max(1) as f32 }
+            Section { start: p[0], end: p[1], energy: energy[s..e].iter().sum::<f32>() / (e - s).max(1) as f32, kind: SectionKind::Groove }
         })
         .collect()
+}
+
+/// Name each section. A drop is where the analyser found one; what leads into
+/// it with the bass held back (or the energy climbing) is its build; a part
+/// with little beat or bass left is a break.
+fn name_sections(secs: &mut [Section], drops: &[u32], outro_bar: u32, bass: &[f32], drums: &[f32]) {
+    let mean = |v: &[f32], s: &Section| {
+        let r = &v[(s.start as usize).min(v.len())..(s.end as usize).min(v.len())];
+        r.iter().sum::<f32>() / r.len().max(1) as f32
+    };
+    for i in 0..secs.len() {
+        let (b, d, s) = (mean(bass, &secs[i]), mean(drums, &secs[i]), &secs[i]);
+        let prev = i.checked_sub(1).map(|j| (secs[j].kind, secs[j].energy));
+        let before_drop = secs.get(i + 1).is_some_and(|n| drops.contains(&n.start));
+        let thin = d < 0.45 || b < 0.35;
+        let kind = if drops.iter().any(|x| (s.start..s.end).contains(x)) {
+            SectionKind::Drop
+        } else if s.start >= outro_bar {
+            SectionKind::Outro
+        } else if before_drop && i > 0 && (b < 0.6 || prev.is_some_and(|p| s.energy > p.1 + 0.08)) {
+            SectionKind::Build
+        } else if i == 0 && (thin || s.energy < 0.6) {
+            SectionKind::Intro
+        } else if thin {
+            SectionKind::Break
+        } else if prev.is_some_and(|p| p.0 == SectionKind::Drop && s.energy > p.1 - 0.12) {
+            SectionKind::Drop // the drop goes on
+        } else {
+            SectionKind::Groove
+        };
+        secs[i].kind = kind;
+    }
+}
+
+/// Whether the bar line sits on the backbeat: a song's kick is on beats 1 and
+/// 3 and its snare on 2 and 4 of its bar. `low` and `snare` are the attack in
+/// each band on every beat, counted from the bar line. Kicks also land
+/// anywhere (a four-on-the-floor has one on every beat) and snares play
+/// tricks, so both must point the same way, strongly. Against a neural beat
+/// tracker on 125 real tracks: three bar lines were on the backbeat (kick 1.36
+/// or more, snare 0.95 or more); the closest right one read 0.79 and 1.25.
+fn on_backbeat(low: &[f64], snare: &[f64]) -> bool {
+    let n = low.len().min(snare.len());
+    let mut hit: Vec<f64> = (0..n).map(|i| low[i] + snare[i]).collect();
+    hit.sort_by(f64::total_cmp);
+    let Some(floor) = hit.get(n / 2).map(|m| m * 0.5) else { return false };
+    let odd_over_even = |v: &[f64]| {
+        let (mut sum, mut k) = ([0.0; 4], [0.0; 4]);
+        for i in (0..n).filter(|i| low[*i] + snare[*i] > floor) {
+            sum[i % 4] += v[i];
+            k[i % 4] += 1.0;
+        }
+        let m: [f64; 4] = std::array::from_fn(|j| sum[j] / f64::max(k[j], 1.0));
+        (m[1] + m[3] - m[0] - m[2]) / (sum.iter().sum::<f64>() / k.iter().sum::<f64>().max(1.0)).max(1e-9)
+    };
+    let (kick, snare) = (odd_over_even(low), -odd_over_even(snare));
+    kick > 1.05 && snare > 0.7
 }
 
 fn percentile(v: &[f32], p: f32) -> f32 {
@@ -1042,8 +1126,16 @@ fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -
         start: if i == 0 { bar } else { s.start + bar },
         end: s.end + bar,
         energy: (s.energy - l2).max(0.0),
+        kind: s.kind,
     }));
+    let bars_of = |a: &[f32], b: &[f32]| -> Vec<f32> {
+        (0..bar as usize).map(|i| a.get(i).or(a.last()).copied().unwrap_or(0.0)).chain(b.iter().copied()).collect()
+    };
+    let (bar_bass, bar_drums) = (bars_of(&p1.bar_bass, &p2.bar_bass), bars_of(&p1.bar_drums, &p2.bar_drums));
     let joined = |a: &[u32], b: &[u32]| a.iter().copied().filter(|x| x + 4 <= bar).chain(b.iter().map(|x| x + bar)).collect::<Vec<u32>>();
+    // Named again as one song: the first part's outro is not the song's.
+    let (drops, outro_bar) = (joined(&p1.drops, &p2.drops), bar + p2.outro_bar);
+    name_sections(&mut sections, &drops, outro_bar, &bar_bass, &bar_drums);
     Some(Analysis {
         bpm: p1.bpm,
         beat: p1.beat,
@@ -1053,10 +1145,12 @@ fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -
         bars: bar + p2.bars,
         start_bar: p1.start_bar,
         sections,
-        drops: joined(&p1.drops, &p2.drops),
+        drops,
         breaks: joined(&p1.breaks, &p2.breaks),
-        outro_bar: bar + p2.outro_bar,
+        outro_bar,
         bar_energy,
+        bar_bass,
+        bar_drums,
         change: Some(TempoChange { bar, time, beat: p2.beat }),
         ..whole.clone()
     })
@@ -1105,7 +1199,10 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     if part > 0.0 {
         phase_t += part * beat;
         // Pin to the kicks, which rarely sit exactly between the hats.
-        let (d, _) = kick_phase_offset(x, rate as f64, beat, phase_t, 0.04);
+        // A quarter-beat move came from a syncopated reading, so it is the
+        // rougher one ("Flashing Lights": the kick was 83 ms further on).
+        let range = if part == 0.5 { 0.04 } else { (0.2 * beat).min(0.12) };
+        let (d, _) = kick_phase_offset(x, rate as f64, beat, phase_t, range);
         phase_t = (phase_t + d).rem_euclid(beat);
     }
     while phase_t < 0.0 {
@@ -1130,15 +1227,19 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
     let (lm, rm) = (avg(&low_at), avg(&rise));
     let bass = Bass { sub: sub_db_per_beat(&sp, &beats_t, beat, 1.0), head: sub_db_per_beat(&sp, &beats_t, beat, 0.5) };
-    let dphase = (0..4)
-        .map(|p| {
-            let l: Vec<f64> = low_at.iter().skip(p).step_by(4).cloned().collect();
-            let r: Vec<f64> = rise.iter().skip(p).step_by(4).cloned().collect();
-            (p, avg(&l) / (lm + 1e-9) + 1.5 * avg(&r) / (rm + 1e-9))
-        })
-        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-        .map(|(p, _)| p)
-        .unwrap_or(0);
+    let downness = |p: usize| {
+        let l: Vec<f64> = low_at.iter().skip(p).step_by(4).cloned().collect();
+        let r: Vec<f64> = rise.iter().skip(p).step_by(4).cloned().collect();
+        avg(&l) / (lm + 1e-9) + 1.5 * avg(&r) / (rm + 1e-9)
+    };
+    let dphase = (0..4).max_by(|a, b| downness(*a).total_cmp(&downness(*b))).unwrap_or(0);
+    let snare_on = detrend(&flux(&sp, sp.bin_of(1500.0), sp.bin_of(6000.0)), fps as usize);
+    let peaks = |on: &[f64]| -> Vec<f64> {
+        bf.iter().map(|&f| on[f.saturating_sub(2)..(f + 3).min(nfr)].iter().cloned().fold(0.0, f64::max)).collect()
+    };
+    let snare_at = peaks(&snare_on);
+    let sm = avg(&snare_at);
+    let hit_at = |i: usize| low_at.get(i).map_or(0.0, |l| l / (lm + 1e-9) + snare_at[i] / (sm + 1e-9));
     let first_down = beats_t.get(dphase).copied().unwrap_or(phase_t);
     let bar = 4.0 * beat;
     let mut downbeat0 = first_down - (first_down / bar).floor() * bar;
@@ -1194,11 +1295,30 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
             (feats, bar_energy, start_bar, drops, breaks, _) = structure(downbeat0);
         }
     }
+    // The bar line can't be on the backbeat, wherever the kicks and the drops
+    // put it: if it is, take the better of its two neighbours.
+    let at = beat_idx(downbeat0).rem_euclid(4) as usize;
+    if on_backbeat(low_at.get(at..).unwrap_or(&[]), snare_at.get(at..).unwrap_or(&[])) {
+        let shift = if downness((at + 1) % 4) >= downness((at + 3) % 4) { beat } else { -beat };
+        downbeat0 = (downbeat0 + shift).rem_euclid(bar);
+        (feats, bar_energy, start_bar, drops, breaks, _) = structure(downbeat0);
+    }
     let nb = feats.len();
     let extra: Vec<u32> = drops.iter().chain(&breaks).cloned().collect();
-    let secs = sections(&feats, &bar_energy, start_bar, &extra);
+    let mut secs = sections(&feats, &bar_energy, start_bar, &extra);
     let outro_bar =
         breaks.iter().rev().find(|b| **b as f64 > nb as f64 * 0.6).copied().unwrap_or((nb.saturating_sub(16)).max(start_bar) as u32);
+
+    // Each bar's bass and drums against the track's own full level.
+    let lows: Vec<f32> = feats.iter().map(|f| f[1] as f32).collect();
+    let full = percentile(&lows, 90.0);
+    let bar_bass: Vec<f32> = lows.iter().map(|d| ((d - full + 15.0) / 15.0).clamp(0.0, 1.0)).collect();
+    let first = beat_idx(downbeat0);
+    let hits: Vec<f32> =
+        (0..nb as i64).map(|b| (0..4).filter_map(|k| usize::try_from(first + b * 4 + k).ok()).map(hit_at).sum::<f64>() as f32).collect();
+    let full = percentile(&hits, 80.0).max(1e-9);
+    let bar_drums: Vec<f32> = hits.iter().map(|h| (h / full).clamp(0.0, 1.0)).collect();
+    name_sections(&mut secs, &drops, outro_bar, &bar_bass, &bar_drums);
 
     let (key_name, camelot, key_conf) = key(&sp);
     let peak_db = 20.0 * (x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64 + 1e-9).log10();
@@ -1235,6 +1355,8 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         breaks,
         outro_bar,
         bar_energy: bar_energy.iter().map(|v| (v * 1000.0).round() / 1000.0).collect(),
+        bar_bass: bar_bass.iter().map(|v| (v * 100.0).round() / 100.0).collect(),
+        bar_drums: bar_drums.iter().map(|v| (v * 100.0).round() / 100.0).collect(),
         gain_db,
         loudness,
         peak_db,
@@ -1341,6 +1463,32 @@ pub(crate) mod tests {
 
     pub const LAYOUT: [(&str, usize); 7] =
         [("intro", 16), ("build", 8), ("drop", 32), ("break", 16), ("build", 8), ("drop", 32), ("outro", 16)];
+
+    #[test]
+    fn sections_are_named_after_what_they_do() {
+        let a = analyze_pcm(&synth(174.0, 0.5, &LAYOUT, 22_050, 3), Some((160.0, 180.0)));
+        assert_eq!(a.bar_bass.len(), a.bars as usize);
+        assert_eq!(a.bar_drums.len(), a.bars as usize);
+        for d in &a.drops {
+            let s = a.sections.iter().find(|s| (s.start..s.end).contains(d)).unwrap();
+            assert_eq!(s.kind, SectionKind::Drop);
+        }
+        assert!(
+            a.sections.iter().any(|s| matches!(s.kind, SectionKind::Break | SectionKind::Build | SectionKind::Intro)),
+            "{:?}",
+            a.sections
+        );
+    }
+
+    #[test]
+    fn a_bar_line_on_the_backbeat_is_noticed() {
+        let beats = |pat: [f64; 4]| -> Vec<f64> { (0..200).map(|i| pat[i % 4]).collect() };
+        let (kick, snare) = ([1.0, 0.1, 0.8, 0.1], [0.1, 1.0, 0.1, 1.0]);
+        assert!(!on_backbeat(&beats(kick), &beats(snare)));
+        assert!(on_backbeat(&beats([0.1, 1.0, 0.1, 0.8]), &beats([1.0, 0.1, 1.0, 0.1])));
+        // Four on the floor says nothing about the bar.
+        assert!(!on_backbeat(&beats([1.0; 4]), &beats([1.0, 0.1, 1.0, 0.1])));
+    }
 
     #[test]
     fn tempo_grid_and_downbeat_are_exact_on_dnb() {

@@ -29,6 +29,10 @@ const MOVE_LABEL: Record<string, string> = {
   acapella_build: "Acapella build",
   bootleg: "Bootleg",
   mashup: "Mashup",
+  trade: "Drop trade",
+  chop_in: "Chop in",
+  melt: "Melt",
+  roll_in: "Roll in",
 };
 
 const FX_LABEL = new Map((catalog as FxDef[]).map((f) => [f.id, f.label]));

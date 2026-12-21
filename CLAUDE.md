@@ -180,6 +180,14 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   stacked full drops, no two singers, play length, phrase lines). The genre
   table is only the prior; a weighted dice roll cut into intros and paired
   drops that didn't line up.
+- **Situational moves are placed or skipped, never forced:** `trade`, `chop_in`,
+  `melt` and `roll_in` read the song's section map (`bar_drums`, `bar_bass`,
+  `Section.kind`) and `place_move` returns None when the moment isn't there.
+  A trade or chop cuts the crossfader between two locked decks, so only one is
+  ever heard; without the decay per use, trades were 24% of all moves.
+- **Check the bar line last:** the drop votes move it after the kicks chose it,
+  so `on_backbeat` runs after them. "Told You" (175 read as 117) looks just like
+  "Maina", which is right: don't loosen `undot_tempo` for it.
 - **Layers are events, not wallpaper:** a density of ~0.8 loops per track
   turned a house set into riff-on-riff mud. `layers.rs` caps it at half the
   tracks, keeps a motif off neighbouring tracks and at most 3 uses, and only

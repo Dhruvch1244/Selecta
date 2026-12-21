@@ -16,6 +16,7 @@ export type { LyricLine } from "./generated/LyricLine";
 export type { Priority } from "./generated/Priority";
 export type { ScanReport } from "./generated/ScanReport";
 export type { Section } from "./generated/Section";
+export type { SectionKind } from "./generated/SectionKind";
 export type { SetPlan } from "./generated/SetPlan";
 export type { SetSummary } from "./generated/SetSummary";
 export type { SetTrack } from "./generated/SetTrack";

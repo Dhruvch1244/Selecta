@@ -64,6 +64,8 @@ decode (symphonia) → mono → half-band decimate to ≤30 kHz → STFT 2048/51
 spectral flux → tempo by comb-weighted autocorrelation → **one constant beat
 grid** fitted over the whole track (coarse ±2.5% then fine 0.005 BPM) →
 downbeat phase from low-band onsets and energy rises → per-bar energy →
-drops/breaks from 4-bar block steps → sections → Krumhansl key on whitened,
+drops/breaks from 4-bar block steps → bar line checked against kick and snare →
+per-bar bass and drums → named sections (intro, groove, build, drop, break,
+outro), which decide where the situational moves fit → Krumhansl key on whitened,
 peak-picked chroma → loudness gain → 1200-column 3-band overview.
 About 0.35–0.6 s per track per track in release mode on a 12-thread laptop (measured with the `analyze` example).

@@ -52,6 +52,43 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("trade and chop in: exactly one deck is up at any moment, and the incoming keeps it", () => {
+    for (const kind of ["trade", "chop_in"] as const) {
+      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
+      const level = (side: string, t: number) => s.moves.filter((m) => m.side === side && m.target === "fader" && (m.until ?? m.at) <= t).at(-1)?.value ?? (side === "out" ? 1 : 0);
+      let flips = 0;
+      let was = false;
+      for (let e = 0; e < 64; e++) {
+        const t = barTime(48 + (e + 0.5) / 8);
+        const incoming = level("in", t) === 1;
+        expect(level("out", t)).toBe(incoming ? 0 : 1);
+        if (incoming !== was) flips++;
+        was = incoming;
+      }
+      expect(level("out", barTime(48.1))).toBe(1);
+      expect(flips).toBeGreaterThanOrEqual(9);
+      expect(level("in", barTime(56.1))).toBe(1);
+      expect(level("out", barTime(56.1))).toBe(0);
+      // Events are in time order: automation is applied as it comes.
+      for (const side of ["in", "out"]) {
+        const at = s.moves.filter((m) => m.side === side).map((m) => m.at);
+        expect(at).toEqual([...at].sort((a, b) => a - b));
+      }
+    }
+  });
+
+  it("melt and roll in: the incoming runs under the outgoing and its bass lands on the drop", () => {
+    for (const kind of ["melt", "roll_in"] as const) {
+      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
+      expect(s.startIn).toBeCloseTo(barTime(48), 9);
+      expect(last(s.moves, "in", "low")).toMatchObject({ value: 0, at: barTime(56) });
+      expect(last(s.moves, "out", "fader")).toMatchObject({ value: 0, until: barTime(56) });
+      expect(s.handoverAt).toBeCloseTo(barTime(56), 9);
+    }
+    const roll = scheduleTransition(tr({ kind: "roll_in", fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
+    expect(roll.exitFx).toMatchObject({ id: "roll_build:2", at: barTime(54), until: barTime(56) });
+  });
+
   it("slam: a declicked cut on the downbeat", () => {
     const s = scheduleTransition(tr({ kind: "slam", fromBar: 64, len: 0, enterAt: 64 }), barTime, barSec);
     const fade = last(s.moves, "out", "fader");
