@@ -12,7 +12,7 @@ thiserror.workspace = true
 ts-rs.workspace = true
 rustfft = "6"
 symphonia = { version = "0.6", features = ["all"] }
-lofty = "0.25"
-rusqlite = { version = "0.43", features = ["bundled"] }
+lofty = "0.26"
+rusqlite = { version = "0.44", features = ["bundled"] }
 rayon = "1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
