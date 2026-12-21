@@ -23,7 +23,10 @@ export async function loadTrackAudio(t: { id: string; path: string; artist: stri
   if (vb) {
     try {
       const vocals = await eng.decode(vb);
-      return { id: t.id, artist: t.artist, title: t.title, analysis, buffer: stemBuffer(eng.ctx, buffer, vocals).buffer };
+      const stems = stemBuffer(eng.ctx, buffer, vocals).buffer;
+      // The vocal alone, for the deck's isolation lift (see VOCAL_ALONE_LUFS).
+      const vox = await measureLoudnessAsync({ numberOfChannels: 2, sampleRate: stems.sampleRate, getChannelData: (c) => stems.getChannelData(2 + c) });
+      return { id: t.id, artist: t.artist, title: t.title, analysis, buffer: stems, voxLufs: vox.lufs };
     } catch (e) {
       console.warn("vocal stem unreadable, playing without stems:", e);
     }
