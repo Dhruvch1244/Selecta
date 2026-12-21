@@ -420,6 +420,28 @@ fn match_window(keylock: bool) -> f64 {
     }
 }
 
+/// Lowercase words, everything that isn't a letter or digit turned to spaces.
+pub(crate) fn clean(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A cleaned title without what uploaders add at its end.
+pub(crate) fn strip_junk(title: &str) -> String {
+    let mut core = title.to_string();
+    for junk in ["official music video", "official video", "lyric video", "official audio", "lyrics", "audio", "video", "hd", "4k"] {
+        if core.ends_with(junk) {
+            core = core[..core.len() - junk.len()].trim().to_string();
+        }
+    }
+    core
+}
+
 /// Identity of a *song*, not a file: the same song often exists twice (an
 /// .opus rip and an .m4a, "(Official Video)" vs "[Lyric Video]", a YouTube
 /// title "'RED CUP' | PENTHOUSE TAPES | SEEDHE MAUT" vs the tagged "RED CUP").
@@ -436,23 +458,9 @@ pub fn song_key(artist: &str, title: &str) -> Option<(String, Vec<String>)> {
             _ => {}
         }
     }
-    let clean = |s: &str| -> String {
-        s.chars()
-            .flat_map(char::to_lowercase)
-            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
     // The song is the first segment: after " - ", "|" or "｜" come the uploader's extras.
     let first = t.split(" - ").next().unwrap_or(&t).split(['|', '｜']).next().unwrap_or(&t);
-    let mut core = clean(first);
-    for junk in ["official music video", "official video", "lyric video", "official audio", "lyrics", "audio", "video", "hd", "4k"] {
-        if core.ends_with(junk) {
-            core = core[..core.len() - junk.len()].trim().to_string();
-        }
-    }
+    let core = strip_junk(&clean(first));
     let artists: Vec<String> = artist.split([',', '&', '/']).map(clean).filter(|a| !a.is_empty()).collect();
     (core.chars().count() >= 2).then_some((core, artists))
 }
@@ -494,6 +502,9 @@ pub struct Options {
     /// The engine will keylock (tempo changes keep pitch), so tracks may also
     /// be key-shifted up to 2 semitones to mix harmonically.
     pub keylock: bool,
+    /// The library is a hand-picked list (a playlist): play all of it, however
+    /// little it fits the prompt, up to two hours unless a length was asked for.
+    pub whole: bool,
 }
 
 /// The tracks worth showing a curator: anything with some genre fit, plus
@@ -705,7 +716,8 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     }
     let cur = opts.curation.as_ref();
     if let Some(cur) = cur {
-        scored.retain(|(c, _)| !cur.avoid.contains(&c.track.id));
+        // A hand-picked list has no vetoes: every song in it was asked for.
+        scored.retain(|(c, _)| opts.whole || !cur.avoid.contains(&c.track.id));
         for (c, f) in scored.iter_mut() {
             if let Some(sc) = cur.scores.get(&c.track.id) {
                 // Keep the explicit-artist boost (fit > 1) on top of the blend.
@@ -719,6 +731,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     let need = intent.duration_min * 60.0 / 100.0;
     let mut pool: Vec<(&Candidate, f64)> = match cur {
+        _ if opts.whole => scored.clone(),
         Some(cur) => {
             let picked: Vec<_> = scored.iter().filter(|(c, _)| cur.scores.get(&c.track.id).is_some_and(|s| *s >= 5.0)).cloned().collect();
             let mut p = picked;
@@ -732,14 +745,14 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         }
         None => scored.iter().filter(|s| s.1 >= 0.45).cloned().collect(),
     };
-    if (pool.len() as f64) < need {
+    if (pool.len() as f64) < need && !opts.whole {
         let more: Vec<_> = scored.iter().filter(|s| (0.15..0.45).contains(&s.1)).cloned().collect();
         if !more.is_empty() {
             notes.push(format!("Only {} strong matches; widened to {} related tracks.", pool.len(), more.len()));
         }
         pool.extend(more);
     }
-    if (pool.len() as f64) < need.min(4.0) {
+    if (pool.len() as f64) < need.min(4.0) && !opts.whole {
         notes.push("Your library is thin for this prompt, so the set is padded with the closest tracks you have.".into());
         pool = scored.iter().take((need as usize + 2).max(pool.len())).cloned().collect();
     }
@@ -747,7 +760,8 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     // 2. Order.
     let work = make_works(intent, &pool, cur);
     let mean_play = work.iter().map(|w| w.est_play).sum::<f64>() / work.len() as f64;
-    let n = ((intent.duration_min * 60.0 / mean_play.max(30.0)).round() as usize).clamp(2, work.len()).min(work.len());
+    let minutes = if opts.whole && !intent.duration_explicit { 120.0 } else { intent.duration_min };
+    let n = ((minutes * 60.0 / mean_play.max(30.0)).round() as usize).clamp(2, work.len()).min(work.len());
     let temp = if intent.energy == Energy::Chill { 0.15 } else { 0.25 };
 
     let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
@@ -810,6 +824,20 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let ordered: Vec<&Work> = cur.order.iter().filter_map(|id| work.iter().find(|w| &w.c.track.id == id)).collect();
         if ordered.len() >= 2 {
             seq = ordered;
+            if opts.whole {
+                // Songs the curator left out go where they fit best.
+                for w in &work {
+                    if seq.len() >= n || seq.iter().any(|x| x.c.track.id == w.c.track.id) {
+                        continue;
+                    }
+                    let near = |x: &Work| {
+                        tempo_score(x.a().exit_bpm(), w.a().bpm) + 0.5 * best_key_shift(&x.a().camelot, &w.a().camelot, opts.keylock).1
+                    };
+                    let score = |i: usize| near(seq[i - 1]) + seq.get(i).map_or(0.0, |x| near(x));
+                    let at = (1..=seq.len()).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(seq.len());
+                    seq.insert(at, w);
+                }
+            }
         }
     }
 
@@ -1900,7 +1928,7 @@ mod tests {
         for prompt in ["crazy dnb set 20 min", "house party 20 min", "rapid fire dnb 20 min"] {
             let it = intent::parse(prompt, &[]);
             for seed in 1..6 {
-                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
                 let lifts: Vec<&SetTrack> = p.tracks.iter().skip(1).filter(|t| t.key_shift != 0 && !t.trans.kind.beatmatched()).collect();
                 assert!(lifts.len() <= 1, "{prompt} seed {seed}: {} lifts", lifts.len());
                 for t in lifts {
@@ -1948,10 +1976,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_list_is_played_whole() {
+        let lib = library();
+        // Nothing here is what the prompt asks for, and it is all played anyway.
+        let it = intent::parse("chill bollywood", &[]);
+        let songs = dedupe(&lib).len();
+        let p = plan(&it, &lib, &Options { seed: 7, exclude: vec![], curation: None, keylock: false, whole: true }).unwrap();
+        assert_eq!(p.tracks.len(), songs);
+        // Claude orders it, but can't veto or forget a song.
+        let id = |i: usize| lib[i].track.id.clone();
+        let cur = crate::llm::Curation { order: vec![id(5), id(1), id(3)], avoid: vec![id(0)], ..Default::default() };
+        let p = plan(&it, &lib, &Options { seed: 7, exclude: vec![], curation: Some(cur), keylock: false, whole: true }).unwrap();
+        let at = |i: usize| p.tracks.iter().position(|t| t.id == id(i)).unwrap();
+        assert_eq!(p.tracks.len(), songs);
+        assert!(at(5) == 0 && at(1) < at(3));
+    }
+
+    #[test]
     fn dnb_set_is_on_genre_beatmatched_and_phrase_aligned() {
         let lib = library();
         let it = intent::parse("crazy dnb set 10 min", &[]);
-        let p = plan(&it, &lib, &Options { seed: 7, exclude: vec![], curation: None, keylock: false }).unwrap();
+        let p = plan(&it, &lib, &Options { seed: 7, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
         assert!(p.tracks.len() >= 3, "{} tracks", p.tracks.len());
         for t in &p.tracks {
             assert_eq!(t.genre.as_deref(), Some("dnb"), "{} is {:?}", t.title, t.genre);
@@ -1978,8 +2023,8 @@ mod tests {
     fn same_seed_same_plan_different_seed_can_differ() {
         let lib = library();
         let it = intent::parse("dnb", &[]);
-        let a = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: None, keylock: false }).unwrap();
-        let b = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: None, keylock: false }).unwrap();
+        let a = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
+        let b = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
         assert_eq!(a.tracks, b.tracks);
     }
 
@@ -1987,7 +2032,7 @@ mod tests {
     fn artist_request_leads_and_cuts_across_tempos() {
         let lib = library();
         let it = intent::parse("Seedhe Maut hip hop set 6 min", &[]);
-        let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: false }).unwrap();
+        let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
         assert!(p.tracks.iter().any(|t| t.artist == "Seedhe Maut"));
         for t in p.tracks.iter().skip(1) {
             if (t.bpm - 93.0).abs() > 10.0 && !t.trans.kind.beatmatched() {
@@ -2015,7 +2060,7 @@ mod tests {
         let it = intent::parse("dnb mashups and bootlegs 20 min", &[]);
         let mut seen = std::collections::BTreeSet::new();
         for seed in 1..40 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
             for w in p.tracks.windows(2) {
                 let (prev, t) = (&w[0], &w[1].trans);
                 if !t.kind.stems() {
@@ -2042,7 +2087,7 @@ mod tests {
         let lib: Vec<Candidate> = sung_dnb().into_iter().map(|c| Candidate { vocals: None, ..c }).collect();
         let it = intent::parse("dnb mashups and bootlegs 20 min", &[]);
         for seed in 1..20 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
             assert!(p.tracks.iter().all(|t| !t.trans.kind.stems() && t.trans.vox_out.is_none()));
         }
     }
@@ -2051,7 +2096,12 @@ mod tests {
     fn rapid_plays_each_tune_for_less_time() {
         let lib = library();
         let per = |prompt: &str| {
-            let p = plan(&intent::parse(prompt, &[]), &lib, &Options { seed: 5, exclude: vec![], curation: None, keylock: false }).unwrap();
+            let p = plan(
+                &intent::parse(prompt, &[]),
+                &lib,
+                &Options { seed: 5, exclude: vec![], curation: None, keylock: false, whole: false },
+            )
+            .unwrap();
             p.est_total_sec / p.tracks.len() as f64
         };
         let (normal, rapid) = (per("dnb set 10 min"), per("hedex style dnb 10 min"));
@@ -2062,7 +2112,7 @@ mod tests {
     fn rescript_keeps_the_locked_track_and_follows_the_new_order() {
         let lib = library();
         let it = intent::parse("dnb set 15 min", &[]);
-        let draft = plan(&it, &lib, &Options { seed: 11, exclude: vec![], curation: None, keylock: false }).unwrap();
+        let draft = plan(&it, &lib, &Options { seed: 11, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
         assert!(draft.tracks.len() >= 3);
         let locked = &draft.tracks[1];
         // The "curator" wants the remaining DnB tracks in reverse library order.
@@ -2117,7 +2167,7 @@ mod tests {
         let it = intent::parse("dnb set 15 min", &[]);
         let mut shifted = 0;
         for seed in 1..12 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
             for w in p.tracks.windows(2) {
                 let (a, b) = (&w[0], &w[1]);
                 assert!(b.key_shift.abs() <= 2);
@@ -2131,7 +2181,7 @@ mod tests {
                     assert_eq!(b.key_shift, 0, "cuts don't shift keys");
                 }
             }
-            let off = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false }).unwrap();
+            let off = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
             assert!(off.tracks.iter().all(|t| t.key_shift == 0));
         }
         assert!(shifted > 0, "clashing keys should have been shifted at least once");
@@ -2160,7 +2210,7 @@ mod tests {
     #[test]
     fn empty_library_is_a_clear_error() {
         let it = intent::parse("dnb", &[]);
-        assert!(plan(&it, &[], &Options { seed: 1, exclude: vec![], curation: None, keylock: false })
+        assert!(plan(&it, &[], &Options { seed: 1, exclude: vec![], curation: None, keylock: false, whole: false })
             .unwrap_err()
             .contains("No analysed tracks"));
     }
@@ -2182,7 +2232,7 @@ mod tests {
             moves: [(id("Come Alive"), "echo_out".to_string()), (id("Solar"), "bootleg".to_string())].into_iter().collect(),
             layers: vec![],
         };
-        let p = plan(&it, &lib, &Options { seed: 5, exclude: vec![], curation: Some(cur), keylock: false }).unwrap();
+        let p = plan(&it, &lib, &Options { seed: 5, exclude: vec![], curation: Some(cur), keylock: false, whole: false }).unwrap();
         assert!(p.curated);
         assert_eq!(p.title, "Curated Pressure");
         assert_eq!(p.intent.vibe.as_deref(), Some("rolling"));
@@ -2212,7 +2262,7 @@ mod tests {
         let it = intent::parse("smooth rolling drum and bass 40 min", &[]);
         let mut seen = 0;
         for seed in 0..6 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
             for t in &p.tracks[1..] {
                 let tr = &t.trans;
                 if !matches!(tr.kind, TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter) {
@@ -2237,7 +2287,7 @@ mod tests {
         for prompt in ["hedex style rapid fire dnb, double drops 20 min", "crazy dnb mashups 30 min", "smooth house and dnb 40 min"] {
             let it = intent::parse(prompt, &[]);
             for seed in 0..6 {
-                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
                 for i in 2..p.tracks.len() {
                     let (prev, t) = (&p.tracks[i - 1], &p.tracks[i].trans);
                     let busy_until = prev.in_bar + (prev.trans.from_bar + prev.trans.len).saturating_sub(prev.trans.enter_at);
@@ -2267,7 +2317,7 @@ mod tests {
         let it = intent::parse("hedex style rapid fire dnb, double drops 20 min", &[]);
         let mut dd = 0;
         for seed in 0..8 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
             for i in 1..p.tracks.len() {
                 let t = &p.tracks[i];
                 if t.trans.kind != TransitionKind::DoubleDrop {
@@ -2299,7 +2349,7 @@ mod tests {
     #[test]
     fn layers_ride_solo_bars_and_recur_without_neighbours() {
         let lib = dnb_keyed();
-        let opts = Options { seed: 3, exclude: vec![], curation: None, keylock: true };
+        let opts = Options { seed: 3, exclude: vec![], curation: None, keylock: true, whole: false };
         let mut it = intent::parse("crazy dnb mashup 20 min", &[]);
         it.chaos = 0.9;
         it.mashups = 0.9;
@@ -2309,7 +2359,7 @@ mod tests {
             "a second song's bass and synths only when asked for"
         );
         it.prompt = "crazy dnb bassline mashup 20 min".into();
-        let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: true }).unwrap();
+        let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
         let total: usize = p.tracks.iter().map(|t| t.layers.len()).sum();
         assert!(total >= 1, "a chaotic mashup set should layer something: {:?}", p.notes);
         let mut uses: std::collections::HashMap<&str, Vec<usize>> = Default::default();
@@ -2347,7 +2397,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let p = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: Some(cur), keylock: true }).unwrap();
+        let p = plan(&it, &lib, &Options { seed: 1, exclude: vec![], curation: Some(cur), keylock: true, whole: false }).unwrap();
         assert!(p.tracks.iter().all(|t| t.title != "Solar"));
         let tool: Vec<_> =
             p.tracks.iter().flat_map(|t| t.layers.iter().map(move |l| (t.title.as_str(), l))).filter(|(_, l)| l.title == "Solar").collect();
@@ -2370,7 +2420,7 @@ mod tests {
         it.rapid = true;
         let mut cuts = 0;
         for seed in 0..6 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true }).unwrap();
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
             for i in 1..p.tracks.len() {
                 let (prev, t) = (&p.tracks[i - 1], &p.tracks[i]);
                 if t.trans.kind.beatmatched() {

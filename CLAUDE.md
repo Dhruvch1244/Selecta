@@ -237,6 +237,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   to the host's rate. A ramp ends 2 bars before the next move, and layers
   are kept out of its bars (`solo_range`).
 
+- **Spotify's API changed in 2026:** `/playlists/{id}/items` with `items.item`
+  (not `/tracks`), search capped at 10 hits, and an app stops working when its owner has
+  no Premium. Hobby apps serve a few invited accounts, so the client ID is the
+  user's own and is never bundled. `spotify.rs` tests run against a fake
+  server; never test against a real account. In titles, "feat. B Live" is a
+  guest, not a live version.
+
 ## Dependencies
 
 - Dependabot opens weekly grouped PRs. Patch/minor groups **auto-merge** once
