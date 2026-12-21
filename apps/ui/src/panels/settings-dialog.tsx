@@ -35,7 +35,7 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-display text-lg uppercase tracking-wider">Settings</DialogTitle>
           <DialogDescription>Everything runs on this machine. The AI uses your own signed-in Claude CLI.</DialogDescription>
