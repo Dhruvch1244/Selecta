@@ -8,6 +8,7 @@
 // Everything is scheduled on the AudioContext clock; nodes are released
 // after the effect (and its tail) has finished.
 
+import { gridOf, posOfBar } from "./grid";
 import { type Deck, EQ_KILL_DB } from "./deck";
 import { loopBuffer } from "./loop";
 
@@ -152,7 +153,7 @@ function convolver(ctx: BaseAudioContext, input: AudioNode, keep: AudioNode[], k
 function loop(deck: Deck, t0: number, t1: number, lenBeats: number, gate = 0): boolean {
   const tr = deck.track;
   if (!tr) return false;
-  const L = lenBeats * tr.analysis.beat;
+  const L = lenBeats * deck.beatSec(deck.bar(t0)) * deck.rate;
   return deck.override(
     t0,
     t1,
@@ -223,7 +224,7 @@ const F: Record<string, Impl> = {
       return steps.map(([len, share]) => {
         // Crossfaded loop buffers (no click per repeat) and a few ms of
         // overlap between steps (no step where one loop hands to the next).
-        const L = len * tr.analysis.beat;
+        const L = len * o.beat * o.deck.rate;
         const s = o.deck.source(loopBuffer(ctx, tr.buffer, p0, L));
         const g = ctx.createGain();
         // Silent until its first event (a source can start a sample early, by rounding).
@@ -354,7 +355,6 @@ const F: Record<string, Impl> = {
     if (!tr || !rev) return false;
     const back = o.jumpTo ?? Math.max(0, Math.floor(o.deck.bar(o.t0)) - frac(o.param));
     const dur = o.t1 - o.t0;
-    const g = { beat: tr.analysis.beat, downbeat0: tr.analysis.downbeat0 };
     return o.deck.override(o.t0, o.t1, (a, _b, p0) => {
       const s = o.deck.source(rev, 1);
       s.playbackRate.setValueAtTime(0.3, a);
@@ -363,7 +363,7 @@ const F: Record<string, Impl> = {
       s.start(a, Math.max(0, tr.buffer.duration - p0));
       s.stop(a + dur * 0.95);
       return [s];
-    }, { after: { pos: g.downbeat0 + back * 4 * g.beat }, posFn: (t, p0) => p0 - (t - o.t0) * 2.5 });
+    }, { after: { pos: posOfBar(gridOf(tr.analysis), back) }, posFn: (t, p0) => p0 - (t - o.t0) * 2.5 });
   },
 
   riser: (fx, o) => {
@@ -520,7 +520,7 @@ export function fire(fx: FxContext, id: string, o: FireOptions): boolean {
   const impl = F[family ?? ""];
   const tr = o.deck.track;
   if (!impl || !tr) return false;
-  const beat = tr.analysis.beat / o.deck.rate;
+  const beat = o.deck.beatSec(o.deck.bar(Math.max(o.at, fx.ctx.currentTime)));
   const t0 = Math.max(o.at, fx.ctx.currentTime + 0.01);
   try {
     return impl(fx, { ...o, param, t0, t1: t0 + o.beats * beat, beat });

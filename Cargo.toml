@@ -17,6 +17,10 @@ ts-rs = { version = "12", features = ["serde-compat"] }
 # DSP in debug builds is unusably slow; optimise dependencies even in dev.
 opt-level = 3
 
+[profile.dev.package.selecta-core]
+# The analyser's tests run it on whole synthetic tracks: 6 minutes unoptimised.
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

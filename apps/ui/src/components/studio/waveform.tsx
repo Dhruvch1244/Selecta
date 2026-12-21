@@ -1,5 +1,5 @@
 import * as React from "react";
-import { barOfPos, posOfBar, type Deck, type Waveform } from "@selecta/engine";
+import { barOfPos, gridOf, posOfBar, type Deck, type Waveform } from "@selecta/engine";
 import { onFrame } from "@/lib/frame";
 import { getConductor } from "@/lib/set-store";
 import { hintProps } from "@/lib/hint";
@@ -92,7 +92,7 @@ function paintTile(c: CanvasRenderingContext2D, wv: Waveform, deck: Deck, t0: nu
   layer((i) => wv.peak[i] ?? 0, 0.92, p.deck, 0.28);
   layer((i) => wv.low[i] ?? 0, 0.92, p.deck, 0.95);
   layer((i) => (wv.high[i] ?? 0) / 2, 0.7, p.ink, 0.55);
-  const g = { beat: a.beat, downbeat0: a.downbeat0 };
+  const g = gridOf(a);
   const b0 = Math.floor(barOfPos(g, t0) * 4) - 1;
   const b1 = Math.ceil(barOfPos(g, t0 + TILE / pxs) * 4) + 1;
   c.font = `${10 * dpr}px ${p.mono}`;
@@ -179,7 +179,7 @@ export function DetailWave({ deck, color, className }: { deck: Deck; color: stri
       if (tiles.size > MAX_TILES) for (const k of [...tiles.keys()]) if (k < k0 - 2 || k > k1 + 3) tiles.delete(k);
 
       const a = tr.analysis;
-      const g = { beat: a.beat, downbeat0: a.downbeat0 };
+      const g = gridOf(a);
       const X = (s: number) => s * pxs - shift;
       // An active loop, shaded like a CDJ/Mixxx loop region.
       const lp = deck.loop;
@@ -251,7 +251,7 @@ export function OverviewWave({ deck, color, onSeek, className, cues = [] }: { de
           ic.fill();
           ic.globalAlpha = 1;
           ic.fillStyle = p.warm;
-          const bx = (bar: number) => (posOfBar({ beat: a.beat, downbeat0: a.downbeat0 }, bar) / a.duration) * w;
+          const bx = (bar: number) => (posOfBar(gridOf(a), bar) / a.duration) * w;
           for (const d of a.drops) ic.fillRect(bx(d), 0, dpr, h);
           // Hot cues: a numbered flag at the top of the strip.
           ic.font = `${Math.round(8 * dpr)}px ui-monospace, monospace`;
@@ -285,7 +285,7 @@ export function OverviewWave({ deck, color, onSeek, className, cues = [] }: { de
         if (!tr) return;
         const r = e.currentTarget.getBoundingClientRect();
         const pos = ((e.clientX - r.left) / r.width) * tr.analysis.duration;
-        const g = { beat: tr.analysis.beat, downbeat0: tr.analysis.downbeat0 };
+        const g = gridOf(tr.analysis);
         onSeek(posOfBar(g, Math.max(0, Math.round(barOfPos(g, pos)))));
       }}
       className={cn("block w-full cursor-pointer rounded-sm bg-muted", className)}

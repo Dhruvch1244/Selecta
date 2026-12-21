@@ -211,8 +211,8 @@ export const useApp = create<State>((set, get) => {
       const me = eng.all[id];
       const other = syncTarget(eng, id);
       if (!me.track || !other?.track) return get().setStatus("Load another deck to sync to.");
-      const rate = matchRate(other.bpm, me.track.analysis.bpm);
-      if (rate === null) return get().setStatus(`Too far apart to beatmatch (${other.bpm.toFixed(1)} vs ${me.track.analysis.bpm.toFixed(1)} BPM).`);
+      const rate = matchRate(other.bpm, me.bpm / me.rate);
+      if (rate === null) return get().setStatus(`Too far apart to beatmatch (${other.bpm.toFixed(1)} vs ${(me.bpm / me.rate).toFixed(1)} BPM).`);
       if (other.playing && me.playing) {
         const t = other.nextBeat(4);
         me.setRate(rate, t);

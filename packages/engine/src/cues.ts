@@ -3,7 +3,7 @@
 // the breakdowns, the outro); the ones you set override them slot by slot.
 
 import type { Analysis } from "@selecta/protocol";
-import { barOfPos, posOfBar } from "./grid";
+import { barOfPos, type GridSpec, gridOf, posOfBar } from "./grid";
 import type { Deck } from "./deck";
 
 export const CUE_SLOTS = 8;
@@ -19,11 +19,12 @@ export interface Cue {
 
 /** Cues from the analysis, in track order, at most 8: start, drops, breaks, outro. */
 export function autoCues(a: Analysis): Cue[] {
-  const g = { beat: a.beat, downbeat0: a.downbeat0 };
+  const g = gridOf(a);
   const marks: [number, string][] = [[a.startBar, "Start"]];
   a.drops.slice(0, 3).forEach((b, i) => marks.push([b, a.drops.length > 1 ? `Drop ${i + 1}` : "Drop"]));
   a.breaks.slice(0, 2).forEach((b, i) => marks.push([b, a.breaks.length > 1 ? `Break ${i + 1}` : "Break"]));
   if (a.outroBar > a.startBar && a.outroBar < a.bars) marks.push([a.outroBar, "Outro"]);
+  if (a.change) marks.push([a.change.bar, `${Math.round(60 / a.change.beat)} BPM`]);
   const seen = new Set<number>();
   return marks
     .filter(([b]) => b >= 0 && b < a.bars && !seen.has(b) && seen.add(b))
@@ -40,8 +41,8 @@ export function mergeCues(auto: Cue[], mine: { slot: number; pos: number; label:
 }
 
 /** A new cue at `pos`, snapped to the nearest beat (where a quantised CDJ puts it). */
-export function snapToBeat(a: Pick<Analysis, "beat" | "downbeat0">, pos: number): number {
-  return Math.max(0, a.downbeat0 + Math.round((pos - a.downbeat0) / a.beat) * a.beat);
+export function snapToBeat(a: GridSpec, pos: number): number {
+  return Math.max(0, posOfBar(a, Math.round(barOfPos(a, pos) * 4) / 4));
 }
 
 /**
@@ -49,7 +50,7 @@ export function snapToBeat(a: Pick<Analysis, "beat" | "downbeat0">, pos: number)
  * bar: the same place in the bar after the cue, so the deck stays in phase
  * with the others (hit it on the last beat before the one to land on the cue).
  */
-export function cueLanding(g: { beat: number; downbeat0: number }, cuePos: number, barNow: number): number {
+export function cueLanding(g: GridSpec, cuePos: number, barNow: number): number {
   const frac = barNow - Math.floor(barNow);
   return posOfBar(g, barOfPos(g, cuePos) + frac);
 }
