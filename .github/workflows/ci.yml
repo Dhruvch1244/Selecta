@@ -41,6 +41,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build -w @selecta/ui
+      - run: npm run build -w @selecta/site
 
   desktop:
     name: Desktop shell (Tauri)

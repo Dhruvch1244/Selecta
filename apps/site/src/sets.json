@@ -1,0 +1,230 @@
+[
+ {
+  "prompt": "crazy DnB, double drops, 12 min",
+  "title": "Drum & Bass Rapid Fire",
+  "seconds": 487,
+  "tracks": [
+   {
+    "artist": "Netsky",
+    "title": "Come Alive",
+    "bpm": 174,
+    "key": "5A",
+    "move": "start",
+    "sec": 11,
+    "energy": 0.433
+   },
+   {
+    "artist": "Pendulum",
+    "title": "Watercolour",
+    "bpm": 174,
+    "key": "5A",
+    "move": "double_drop",
+    "sec": 55,
+    "energy": 0.575
+   },
+   {
+    "artist": "Sub Focus",
+    "title": "Solar System",
+    "bpm": 174,
+    "key": "8A",
+    "move": "roll_in",
+    "sec": 44,
+    "energy": 0.717
+   },
+   {
+    "artist": "Dimension",
+    "title": "Desire",
+    "bpm": 174,
+    "key": "9B",
+    "move": "bassswap",
+    "sec": 66,
+    "energy": 0.858
+   },
+   {
+    "artist": "Chase & Status",
+    "title": "Baddadan",
+    "bpm": 174,
+    "key": "9B",
+    "move": "double_drop",
+    "sec": 77,
+    "energy": 1.0
+   },
+   {
+    "artist": "Noisia",
+    "title": "Stigma",
+    "bpm": 174,
+    "key": "10B",
+    "move": "double_drop",
+    "sec": 77,
+    "energy": 0.15
+   },
+   {
+    "artist": "Hybrid Minds",
+    "title": "Touch",
+    "bpm": 172,
+    "key": "12B",
+    "move": "double_drop",
+    "sec": 156,
+    "energy": 0.292
+   }
+  ]
+ },
+ {
+  "prompt": "friends over for Bollywood, 15 min",
+  "title": "Bollywood House Party",
+  "seconds": 1044,
+  "tracks": [
+   {
+    "artist": "Raftaar",
+    "title": "Swag Mera Desi",
+    "bpm": 98,
+    "key": "6B",
+    "move": "start",
+    "sec": 59,
+    "energy": 0.49
+   },
+   {
+    "artist": "Yo Yo Honey Singh",
+    "title": "Blue Eyes",
+    "bpm": 99,
+    "key": "8A",
+    "move": "trade",
+    "sec": 73,
+    "energy": 0.575
+   },
+   {
+    "artist": "Vishal-Shekhar",
+    "title": "Malhari",
+    "bpm": 128,
+    "key": "9A",
+    "move": "slam",
+    "sec": 120,
+    "energy": 0.915
+   },
+   {
+    "artist": "Sachin-Jigar",
+    "title": "Kar Gayi Chull",
+    "bpm": 120,
+    "key": "9B",
+    "move": "slam",
+    "sec": 44,
+    "energy": 0.66
+   },
+   {
+    "artist": "Badshah",
+    "title": "Genda Phool",
+    "bpm": 120,
+    "key": "12A",
+    "move": "double_drop",
+    "sec": 80,
+    "energy": 0.745
+   },
+   {
+    "artist": "Pritam",
+    "title": "Badtameez Dil",
+    "bpm": 120,
+    "key": "10B",
+    "move": "chop_in",
+    "sec": 128,
+    "energy": 0.83
+   },
+   {
+    "artist": "Arijit Singh",
+    "title": "Tum Hi Ho",
+    "bpm": 94,
+    "key": "11B",
+    "move": "echo_out",
+    "sec": 77,
+    "energy": 0.405
+   },
+   {
+    "artist": "Pritam",
+    "title": "London Thumakda",
+    "bpm": 132,
+    "key": "7B",
+    "move": "slam",
+    "sec": 116,
+    "energy": 1.0
+   },
+   {
+    "artist": "Arijit Singh",
+    "title": "Channa Mereya",
+    "bpm": 90,
+    "key": "9B",
+    "move": "backspin",
+    "sec": 64,
+    "energy": 0.32
+   },
+   {
+    "artist": "KK",
+    "title": "Tadap Tadap",
+    "bpm": 88,
+    "key": "2B",
+    "move": "filter",
+    "sec": 284,
+    "energy": 0.15
+   }
+  ]
+ },
+ {
+  "prompt": "Seedhe Maut and desi hip hop, 10 min",
+  "title": "Seedhe Maut Takeover",
+  "seconds": 732,
+  "tracks": [
+   {
+    "artist": "Seedhe Maut",
+    "title": "Nanchaku",
+    "bpm": 93,
+    "key": "5A",
+    "move": "start",
+    "sec": 62,
+    "energy": 0.575
+   },
+   {
+    "artist": "MC Stan",
+    "title": "Basti Ka Hasti",
+    "bpm": 94,
+    "key": "9A",
+    "move": "trade",
+    "sec": 61,
+    "energy": 0.858
+   },
+   {
+    "artist": "Raftaar",
+    "title": "Swag Mera Desi",
+    "bpm": 97,
+    "key": "6B",
+    "move": "chop_in",
+    "sec": 94,
+    "energy": 1.0
+   },
+   {
+    "artist": "KR$NA",
+    "title": "Machayenge 4",
+    "bpm": 95,
+    "key": "9B",
+    "move": "echo_out",
+    "sec": 142,
+    "energy": 0.717
+   },
+   {
+    "artist": "DIVINE",
+    "title": "Mere Gully Mein",
+    "bpm": 92,
+    "key": "8A",
+    "move": "slam",
+    "sec": 78,
+    "energy": 0.433
+   },
+   {
+    "artist": "Seedhe Maut",
+    "title": "Namastute",
+    "bpm": 91,
+    "key": "8A",
+    "move": "melt",
+    "sec": 295,
+    "energy": 0.292
+   }
+  ]
+ }
+]

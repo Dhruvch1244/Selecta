@@ -9,6 +9,8 @@ to what is actually playing.
 Native desktop app: **Tauri 2 shell + Rust core + React UI**. Everything runs
 on your machine.
 
+**[selecta.dhruvchoudhary.com](https://selecta.dhruvchoudhary.com)**: scratch the record, try the transitions, download it.
+
 > **Status:** working, pre-1.0. Describe a set and Selecta picks,
 > orders and performs it: beatmatched blends, bass swaps, double drops, filter mixes,
 > echo-outs, slams, backspins, rewinds and loop rolls on phrase

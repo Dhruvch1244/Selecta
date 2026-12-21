@@ -18,6 +18,7 @@ Guidance for Claude Code (and humans) working in this repo.
 npm run dev            # desktop app (Tauri + Vite)
 npm run dev:ui         # UI only; open http://localhost:1420/?mock
 ./scripts/install-local.sh   # build this checkout, install/update ~/.local/bin/selecta + menu entry
+npm run dev -w @selecta/site   # landing page (apps/site), http://localhost:1430
 npm run check          # eslint + typecheck + vitest
 npm run protocol       # regenerate TS types from Rust (commit the result)
 cargo test --workspace
@@ -56,6 +57,15 @@ pactl unload-module $MOD   # always
 `SELECTA_AUTOPLAY` rescans, plans by rules (no AI quota), plays, logs every
 conductor event and exits. Check the recording for dropouts, clicks and
 silences, and check that the logged transitions are what the prompt asked for.
+
+### The landing page (`apps/site`, selecta.dhruvchoudhary.com)
+
+Plain Vite + three.js, deployed by Vercel (root directory `apps/site`). The
+record's grooves are the envelopes of the two songs `music.ts` synthesises, and
+both decks play from one worklet position, so picture and sound can't drift.
+Everything must work with sound off, without WebGL and with reduced motion.
+Grooves blend with `MaxEquation`: added up they burn to white at low angles.
+`vercel.json` sets the CSP: check a production build under it, not only dev.
 
 ## Architecture rules
 

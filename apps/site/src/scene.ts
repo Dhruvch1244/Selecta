@@ -1,0 +1,366 @@
+import * as THREE from "three";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { BARS, COLS, type Song } from "./music";
+
+/**
+ * One object, start to end: a record with sixteen grooves, one per bar (deck
+ * A's eight outside, deck B's eight inside). The grooves are the songs' real
+ * envelopes. It can unroll, so that every bar lies side by side with its
+ * beats in line, and come apart into its four stems.
+ */
+export interface Look {
+  /** 0 = record, 1 = unrolled into a landscape. */
+  unroll: number;
+  /** 0 = one record, 1 = four stems stacked apart. */
+  explode: number;
+  /** Groove height. */
+  relief: number;
+  cam: [number, number, number];
+  at: [number, number, number];
+  /** Where on screen the record sits: a shift by this share of the width / height. */
+  shift: [number, number];
+}
+
+const RINGS = BARS * 2;
+const R = 4;
+const STEP = 0.185;
+const HUB = R - RINGS * STEP;
+/** Unrolled: length of a bar, width of a lane, gap between the decks. */
+const LONG = 17;
+const LANE = 0.62;
+const GAP = 1.1;
+
+const CYAN = new THREE.Color("#28e0ec");
+// Pinker than the page's: dimmed, #ff2e7e turns brick red.
+const MAGENTA = new THREE.Color("#ff2a9c");
+const VIOLET = new THREE.Color("#9a6bff");
+const WARM = new THREE.Color("#f5a04b");
+
+const vertex = /* glsl */ `
+precision highp float;
+attribute vec3 aGroove;   // along the bar 0..1, ring 0..15, side -1..1
+attribute float aStem;
+uniform sampler2D uEnvA, uEnvB;
+uniform float uPos, uUnroll, uExplode, uRelief, uOffset, uMelt, uPunch, uTime;
+uniform vec2 uDeck;
+uniform vec4 uStemsA, uStemsB;
+varying float vH, vSide, vTrail, vLevel, vStem, vDeck;
+const float TAU = 6.2831853;
+
+float pick(vec4 v) { return aStem < .5 ? v.x : aStem < 1.5 ? v.y : aStem < 2.5 ? v.z : v.w; }
+
+void main() {
+  float u = aGroove.x, ring = aGroove.y, side = aGroove.z;
+  float b = step(${(BARS - 0.5).toFixed(1)}, ring);
+  float row = ring - b * ${BARS}.;
+  vec2 st = vec2(u, (row + .5) / ${BARS}.);
+  float h = b < .5 ? pick(texture2D(uEnvA, st)) : pick(texture2D(uEnvB, st));
+  h = pow(h, 1.25);
+  vLevel = b < .5 ? uDeck.x * pick(uStemsA) : uDeck.y * pick(uStemsB);
+  vStem = aStem; vDeck = b; vSide = side; vH = h;
+
+  // How long ago the needle was here, in bars.
+  float ago = mod(uPos - b * uOffset * .25 - (row + u), ${BARS}.);
+  vTrail = exp(-ago * 5.);
+
+  float crest = 1. - abs(side);
+  float lift = h * uRelief * (.55 + .45 * vLevel) * (1. + vTrail * 1.1 * vLevel + uPunch * .55);
+  float apart = (aStem - 1.5) * uExplode;
+
+  // The record turns clockwise under a needle that stays at angle 0.
+  float ang = TAU * (uPos - b * uOffset * .25 * uUnroll - u);
+  float r = ${R.toFixed(1)} - (ring + u) * ${STEP} + side * ${(STEP * 0.42).toFixed(4)};
+  float wave = sin(ang * 3. + uTime * 2.1 + r * 2.) * uMelt;
+  r += wave * .16 + uPunch * .1 * sin(ring * 1.7);
+  vec3 disc = vec3(cos(ang) * r, crest * lift + (wave + uMelt) * .3 + apart * 1.45, sin(ang) * r);
+
+  float x = (ring - ${(RINGS / 2 - 0.5).toFixed(1)}) * ${LANE} + (b * 2. - 1.) * ${(GAP / 2).toFixed(2)} + side * ${(LANE * 0.42).toFixed(3)};
+  vec3 land = vec3(x, crest * lift * 2.6 + apart * 1.2, (.5 - u - b * uOffset * .25) * ${LONG.toFixed(1)});
+
+  // It peels off from one end rather than morphing all at once.
+  float m = smoothstep(0., 1., clamp(uUnroll * 1.7 - u * .7, 0., 1.));
+  vec3 p = mix(disc, land, m);
+  p.y += sin(m * 3.14159) * 1.3 * (1. - u);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+}`;
+
+const fragment = /* glsl */ `
+precision highp float;
+uniform vec3 uCyan, uMagenta, uViolet, uWarm;
+uniform float uExplode, uPunch, uFade;
+varying float vH, vSide, vTrail, vLevel, vStem, vDeck;
+void main() {
+  vec3 deck = mix(uCyan, uMagenta, vDeck);
+  vec3 stem = vStem < .5 ? uCyan : vStem < 1.5 ? uWarm : vStem < 2.5 ? uMagenta : uViolet;
+  vec3 c = mix(mix(deck, stem, .22), stem, uExplode * .85);
+  float e = 1. - abs(vSide);
+  float line = smoothstep(.0, .9, e);
+  float glow = .035 + vH * vH * (.16 + .95 * line * line);
+  glow *= .22 + .95 * vLevel;
+  c = c * glow + mix(c, vec3(1., .93, .82), .55) * vTrail * vLevel * vH * (.5 + 1.1 * line);
+  c *= 1. + uPunch * .8;
+  gl_FragColor = vec4(c * uFade, 1.);
+}`;
+
+function grooves(cols: number): THREE.InstancedBufferGeometry {
+  const g = new THREE.InstancedBufferGeometry();
+  const v: number[] = [];
+  const idx: number[] = [];
+  for (let ring = 0; ring < RINGS; ring++)
+    for (let c = 0; c <= cols; c++) {
+      for (const side of [-1, 0, 1]) v.push(c / cols, ring, side);
+      if (c === cols) continue;
+      const a = (ring * (cols + 1) + c) * 3;
+      for (const k of [0, 1]) idx.push(a + k, a + k + 1, a + k + 3, a + k + 1, a + k + 4, a + k + 3);
+    }
+  g.setAttribute("aGroove", new THREE.Float32BufferAttribute(v, 3));
+  // three wants a position attribute; the shader places everything itself.
+  g.setAttribute("position", g.getAttribute("aGroove"));
+  g.setAttribute("aStem", new THREE.InstancedBufferAttribute(new Float32Array([0, 1, 2, 3]), 1));
+  g.setIndex(idx);
+  g.instanceCount = 4;
+  return g;
+}
+
+function label(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const x = c.getContext("2d")!;
+  const ring = (r: number, w: number, col: string, a = 0, b = Math.PI * 2) => {
+    x.beginPath();
+    x.arc(256, 256, r, a, b);
+    x.lineWidth = w;
+    x.strokeStyle = col;
+    x.lineCap = "round";
+    x.stroke();
+  };
+  x.fillStyle = "#15121c";
+  x.arc(256, 256, 254, 0, Math.PI * 2);
+  x.fill();
+  ring(236, 3, "#f5a04b55");
+  ring(196, 30, "#f5a04b", -Math.PI / 2, 0); // the logo's quarter turn
+  x.fillStyle = "#f5a04b";
+  x.beginPath();
+  x.arc(256, 256, 40, 0, Math.PI * 2);
+  x.fill();
+  x.fillStyle = "#f5f2f8";
+  x.textAlign = "center";
+  x.font = "64px 'Bebas Neue'";
+  x.fillText("SELECTA", 256, 184);
+  x.font = "20px 'Space Mono'";
+  x.fillText("133⅓ BPM · 33⅓ RPM", 256, 362);
+  x.fillStyle = "#09070e";
+  x.beginPath();
+  x.arc(256, 256, 10, 0, Math.PI * 2);
+  x.fill();
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+const additive = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide } as const;
+
+export class Scene {
+  readonly look: Look = { unroll: 0, explode: 0, relief: 0.4, cam: [0, 5, 8], at: [0, 0, 0], shift: [0, 0] };
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
+  private composer: EffectComposer;
+  private bloom: UnrealBloomPass;
+  private mat: THREE.ShaderMaterial;
+  private bodies: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
+  private hub: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private needle: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private beats: THREE.Group[] = [];
+  private dust: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  private slow = 0;
+  private dpr = Math.min(1.75, devicePixelRatio || 1);
+  private eye = new THREE.Vector2();
+  private ray = new THREE.Raycaster();
+
+  constructor(canvas: HTMLCanvasElement, songs: [Song, Song], private calm: boolean) {
+    const small = innerWidth < 760;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+    this.renderer.setClearColor("#09070e");
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.scene.fog = new THREE.FogExp2("#09070e", 0.022);
+
+    const env = songs.map((s) => {
+      const t = new THREE.DataTexture(s.env, COLS, BARS, THREE.RGBAFormat);
+      t.wrapS = THREE.RepeatWrapping;
+      t.magFilter = t.minFilter = THREE.LinearFilter;
+      t.needsUpdate = true;
+      return t;
+    });
+    this.mat = new THREE.ShaderMaterial({
+      vertexShader: vertex,
+      fragmentShader: fragment,
+      ...additive,
+      // Brightest wins: summed, 4 stems x 16 grooves burn to white at a low angle.
+      blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+      uniforms: {
+        uEnvA: { value: env[0] }, uEnvB: { value: env[1] },
+        uPos: { value: 0 }, uTime: { value: 0 }, uOffset: { value: 0 }, uMelt: { value: 0 }, uPunch: { value: 0 }, uFade: { value: 0 },
+        uUnroll: { value: 0 }, uExplode: { value: 0 }, uRelief: { value: 0.4 },
+        uDeck: { value: new THREE.Vector2(1, 0) }, uStemsA: { value: new THREE.Vector4(1, 1, 1, 1) }, uStemsB: { value: new THREE.Vector4(1, 1, 1, 1) },
+        uCyan: { value: CYAN }, uMagenta: { value: MAGENTA }, uViolet: { value: VIOLET }, uWarm: { value: WARM },
+      },
+    });
+    const mesh = new THREE.Mesh(grooves(small ? 300 : 600), this.mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 2;
+    this.scene.add(mesh);
+
+    // The vinyl itself: black, with the two bow-tie glints a real one has.
+    const body = new THREE.RingGeometry(0.12, R + 0.08, 160, 1).rotateX(-Math.PI / 2);
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(body, new THREE.ShaderMaterial({
+        transparent: true, side: THREE.DoubleSide, uniforms: { uAlpha: { value: 1 } },
+        vertexShader: `varying vec3 w; void main(){ w = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+        fragmentShader: `uniform float uAlpha; varying vec3 w; void main(){
+          float r = length(w.xz), a = atan(w.z, w.x);
+          float glint = pow(abs(cos(a - .9)), 26.) * .5 + pow(abs(cos(a + .5)), 40.) * .28;
+          float line = .72 + .28 * sin(r * 170.);
+          vec3 c = vec3(.012, .010, .018) + glint * line * vec3(.13, .12, .17) * smoothstep(.9, 1.6, r);
+          c += vec3(.2, .17, .26) * smoothstep(${(R + 0.02).toFixed(2)}, ${(R + 0.07).toFixed(2)}, r);
+          gl_FragColor = vec4(c, uAlpha); }`,
+      }));
+      this.bodies.push(m);
+      this.scene.add(m);
+    }
+    this.hub = new THREE.Mesh(new THREE.CircleGeometry(HUB - 0.09, 72).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: label(), transparent: true, toneMapped: false }));
+    this.hub.renderOrder = 1;
+    this.scene.add(this.hub);
+
+    const beam = (w: number, l: number, color: THREE.Color) => new THREE.Mesh(new THREE.PlaneGeometry(l, w).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, ...additive }));
+    this.needle = beam(0.035, R - HUB + 0.5, WARM.clone().multiplyScalar(2.2));
+    this.sweep = beam(0.09, RINGS * LANE + GAP + 1.4, WARM.clone().multiplyScalar(2));
+    this.scene.add(this.needle, this.sweep);
+
+    // Unrolled: a gate on every beat, per deck, so lateness can be seen.
+    for (const d of [0, 1]) {
+      const g = new THREE.Group();
+      const w = BARS * LANE;
+      for (let k = 0; k <= 4; k++) {
+        const bar = k % 4 === 0;
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, bar ? 0.07 : 0.035).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: (d ? MAGENTA : CYAN).clone(), ...additive }));
+        m.position.set(0, 0.01, (0.5 - k / 4) * LONG);
+        const post = new THREE.Mesh(new THREE.PlaneGeometry(0.035, 2.4), m.material);
+        post.position.set((d ? -1 : 1) * (w / 2 + 0.1), 1.2, m.position.z);
+        g.add(m, post);
+      }
+      g.position.x = (d * 2 - 1) * (w / 2 + GAP / 2);
+      this.beats.push(g);
+      this.scene.add(g);
+    }
+
+    const n = small ? 350 : 900;
+    const p = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) p.set([(Math.random() - 0.5) * 34, Math.random() * 13 - 3, (Math.random() - 0.5) * 34], i * 3);
+    this.dust = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(p, 3)), new THREE.PointsMaterial({ color: "#8f7fc0", size: 1.7, sizeAttenuation: false, ...additive, opacity: 0.55 }));
+    this.scene.add(this.dust);
+
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: small ? 2 : 4 });
+    this.composer = new EffectComposer(this.renderer, target);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.5, 0.3);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+    this.resize();
+  }
+
+  resize() {
+    const [w, h] = [innerWidth, innerHeight];
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(w, h, false);
+    this.composer.setPixelRatio(this.dpr);
+    this.composer.setSize(w, h);
+    this.camera.aspect = w / h;
+  }
+
+  /** Where a pointer touches the record's plane: angle and radius, or null off the vinyl. */
+  touch(x: number, y: number): { angle: number; r: number } | null {
+    if (this.look.unroll > 0.2) return null;
+    this.ray.setFromCamera(new THREE.Vector2((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2), this.camera);
+    const hit = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+    if (!hit) return null;
+    return { angle: Math.atan2(hit.z, hit.x), r: hit.length() };
+  }
+  onVinyl = (r: number) => r < R + 0.15;
+
+  pointer(x: number, y: number) {
+    this.eye.set((x / innerWidth) * 2 - 1, (y / innerHeight) * 2 - 1);
+  }
+  private drift = new THREE.Vector2();
+
+  render(s: { pos: number; offset: number; deck: number[]; stems: number[][]; punch: number; melt: number; time: number; dt: number; fade: number }) {
+    const { look: k } = this;
+    const u = this.mat.uniforms as Record<string, THREE.IUniform>;
+    const set = (n: string, v: number) => (u[n]!.value = v);
+    set("uPos", s.pos);
+    set("uTime", s.time);
+    set("uOffset", s.offset);
+    set("uMelt", s.melt);
+    set("uPunch", this.calm ? 0 : s.punch);
+    set("uFade", s.fade);
+    set("uUnroll", k.unroll);
+    set("uExplode", k.explode);
+    set("uRelief", k.relief);
+    // Levels glide, so a cut on the decks is a quick cross-fade on screen.
+    const glide = 1 - Math.exp(-s.dt * 18);
+    const ease = (v: { getComponent(i: number): number; setComponent(i: number, x: number): unknown }, to: number[]) => to.forEach((x, i) => v.setComponent(i, v.getComponent(i) + (x - v.getComponent(i)) * glide));
+    ease(u.uDeck!.value, s.deck);
+    ease(u.uStemsA!.value, s.stems[0]!);
+    ease(u.uStemsB!.value, s.stems[1]!);
+
+    const flat = Math.max(0, 1 - k.unroll * 3);
+    this.bodies.forEach((m, i) => {
+      m.position.y = (i - 1.5) * k.explode * 1.45 - 0.03;
+      m.material.uniforms.uAlpha!.value = flat * (i === 0 ? 1 - k.explode * 0.35 : k.explode * 0.5) * s.fade;
+      m.visible = flat > 0 && (i === 0 || k.explode > 0.02);
+    });
+    this.hub.position.y = 1.5 * k.explode * 1.45 + 0.01;
+    this.hub.rotation.y = -s.pos * Math.PI * 2;
+    this.hub.material.opacity = flat * s.fade;
+    this.needle.position.set((R + HUB) / 2 + 0.2, 0.02 + 1.5 * k.explode * 1.45, 0);
+    this.needle.material.opacity = flat * s.fade * (0.75 + s.punch * 0.4);
+    const land = Math.max(0, k.unroll * 2 - 1);
+    this.sweep.position.set(0, 0.03, (0.5 - (s.pos % 1)) * LONG);
+    this.sweep.material.opacity = land;
+    this.beats.forEach((g, d) => {
+      g.position.z = -d * s.offset * 0.25 * LONG;
+      g.visible = land > 0;
+      const lit = Math.max(0, 1 - Math.abs(s.offset) * 14);
+      for (const m of g.children as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[]) {
+        m.material.opacity = land * (0.5 + 0.5 * lit);
+        m.material.color.copy(d ? MAGENTA : CYAN).lerp(WARM, lit).multiplyScalar(0.8 + lit * 0.25 + s.punch * 0.8);
+      }
+    });
+    if (!this.calm) this.dust.rotation.y = s.time * 0.012;
+
+    this.drift.lerp(this.calm ? new THREE.Vector2() : this.eye, 1 - Math.exp(-s.dt * 3));
+    const far = Math.max(1, 1.45 / this.camera.aspect) ** 0.75; // narrow screens step back
+    const at = new THREE.Vector3(...k.at);
+    const cam = new THREE.Vector3(...k.cam).sub(at).multiplyScalar(far).add(at);
+    this.camera.position.set(cam.x + this.drift.x * 0.55, cam.y - this.drift.y * 0.35, cam.z);
+    if (!this.calm) this.camera.position.y += s.punch * 0.12;
+    this.camera.lookAt(at);
+    const [w, h] = [innerWidth, innerHeight];
+    this.camera.setViewOffset(w, h, -k.shift[0] * w, -k.shift[1] * h, w, h);
+    this.bloom.strength = 0.42 + (this.calm ? 0 : s.punch * 0.35);
+    this.composer.render(s.dt);
+
+    // Weak GPUs get fewer pixels, not fewer frames.
+    this.slow = s.dt > 0.024 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+    if (this.slow > 40 && this.dpr > 0.8) {
+      this.dpr = Math.max(0.8, this.dpr * 0.8);
+      this.slow = 0;
+      this.resize();
+    }
+  }
+}

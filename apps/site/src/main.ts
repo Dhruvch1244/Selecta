@@ -1,0 +1,336 @@
+import "@fontsource/bebas-neue/latin-400.css";
+import "@fontsource/space-mono/latin-400.css";
+import "@fontsource/space-mono/latin-700.css";
+import "@fontsource-variable/hanken-grotesk/index.css";
+import "./style.css";
+import { type Booth, MOVES, Performer } from "./moves";
+import type { Song } from "./music";
+import type { Look, Scene } from "./scene";
+import SETS from "./sets.json";
+import { Transport } from "./transport";
+
+const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!;
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+
+const transport = new Transport();
+const booth: Booth = { t: transport, deck: [1, 0], stems: [[1, 1, 1, 1], [1, 1, 1, 1]], lead: 0, punch: 0, melt: 0 };
+const performer = new Performer();
+const layers = [1, 1, 1, 1];
+
+// ---------- the camera's cue sheet, one look per section ----------
+
+const LOOKS: Record<string, Look> = {
+  hero: { unroll: 0, explode: 0, relief: 0.42, cam: [0, 5.6, 7.4], at: [0, 0, 0.2], shift: [0.2, -0.02] },
+  ask: { unroll: 0, explode: 0, relief: 0.62, cam: [3.4, 1.5, 5.6], at: [0.4, 0.1, 0], shift: [0.24, 0.05] },
+  grid: { unroll: 1, explode: 0, relief: 0.5, cam: [0, 5.2, 14.5], at: [0, 0.2, 0], shift: [0.17, 0] },
+  stems: { unroll: 0, explode: 1, relief: 0.62, cam: [3.5, 4.4, 10.6], at: [0, 0, 0], shift: [0.22, 0] },
+  moves: { unroll: 0, explode: 0, relief: 0.45, cam: [0, 8.6, 3.6], at: [0, 0, 0.1], shift: [0.23, -0.01] },
+  app: { unroll: 0, explode: 0, relief: 0.5, cam: [-5, 4, 9], at: [0, 0, 0], shift: [0, 0] },
+  get: { unroll: 0, explode: 0, relief: 1.5, cam: [0, 0.75, 8.4], at: [0, 0.55, 0], shift: [0, -0.12] },
+};
+/** How much the picture steps back behind a section's content. */
+const DIM: Record<string, number> = { app: 1, ask: innerWidth <= 760 ? 0.8 : 0.35, get: 0.25 };
+
+const sections = [...document.querySelectorAll<HTMLElement>("[data-scene]")];
+let here = "hero";
+
+function readScroll() {
+  const mid = scrollY + innerHeight / 2;
+  let i = sections.findIndex((s) => mid < s.offsetTop + s.offsetHeight);
+  if (i < 0) i = sections.length - 1;
+  const el = sections[i]!;
+  const next = sections[i + 1];
+  // Travel to the next look over the last half-screen of this section.
+  const left = el.offsetTop + el.offsetHeight - mid;
+  const go = next ? 1 - smooth(0, innerHeight * 0.62, left) : 0;
+  const within = clamp((scrollY - el.offsetTop) / Math.max(1, el.offsetHeight - innerHeight));
+  return { name: el.dataset.scene!, next: next?.dataset.scene, go, within };
+}
+
+function direct(s: ReturnType<typeof readScroll>, look: Look) {
+  const a = LOOKS[s.name]!;
+  const b = s.next ? LOOKS[s.next]! : a;
+  const narrow = innerWidth <= 760;
+  const at = <K extends "cam" | "at" | "shift">(k: K, i: number) => mix(a[k][i as 0]!, b[k][i as 0]!, s.go);
+  look.unroll = mix(a.unroll, b.unroll, s.go);
+  look.explode = mix(a.explode, b.explode, s.go);
+  look.relief = mix(a.relief, b.relief, s.go);
+  look.cam = [at("cam", 0), at("cam", 1), at("cam", 2)];
+  look.at = [at("at", 0), at("at", 1), at("at", 2)];
+  look.shift = narrow ? [0, -0.2] : [at("shift", 0), at("shift", 1)];
+  // Through the beats section the camera flies down the lanes.
+  if (s.name === "grid") {
+    const f = smooth(0.1, 1, s.within) * (1 - s.go);
+    look.cam[1] -= f * 2.1;
+    look.cam[2] -= f * 4.2;
+  }
+  $(".scrim").style.setProperty("--dim", mix(DIM[s.name] ?? 0, DIM[s.next ?? s.name] ?? 0, s.go).toFixed(3));
+}
+
+/** What plays where: deck B's lateness, who's on air, which stems. */
+function mixFor(s: ReturnType<typeof readScroll>) {
+  const name = s.go > 0.5 && s.next ? s.next : s.name;
+  if (name !== here) {
+    performer.stop(booth);
+    here = name;
+    if (name === "stems" || name === "get") booth.lead = 1;
+    else if (name !== "moves") booth.lead = 0;
+    booth.deck = booth.lead ? [0, 1] : [1, 0];
+    booth.stems = [[1, 1, 1, 1], [1, 1, 1, 1]];
+  }
+  let late = 0;
+  if (name === "grid") {
+    const w = s.name === "grid" ? s.within : 0;
+    late = mix(0.37, 0, smooth(0.18, 0.72, w));
+    if (late < 0.004) late = 0;
+    // B fades up late; once locked, the basslines swap.
+    const in_ = 0.35 + 0.65 * smooth(0.02, 0.2, w);
+    const swap = smooth(0.78, 0.95, w);
+    booth.deck = [1 - 0.15 * swap, in_];
+    booth.stems = [[1, 1 - swap, 1, 1 - swap], [1, swap, 0.4 + 0.6 * swap, 0]];
+  } else if (name === "stems") booth.stems[1] = [...layers];
+  else if (name === "get") booth.deck = [0.55, 1];
+  if (transport.offset > 0 && late === 0 && name === "grid") booth.punch = 1.2;
+  transport.setOffset(late);
+}
+
+// ---------- page furniture ----------
+
+const LABELS: Record<string, string> = { start: "opens", bassswap: "bass swap", double_drop: "double drop", echo_out: "echo out", chop_in: "chop in", roll_in: "roll in", tape_stop: "tape stop", loop_roll: "loop roll" };
+function showSet(i: number) {
+  const s = SETS[i]!;
+  document.querySelectorAll("#prompts button").forEach((b, k) => b.setAttribute("aria-pressed", String(k === i)));
+  const box = $("#set");
+  box.replaceChildren();
+  const add = (parent: HTMLElement, tag: string, text = "", cls = "") => {
+    const e = document.createElement(tag);
+    e.textContent = text;
+    if (cls) e.className = cls;
+    parent.append(e);
+    return e;
+  };
+  add(box, "h3", s.title);
+  add(box, "p", `${s.tracks.length} songs, ${Math.round(s.seconds / 60)} minutes`, "sum");
+  const lane = add(box, "div", "", "lane");
+  lane.setAttribute("aria-hidden", "true");
+  s.tracks.forEach((t, k) => {
+    const e = add(lane, "i");
+    e.style.cssText = `--s:${t.sec};--e:${(0.25 + t.energy * 0.7).toFixed(2)};--i:${k};--c:var(--${k % 2 ? "magenta" : "cyan"})`;
+  });
+  const list = add(box, "ol");
+  for (const t of s.tracks.slice(0, 5)) {
+    const li = add(list, "li");
+    const name = add(li, "div", `${t.title} `);
+    add(name, "span", t.artist);
+    add(li, "code", `${t.bpm} BPM`);
+    add(li, "em", LABELS[t.move] ?? t.move);
+  }
+  if (s.tracks.length > 5) add(list, "li", `and ${s.tracks.length - 5} more`);
+  booth.punch = 0.8;
+}
+SETS.forEach((s, i) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = s.prompt;
+  b.onclick = () => showSet(i);
+  $("#prompts").append(b);
+});
+showSet(0);
+
+(["Drums:cyan", "Bass:warm", "Synths:magenta", "Voice:violet"] as const).forEach((d, i) => {
+  const [name, colour] = d.split(":") as [string, string];
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = name;
+  b.style.setProperty("--c", `var(--${colour})`);
+  b.setAttribute("aria-pressed", "true");
+  b.onclick = () => {
+    layers[i] = layers[i] ? 0 : 1;
+    b.setAttribute("aria-pressed", String(!!layers[i]));
+  };
+  $("#layers").append(b);
+});
+
+const pads = MOVES.map((m, i) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  const k = document.createElement("kbd");
+  k.textContent = String(i + 1);
+  b.append(k, m.name);
+  b.onclick = () => hit(i);
+  $("#pads").append(b);
+  return b;
+});
+function hit(i: number) {
+  performer.play(booth, i);
+  $("#what").textContent = MOVES[i]!.what;
+}
+addEventListener("keydown", (e) => {
+  const i = Number(e.key) - 1;
+  if (here !== "moves" || e.ctrlKey || e.metaKey || e.altKey || !MOVES[i]) return;
+  hit(i);
+});
+
+const soundButtons = document.querySelectorAll<HTMLButtonElement>("[data-sound]");
+async function toggleSound() {
+  try {
+    await transport.setSound(!transport.sound);
+  } catch {
+    transport.sound = false;
+  }
+  const on = transport.sound;
+  const main = $<HTMLButtonElement>(".booth .play");
+  main.setAttribute("aria-pressed", String(on));
+  main.querySelector("span")!.textContent = on ? "Sound on" : "Sound off";
+  $(".hero [data-sound]").textContent = on ? "Stop the record" : "Play this record";
+}
+soundButtons.forEach((b) => {
+  b.disabled = true;
+  b.onclick = () => void toggleSound();
+});
+
+// Link straight to the newest installers; the release page is the fallback.
+const os = /android|iphone|ipad/i.test(navigator.userAgent) ? "" : /win/i.test(navigator.userAgent) ? "exe" : /mac/i.test(navigator.userAgent) ? "dmg" : /linux|x11/i.test(navigator.userAgent) ? "AppImage" : "";
+const osName: Record<string, string> = { exe: "Windows", dmg: "macOS", AppImage: "Linux" };
+if (os) {
+  $("#dl").textContent = `Download for ${osName[os]}`;
+  $(`[data-file="${os}"]`).classList.add("mine");
+}
+void fetch("https://api.github.com/repos/Dhruvch1244/Selecta/releases/latest")
+  .then((r) => (r.ok ? r.json() : null))
+  .then((r: { assets?: { name: string; size: number; browser_download_url: string }[] } | null) => {
+    for (const a of r?.assets ?? []) {
+      const ext = a.name.split(".").pop()!;
+      const link = document.querySelector<HTMLAnchorElement>(`[data-file="${ext}"]`);
+      if (!link || !a.browser_download_url.startsWith("https://github.com/")) continue;
+      link.href = a.browser_download_url;
+      link.querySelector("span")!.textContent += `, ${Math.round(a.size / 1048576)} MB`;
+      if (ext === os) $<HTMLAnchorElement>("#dl").href = a.browser_download_url;
+    }
+  })
+  .catch(() => {});
+
+// ---------- scratching ----------
+
+function scratching(canvas: HTMLCanvasElement, scene: Scene) {
+  let held: { angle: number; t: number } | null = null;
+  let let_go = 0;
+  canvas.addEventListener("pointerdown", (e) => {
+    const p = scene.touch(e.clientX, e.clientY);
+    if (!p || !scene.onVinyl(p.r)) return;
+    performer.stop(booth);
+    held = { angle: p.angle, t: e.timeStamp };
+    canvas.setPointerCapture(e.pointerId);
+    transport.setRate(0, 0.01);
+    $("[data-hint]").classList.add("done");
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!held) {
+      const p = e.pointerType === "mouse" ? scene.touch(e.clientX, e.clientY) : null;
+      canvas.style.cursor = p && scene.onVinyl(p.r) ? "grab" : "";
+      return;
+    }
+    canvas.style.cursor = "grabbing";
+    const p = scene.touch(e.clientX, e.clientY);
+    const dt = (e.timeStamp - held.t) / 1000;
+    if (!p || dt < 0.004) return;
+    let d = p.angle - held.angle;
+    d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
+    // One turn is one bar, 1.8 s: the hand's speed as a playback rate.
+    transport.setRate(clamp((d / (2 * Math.PI)) * (1.8 / dt), -9, 9), 0.01);
+    held = { angle: p.angle, t: e.timeStamp };
+    clearTimeout(let_go);
+    let_go = window.setTimeout(() => held && transport.setRate(0, 0.01), 60);
+  });
+  const release = () => {
+    if (!held) return;
+    held = null;
+    clearTimeout(let_go);
+    canvas.style.cursor = "";
+    transport.setRate(1, 0.0006);
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+}
+
+// ---------- go ----------
+
+const compose = new Promise<[Song, Song]>((ok, no) => {
+  const w = new Worker(new URL("./synth.worker.ts", import.meta.url), { type: "module" });
+  w.onmessage = (e: MessageEvent<[Song, Song]>) => {
+    ok(e.data);
+    w.terminate();
+  };
+  w.onerror = no;
+});
+
+async function start() {
+  const [songs, { Scene }] = await Promise.all([compose, import("./scene"), document.fonts.load("20px 'Bebas Neue'"), document.fonts.load("20px 'Space Mono'")]);
+  transport.songs = songs;
+  soundButtons.forEach((b) => (b.disabled = false));
+  let scene: Scene | null = null;
+  try {
+    scene = new Scene($<HTMLCanvasElement>("#stage"), songs, calm.matches);
+    scratching($<HTMLCanvasElement>("#stage"), scene);
+  } catch {
+    // No WebGL: the page, the pads and the sound all work without the picture.
+    document.documentElement.classList.add("still");
+  }
+  addEventListener("resize", () => scene?.resize());
+  addEventListener("pointermove", (e) => e.pointerType === "mouse" && scene?.pointer(e.clientX, e.clientY), { passive: true });
+
+  const bar = $("#bar");
+  const cross = $("#cross");
+  const late = $("#late");
+  const lateText = late.querySelector("b")!;
+  const tilt = $(".tilt");
+  const text = (e: HTMLElement, v: string) => e.textContent !== v && (e.textContent = v);
+  let last = performance.now();
+  let fade = 0;
+  let shownMelt = 0;
+  let xf = 0;
+  const from = last;
+  const frame = (now: number) => {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    const s = readScroll();
+    mixFor(s);
+    performer.advance(dt);
+    transport.setGains([...booth.stems[0].map((g) => g * booth.deck[0]), ...booth.stems[1].map((g) => g * booth.deck[1])]);
+    // Someone who asked for less motion gets a still record, until they play it.
+    if (!calm.matches || transport.sound || performer.active >= 0) transport.advance(dt);
+    booth.punch *= Math.exp(-dt * 4.2);
+    shownMelt += (booth.melt - shownMelt) * (1 - Math.exp(-dt * 2.2));
+    fade = Math.min(1, fade + dt / 0.9);
+
+    pads.forEach((b, i) => b.classList.toggle("on", performer.active === i));
+    text(bar, `${Math.floor(transport.pos) + 1}.${Math.floor((transport.pos % 1) * 4) + 1}`);
+    const to = booth.deck[1] / Math.max(0.01, booth.deck[0] + booth.deck[1]);
+    xf += (to - xf) * (1 - Math.exp(-dt * 12));
+    cross.style.transform = `translateX(${(xf * (cross.parentElement!.clientWidth || 0)).toFixed(1)}px)`;
+    const ms = Math.round(transport.offset * 450);
+    text(lateText, ms ? `${ms} ms late` : "Locked");
+    late.classList.toggle("locked", !ms);
+    if (here === "app") {
+      const r = tilt.parentElement!.getBoundingClientRect();
+      const up = calm.matches ? 1 : clamp(1 - (r.top - innerHeight * 0.25) / (innerHeight * 0.75));
+      tilt.style.setProperty("--rx", `${((1 - up) * 26).toFixed(2)}deg`);
+      tilt.style.setProperty("--sc", (0.9 + up * 0.1).toFixed(3));
+    }
+    if (scene) {
+      direct(s, scene.look);
+      scene.render({ pos: transport.pos, offset: transport.offset, deck: booth.deck, stems: booth.stems, punch: booth.punch, melt: shownMelt, time: (now - from) / 1000, dt, fade });
+    }
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+void start();
+
+if (import.meta.env.DEV) Object.assign(window, { booth, performer, transport });

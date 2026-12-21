@@ -2,7 +2,7 @@
   "name": "selecta",
   "private": true,
   "type": "module",
-  "workspaces": ["apps/ui", "apps/desktop", "packages/engine", "packages/protocol"],
+  "workspaces": ["apps/ui", "apps/desktop", "apps/site", "packages/engine", "packages/protocol"],
   "scripts": {
     "dev": "npm run tauri -w @selecta/desktop -- dev",
     "build": "npm run tauri -w @selecta/desktop -- build",
