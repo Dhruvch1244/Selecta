@@ -24,6 +24,24 @@ export interface LoadedTrack {
   /** 2 channels, or 4 for a stem track (instrumental L/R, vocals L/R; see stems.ts). */
   buffer: AudioBuffer;
   analysis: Analysis;
+  /** Loudness of the vocal stem alone (LUFS, before trim), for the isolation lift. */
+  voxLufs?: number;
+}
+
+/**
+ * Where a vocal on its own should sit (LUFS, after the track's trim): a
+ * hair under the beds it's sung over. A stem's vocal alone is several dB
+ * under its full mix, so rap vocals in acapella builds, bootlegs or a VOX
+ * solo were buried under the other deck's beat.
+ */
+export const VOCAL_ALONE_LUFS = -12;
+/** The isolation lift never adds more than this. */
+export const MAX_VOX_LIFT_DB = 9;
+
+/** dB the vocal stem is lifted by when the instrumental is muted. */
+export function voxLiftDb(voxLufs: number | undefined, gainDb: number): number {
+  if (voxLufs === undefined || !Number.isFinite(voxLufs) || voxLufs < -60) return 0;
+  return Math.max(0, Math.min(MAX_VOX_LIFT_DB, VOCAL_ALONE_LUFS - (voxLufs + gainDb)));
 }
 
 export type Stem = "vox" | "inst";
@@ -50,6 +68,16 @@ export class Deck {
   private readonly trimNode: GainNode;
   /** Stem gains (linear). On a 2-channel track `inst` is the whole track and `vox` has nothing to do. */
   private readonly stem: Record<Stem, GainNode>;
+  /**
+   * The isolation lift: the vocal stem's gain is `lift` when the
+   * instrumental is muted and 1 when it plays, following the instrumental's
+   * level continuously. Its intrinsic value is the lift, and
+   * (1 - lift) x instrumental level is added through `instProbe`, a second
+   * param that every instrumental change is mirrored onto.
+   */
+  private readonly voxIso: GainNode;
+  private readonly instProbe: GainNode;
+  private readonly isoScale: GainNode;
   /** Isolator band gains (linear; 0 = full kill). */
   private readonly eq: Record<Band, GainNode>;
   private readonly eqIn: GainNode;
@@ -136,7 +164,14 @@ export class Deck {
     split4.connect(voxM, 2, 0);
     split4.connect(voxM, 3, 1);
     instM.connect(this.stem.inst).connect(this.trimNode);
-    voxM.connect(this.stem.vox).connect(this.trimNode);
+    this.voxIso = ctx.createGain();
+    this.instProbe = ctx.createGain();
+    this.isoScale = ctx.createGain();
+    this.isoScale.gain.value = 0;
+    const one = ctx.createConstantSource();
+    one.connect(this.instProbe).connect(this.isoScale).connect(this.voxIso.gain);
+    one.start();
+    voxM.connect(this.stem.vox).connect(this.voxIso).connect(this.trimNode);
     this.vca.channelCountMode = "explicit";
     this.vca.channelCount = 4;
     this.vca.channelInterpretation = "discrete";
@@ -222,6 +257,9 @@ export class Deck {
       track = { ...track, buffer: st };
     }
     this.track = track;
+    const lift = Math.pow(10, voxLiftDb(track.voxLufs, track.analysis.gainDb) / 20);
+    this.voxIso.gain.value = lift;
+    this.isoScale.gain.value = 1 - lift;
     this.rev = null;
     this.busyUntil = 0;
     this.ov = null;
@@ -325,7 +363,29 @@ export class Deck {
   }
   /** Stem level 0..1 (a kill is 0). */
   setStem(stem: Stem, v: number): void {
-    this.stem[stem].gain.setTargetAtTime(v, this.ctx.currentTime, 0.008);
+    for (const p of this.stemParams(stem)) p.setTargetAtTime(v, this.ctx.currentTime, 0.008);
+  }
+  /** A stem's gain, plus the isolation probe that mirrors the instrumental (see `voxIso`). */
+  private stemParams(stem: Stem): AudioParam[] {
+    return stem === "inst" ? [this.stem.inst.gain, this.instProbe.gain] : [this.stem.vox.gain];
+  }
+  /**
+   * What the mixer is really doing right now, automation included, in the
+   * knobs' units: EQ in dB (kill reads as EQ_KILL_DB), filter -1..1, fader
+   * 0..1. A set automates the params directly; the console draws these.
+   */
+  mixView(): { high: number; mid: number; low: number; filter: number; fader: number } {
+    const db = (g: number) => (g <= 1e-4 ? EQ_KILL_DB : Math.max(EQ_KILL_DB, 20 * Math.log10(g)));
+    const lp = this.filterLp.frequency.value;
+    const hp = this.filterHp.frequency.value;
+    const filter = lp < 21000 ? -Math.log(lp / 22000) / Math.log(250 / 22000) : hp > 11 ? Math.log(hp / 10) / Math.log(6000 / 10) : 0;
+    return {
+      high: db(this.eq.high.gain.value),
+      mid: db(this.eq.mid.gain.value),
+      low: db(this.eq.low.gain.value),
+      filter: Math.max(-1, Math.min(1, filter)),
+      fader: Math.pow(Math.max(0, this.fader.gain.value), 1 / 1.6),
+    };
   }
   stemLevel(stem: Stem): number {
     return this.stem[stem].gain.value;
@@ -578,7 +638,7 @@ export class Deck {
     this.filterLp.frequency.setValueAtTime(22000, at);
     this.fader.gain.cancelScheduledValues(at);
     this.fader.gain.setValueAtTime(1, at);
-    for (const g of [this.stem.vox.gain, this.stem.inst.gain]) {
+    for (const g of [this.stem.vox.gain, this.stem.inst.gain, this.instProbe.gain]) {
       g.cancelScheduledValues(at);
       g.setValueAtTime(1, at);
     }
@@ -612,6 +672,7 @@ export class Deck {
     glide(this.filterLp.frequency, 22000, true);
     glide(this.stem.vox.gain, 1);
     glide(this.stem.inst.gain, 1);
+    glide(this.instProbe.gain, 1);
     hold(this.fader.gain);
     if (opts.fadeOutBy !== undefined) this.fader.gain.linearRampToValueAtTime(0, Math.max(t + 0.01, opts.fadeOutBy));
     else if (len <= 0) this.fader.gain.setValueAtTime(1, t + 0.001);
@@ -621,17 +682,19 @@ export class Deck {
   /** Apply scheduled moves from a transition schedule (see schedule.ts). */
   automate(moves: Move[]): void {
     for (const m of [...moves].sort((a, b) => a.at - b.at)) {
-      const p = this.param(m.target);
       const at = Math.max(m.at, this.ctx.currentTime);
       // EQ moves are written in dB (schedule.ts); the isolator bands take linear gain.
       const v = m.target === "low" || m.target === "mid" || m.target === "high" ? dbToGain(m.value) : m.value;
-      // A ramp starts from the previous event; schedules always place an
-      // explicit step at the ramp's start. (Re-anchoring at `p.value` here used
-      // to override that step with the value in force *now*, which silently
-      // turned every incoming fade-in into "start at full volume".)
-      if (m.until === undefined) p.setValueAtTime(v, at);
-      else if (m.target === "hp" || m.target === "lp") p.exponentialRampToValueAtTime(Math.max(10, v), Math.max(at + 0.001, m.until));
-      else p.linearRampToValueAtTime(v, Math.max(at + 0.001, m.until));
+      // The instrumental's moves also drive the vocal's isolation lift.
+      for (const p of m.target === "inst" ? this.stemParams("inst") : [this.param(m.target)]) {
+        // A ramp starts from the previous event; schedules always place an
+        // explicit step at the ramp's start. (Re-anchoring at `p.value` here used
+        // to override that step with the value in force *now*, which silently
+        // turned every incoming fade-in into "start at full volume".)
+        if (m.until === undefined) p.setValueAtTime(v, at);
+        else if (m.target === "hp" || m.target === "lp") p.exponentialRampToValueAtTime(Math.max(10, v), Math.max(at + 0.001, m.until));
+        else p.linearRampToValueAtTime(v, Math.max(at + 0.001, m.until));
+      }
     }
   }
 

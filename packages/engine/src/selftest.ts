@@ -4,7 +4,7 @@
 // Run in a dev build: `await selectaSelfTest()` in the console (or via CDP).
 
 import type { Analysis } from "@selecta/protocol";
-import { Deck, type Band } from "./deck";
+import { Deck, type Band, VOCAL_ALONE_LUFS } from "./deck";
 import { loadLimiter } from "./engine";
 import { fire } from "./fx";
 import { shiftPitch } from "./keylock";
@@ -220,7 +220,7 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   }
 
   // Stems: a 4-channel deck plays instrumental + vocals; each kill removes its half.
-  const stem = async (kill?: "vox" | "inst") => {
+  const stem = async (kill?: "vox" | "inst", voxLufs?: number, auto = false) => {
     const ctx = new OfflineAudioContext(2, SR, SR);
     const b = ctx.createBuffer(4, SR, SR);
     for (let c = 0; c < 4; c++) {
@@ -228,8 +228,9 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       for (let i = 0; i < SR; i++) d[i] = (c < 2 ? 0.5 : 0.25) * Math.sin((2 * Math.PI * 440 * i) / SR);
     }
     const deck = new Deck(ctx, "A", ctx.destination);
-    deck.load({ id: "s", artist: "", title: "", buffer: b, analysis: fakeAnalysis(1) });
-    if (kill) deck.setStem(kill, 0);
+    deck.load({ id: "s", artist: "", title: "", buffer: b, analysis: fakeAnalysis(1), ...(voxLufs !== undefined ? { voxLufs } : {}) });
+    if (kill && auto) deck.automate([{ side: "in", target: kill, at: 0, value: 0 }]);
+    else if (kill) deck.setStem(kill, 0);
     deck.play(0, 0);
     return rms(await ctx.startRendering()) * Math.SQRT2;
   };
@@ -296,6 +297,15 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     add("layer loop on the host grid, 40 beats (max ms off)", worst, n > 35 && worst < 1, "< 1 ms");
   }
   add("stem kills: both / vox off / inst off (amplitude)", both, stemOk, `0.75 / 0.50 / 0.25, got ${both.toFixed(2)} / ${noVox.toFixed(2)} / ${noInst.toFixed(2)}`);
+  // Isolation lift: a vocal 6 dB under VOCAL_ALONE_LUFS comes up 6 dB when
+  // the instrumental is muted (by hand or by a set's automation), and not at
+  // all while the instrumental plays.
+  {
+    const quiet = VOCAL_ALONE_LUFS - 6 - fakeAnalysis(1).gainDb;
+    const [full, solo, soloAuto] = [await stem(undefined, quiet), await stem("inst", quiet), await stem("inst", quiet, true)];
+    const want = 0.25 * Math.pow(10, 6 / 20);
+    add("isolated vocal lift: full / VOX solo / automated (amplitude)", solo, Math.abs(full - 0.75) < 0.02 && Math.abs(solo - want) < 0.02 && Math.abs(soloAuto - want) < 0.02, `0.75 / ${want.toFixed(2)} / ${want.toFixed(2)}, got ${full.toFixed(2)} / ${solo.toFixed(2)} / ${soloAuto.toFixed(2)}`);
+  }
   return r;
 }
 

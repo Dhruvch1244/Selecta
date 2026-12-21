@@ -148,6 +148,9 @@ const FAMILIES: &[Family] = &[
         target: FxTarget::Deck,
         label: "Gate",
     },
+    // The DJ's bass cut: low EQ killed for the last beat(s) before a drop,
+    // slammed back on the one (moves the deck's own Low knob).
+    Family { family: "bass_cut", params: &["1", "2"], category: "filter", beats: |p| frac(p), target: FxTarget::Deck, label: "Bass Cut" },
     Family { family: "flanger", params: &["slow", "jet"], category: "mod", beats: |_| 8.0, target: FxTarget::Deck, label: "Flanger" },
     Family { family: "phaser", params: &["slow", "fast"], category: "mod", beats: |_| 8.0, target: FxTarget::Deck, label: "Phaser" },
     Family { family: "crush", params: &["8", "4"], category: "dist", beats: |_| 4.0, target: FxTarget::Deck, label: "Bitcrush" },
@@ -277,6 +280,18 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 }
                 taken.push((start, d));
             }
+        } else if rng.next_f64() < 0.45 + 0.35 * chaos {
+            // No build stack here (its high-pass already takes the bass
+            // away): kill the low on the last beat (two at higher chaos) and
+            // slam it back on the drop, as a DJ does with the Low knob.
+            let id = if chaos > 0.6 { "bass_cut:2" } else { "bass_cut:1" };
+            if let Some(x) = def(id) {
+                let at = d - x.beats / 4.0;
+                if at >= lo && free(&taken, at, d) {
+                    cues.push(FxCue { bar: at, fx: id.into(), beats: x.beats, reason: format!("Bass cut into the drop at bar {d}") });
+                    taken.push((at, d));
+                }
+            }
         }
         // Hit the one, but not every drop and never twice in a row.
         if !last_hit && rng.next_f64() < 0.25 + 0.6 * chaos {
@@ -350,14 +365,14 @@ mod tests {
     #[test]
     fn director_builds_into_drops_and_keeps_transitions_clean() {
         let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
-        let mut rng = Rng::new(9);
-        let cues = direct(&a, Some("dnb"), 0, 110, 0.9, &mut rng);
-        assert!(!cues.is_empty());
-        let builds: Vec<&FxCue> = cues.iter().filter(|c| c.reason.starts_with("Build")).collect();
-        assert!(!builds.is_empty(), "high chaos should build into a drop: {cues:?}");
-        for c in builds {
-            assert!(a.drops.iter().any(|&d| (c.bar + c.beats / 4.0 - d as f64).abs() < 1e-9), "build must end exactly on a drop: {c:?}");
+        // High chaos builds into drops on most seeds; builds and bass cuts always end on one.
+        let runs: Vec<Vec<FxCue>> = (1..9).map(|seed| direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed))).collect();
+        assert!(runs.iter().filter(|c| c.iter().any(|c| c.reason.starts_with("Build"))).count() >= 4, "high chaos should build into drops");
+        for c in runs.iter().flatten().filter(|c| c.reason.starts_with("Build") || c.reason.starts_with("Bass cut")) {
+            assert!(a.drops.iter().any(|&d| (c.bar + c.beats / 4.0 - d as f64).abs() < 1e-9), "must end exactly on a drop: {c:?}");
         }
+        let cues = runs.into_iter().next().unwrap();
+        assert!(!cues.is_empty());
         for c in cues.iter().filter(|c| c.reason.starts_with("Fill") || c.reason.starts_with("Colour")) {
             assert!(
                 !a.drops.iter().any(|&d| c.bar < d as f64 + 8.0 && c.bar + c.beats / 4.0 > d as f64),
