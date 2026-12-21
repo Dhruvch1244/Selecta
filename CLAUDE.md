@@ -132,6 +132,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   the low jump and mid knock on the beat with those a half and quarter later;
   `undot_tempo` catches beats 1.5x too long (175 BPM read as 117). Check
   grid changes against an independent beat tracker, not only the kicks.
+- **A track can switch tempo for good** (138 -> 174 BPM halfway; 3 of 125
+  real tracks): `Analysis.change` holds the second grid. Never write
+  `downbeat0 + bar * 4 * beat`: use `bar_time`/`bpm_at`/`bpm_over` in Rust and
+  `gridOf` + `posOfBar`/`beatAtBar`/`deck.beatSec(bar)` in the engine. No move,
+  ride, loop or effect may span the switch. It is located by each part's own
+  rhythm, not by onsets on the beat (that put it 15 s early).
 - **Headless test browsers must be muted:** start Chrome with `--mute-audio`
   (or route it to a null sink). An unmuted CDP test once played whole test sets
   through the user's Bluetooth speaker.

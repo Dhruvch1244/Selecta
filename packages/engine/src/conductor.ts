@@ -9,7 +9,7 @@
 import type { Layer, SetPlan, SetTrack } from "@selecta/protocol";
 import { type Deck, type DeckId, EQ_KILL_DB, type LayerDeckId, type LoadedTrack } from "./deck";
 import type { Engine } from "./engine";
-import { barOfPos, matchRate, posOfBar } from "./grid";
+import { barOfPos, beatAtBar, gridOf, matchRate, posOfBar } from "./grid";
 import { inRamp, rateAtBar } from "./ramp";
 import { fire, type FxContext } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
@@ -242,7 +242,7 @@ export class Conductor {
     if (!inn.grid || !out.grid) return false;
     if (now < p.sched.startIn) return false; // cut-style move about to land, or not started
     if (inn.busyUntil > now && inn.busyUntil !== Infinity) return false; // hook loop until its drop
-    const beat = inn.grid.beat / inn.rate;
+    const beat = inn.beatSec(inn.bar(now));
     const at = Math.max(now + 0.12, inn.timeOfBar(Math.ceil(inn.bar(now + 0.12))));
     if (at >= p.sched.outEndsAt - beat) return false;
     p.rushed = true;
@@ -287,7 +287,7 @@ export class Conductor {
    * happens a whole track ahead. Any failure plays the original instead.
    */
   private async keylocked(t: SetTrack, track: LoadedTrack): Promise<LoadedTrack> {
-    const g = { beat: track.analysis.beat, downbeat0: track.analysis.downbeat0 };
+    const g = gridOf(track.analysis);
     // A tempo ride gets the pitch that follows it, so the key holds while the tempo moves.
     const semis = t.ramp ? (sec: number) => keylockSemitones(rateAtBar(t, barOfPos(g, sec)), t.keyShift ?? 0) : keylockSemitones(t.rate, t.keyShift ?? 0);
     if (!this.keylock || (typeof semis === "number" && Math.abs(semis) < 0.01)) return track;
@@ -306,9 +306,9 @@ export class Conductor {
   private prepareBuild(t: SetTrack, track: LoadedTrack): void {
     const { loopFrom, loopBars, swapAt, enterAt } = t.trans;
     if (loopFrom == null || !loopBars || swapAt == null) return;
-    const g = { beat: track.analysis.beat, downbeat0: track.analysis.downbeat0 };
+    const g = gridOf(track.analysis);
     const bars = swapAt - enterAt;
-    const buffer = chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), g.beat, "build", bars);
+    const buffer = chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars);
     if (buffer) this.buildAudio.set(t, { bars, buffer });
   }
 
@@ -338,7 +338,7 @@ export class Conductor {
    * track at the wrong pitch is a clash, not a tempo change.
    */
   private async renderLayer(host: SetTrack, l: Layer, src: LoadedTrack): Promise<LayerAudio | null> {
-    const g = { beat: src.analysis.beat, downbeat0: src.analysis.downbeat0 };
+    const g = gridOf(src.analysis);
     const a0 = posOfBar(g, l.srcBar);
     const len = posOfBar(g, l.srcBar + l.srcBars) - a0;
     const b = src.buffer;
@@ -350,8 +350,10 @@ export class Conductor {
     const part = new AudioBuffer({ numberOfChannels: b.numberOfChannels, length: s1 - s0, sampleRate: b.sampleRate });
     for (let c = 0; c < b.numberOfChannels; c++) part.copyToChannel(b.getChannelData(c).subarray(s0, s1), c);
     // The host's rate where the loop plays (a loop over the mix comes after its tempo ride).
-    const hostBeat = 60 / (host.bpm * rateAtBar(host, l.fromBar));
-    const rate = src.analysis.beat / (l.beatRatio * hostBeat);
+    const hostBpm = host.change && l.fromBar >= host.change.bar ? 60 / host.change.beat : host.bpm;
+    const hostBeat = 60 / (hostBpm * rateAtBar(host, l.fromBar));
+    const srcBeat = beatAtBar(g, l.srcBar);
+    const rate = srcBeat / (l.beatRatio * hostBeat);
     const shifted = await shiftPitch(part, keylockSemitones(rate, l.keyShift));
     const a = a0 - s0 / b.sampleRate;
     // The loop as its own seamless buffer (crossfaded wrap, see loop.ts),
@@ -359,7 +361,7 @@ export class Conductor {
     // A vocal is chopped instead: one hook word in a rhythm. No clear hook
     // word, no layer: a mumble looped over a drop is only clutter.
     const vocal = l.part === "vocal";
-    const beat = g.beat / l.beatRatio; // a host beat, in source seconds
+    const beat = srcBeat / l.beatRatio; // a host beat, in source seconds
     const style: ChopStyle = Math.floor(l.fromBar / 8) % 2 ? "bounce" : "call";
     const buffer = vocal ? chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS) : loopBuffer(this.engine.ctx, shifted, a, len);
     if (!buffer) return null;
@@ -372,7 +374,7 @@ export class Conductor {
       if (v.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - v.lufs, 2 - v.peakDb));
     }
     // (Leveled here already: no isolation lift on top.)
-    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, downbeat0: 0, gainDb } }, a: 0, len: vocal ? CHOP_BARS * 4 * beat : len };
+    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, beat: srcBeat, bpm: 60 / srcBeat, downbeat0: 0, change: null, gainDb } }, a: 0, len: vocal ? CHOP_BARS * 4 * beat : len };
   }
 
   /**
@@ -388,7 +390,7 @@ export class Conductor {
     if (!d || !host.grid || t1 <= t0) return;
     if (l.part === "vocal" && audio.track.buffer.numberOfChannels < 4) return;
     this.layerBusy.set(d, t1 + 0.05);
-    const hostBeat = host.grid.beat / host.rate;
+    const hostBeat = host.beatSec(l.fromBar);
     d.load(audio.track);
     this.layerTracks.add(audio.track);
     d.resetMix(now);
@@ -611,13 +613,14 @@ export class Conductor {
     if (beatmatched) {
       // Recomputed live from what the outgoing deck is really doing; beyond
       // +-10% (no keylock yet) the pitch shift is ugly, so cut instead.
-      const r = matchRate(out.bpm, track.analysis.bpm, 0.1);
+      // (The tempos where the move happens: either track may switch tempo elsewhere.)
+      const r = matchRate(60 / out.beatSec(trans.fromBar), 60 / beatAtBar(gridOf(track.analysis), next.inBar), 0.1);
       if (r === null) {
         const end = trans.fromBar + Math.max(1, trans.len);
         trans = { ...trans, kind: "echo_out", fromBar: end - 1, len: 1, enterAt: end, echoDiv: 0.25 };
       } else rate = r;
     }
-    const sched = scheduleTransition(trans, (b) => out.timeOfBar(b), (4 * out.grid!.beat) / out.rate);
+    const sched = scheduleTransition(trans, (b) => out.timeOfBar(b), 4 * out.beatSec(trans.fromBar));
     inn.load(track);
     inn.resetMix();
     inn.setRate(rate);
@@ -625,7 +628,7 @@ export class Conductor {
     inn.automate(sched.moves.filter((m) => m.side === "in"));
     if (sched.echo) out.echo(sched.echo.at, sched.echo.until, sched.echo.delaySec);
     if (sched.exitFx) {
-      const beat = out.grid!.beat / out.rate;
+      const beat = out.beatSec(trans.fromBar);
       fire(this.fx, sched.exitFx.id, { deck: out, at: sched.exitFx.at, beats: (sched.exitFx.until - sched.exitFx.at) / beat });
     }
     const g = inn.grid!;
@@ -682,7 +685,7 @@ export class Conductor {
    * FX director's builds into drops.
    */
   private buildInto(out: Deck, swap: number): void {
-    const barSec = (4 * out.grid!.beat) / out.rate;
+    const barSec = 4 * out.beatSec(out.bar(swap) - 0.5);
     const now = this.engine.ctx.currentTime;
     const bars = swap - now > 8 * barSec + 0.05 ? 8 : swap - now > 4 * barSec + 0.05 ? 4 : 0;
     if (bars) fire(this.fx, `riser:${bars}`, { deck: out, at: swap - bars * barSec, beats: bars * 4 });
@@ -693,7 +696,7 @@ export class Conductor {
   private finish(deck: Deck, cur: SetTrack): void {
     this.ending = true;
     const end = deck.timeOfBar(cur.outBar);
-    const barSec = (4 * deck.grid!.beat) / deck.rate;
+    const barSec = 4 * deck.beatSec(cur.outBar - 1);
     deck.automate([
       { side: "out", target: "fader", at: end - 4 * barSec, value: 1 },
       { side: "out", target: "fader", at: end - 4 * barSec, value: 0, until: end },

@@ -39,6 +39,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
   const layer = useSet((s) => (id === "C" || id === "D" ? s.layers[id]?.layer : undefined));
   const { cues, setMine } = useDeckCues(view.trackId, view.analysis);
   const readout = React.useRef<HTMLSpanElement>(null);
+  const bpmRef = React.useRef<HTMLSpanElement>(null);
   const [over, setOver] = React.useState(false);
 
   React.useEffect(
@@ -61,6 +62,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
           el.textContent = deck.playing && lp && Number.isFinite(deck.stopsAt) ? `loop · ${Math.ceil((deck.stopsAt - t) / barSec)} bars left` : "loop booked";
           return;
         }
+        if (bpmRef.current && tr.analysis.change) bpmRef.current.textContent = deck.bpm.toFixed(2); // it moves mid-song
         el.textContent = `${fmt(pos)} / -${fmt(Math.max(0, (tr.analysis.duration - pos) / deck.rate))} · bar ${Math.floor(deck.bar(t))}`;
       }),
     [deck, id],
@@ -98,7 +100,8 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
               </span>
             )}
             <span className="truncate">
-            <span className="text-foreground">{(a.bpm * view.rate).toFixed(2)}</span> BPM
+            <span ref={bpmRef} className="text-foreground">{(a.bpm * view.rate).toFixed(2)}</span> BPM
+            {a.change && <span {...hintProps({ label: "This song changes tempo", value: `${a.bpm.toFixed(0)} BPM, then ${(60 / a.change.beat).toFixed(0)} from bar ${a.change.bar}` })}> ({a.bpm.toFixed(0)}→{(60 / a.change.beat).toFixed(0)})</span>}
             {Math.abs(pct) > 0.005 && <span className={pct > 0 ? "text-[var(--warm)]" : "text-[var(--cyan)]"}> {pct > 0 ? "+" : ""}{pct.toFixed(2)}%</span>}
             {" · "}
             <span className="text-[var(--cyan)]">{a.camelot}</span> {a.key}

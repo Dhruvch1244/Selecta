@@ -238,6 +238,10 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         return cues;
     }
     let mut taken: Vec<(f64, f64)> = vec![];
+    // An effect is counted in one tempo's beats: none across a switch.
+    if let Some(c) = a.change {
+        taken.push((c.bar as f64 - 0.05, c.bar as f64 + 0.05));
+    }
     let free = |taken: &Vec<(f64, f64)>, a: f64, b: f64| taken.iter().all(|(x, y)| b <= *x || a >= *y);
     let put = |cues: &mut Vec<FxCue>, taken: &mut Vec<(f64, f64)>, bar: f64, id: &str, reason: String| -> bool {
         let Some(d) = def(id) else { return false };

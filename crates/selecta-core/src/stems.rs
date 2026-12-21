@@ -262,11 +262,10 @@ impl StemQueue {
 /// Per-bar vocal presence 0..1 from the worker's envelope and the track's grid.
 /// 0 is silence (< -45 dB), 1 a lead vocal at full level (> -18 dB).
 pub fn vocal_bars(env: &[f32], a: &Analysis) -> Vec<f32> {
-    let bar = 4.0 * a.beat;
     (0..a.bars)
         .map(|b| {
-            let t0 = a.downbeat0 + b as f64 * bar;
-            let (i0, i1) = ((t0 * 10.0).max(0.0) as usize, (((t0 + bar) * 10.0).max(0.0) as usize).min(env.len()));
+            let (t0, t1) = (a.bar_time(b), a.bar_time(b + 1));
+            let (i0, i1) = ((t0 * 10.0).max(0.0) as usize, ((t1 * 10.0).max(0.0) as usize).min(env.len()));
             if i1 <= i0 {
                 return 0.0;
             }

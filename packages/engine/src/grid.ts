@@ -10,7 +10,12 @@ export interface GridSpec {
   beat: number;
   /** Track time of bar 0's downbeat. */
   downbeat0: number;
+  /** Where the track switches tempo for good, if it does: `bar`'s downbeat is at `time`, beats last `beat` from there. */
+  change?: { bar: number; time: number; beat: number } | null;
 }
+
+/** A track's grid, from its analysis. */
+export const gridOf = (a: GridSpec): GridSpec => ({ beat: a.beat, downbeat0: a.downbeat0, change: a.change ?? null });
 
 export interface BaseLine {
   t: number;
@@ -20,14 +25,25 @@ export interface BaseLine {
 
 export const posAt = (b: BaseLine, t: number): number => b.pos + (t - b.t) * b.rate;
 export const timeOfPos = (b: BaseLine, pos: number): number => b.t + (pos - b.pos) / b.rate;
-export const posOfBar = (g: GridSpec, bar: number): number => g.downbeat0 + bar * 4 * g.beat;
-export const barOfPos = (g: GridSpec, pos: number): number => (pos - g.downbeat0) / (4 * g.beat);
+// The old tempo's last bar can end a hair before or after the new one's first
+// downbeat: positions there are held at the switch, so bars never run backwards.
+export const posOfBar = (g: GridSpec, bar: number): number =>
+  g.change && bar >= g.change.bar ? g.change.time + (bar - g.change.bar) * 4 * g.change.beat : Math.min(g.downbeat0 + bar * 4 * g.beat, g.change?.time ?? Infinity);
+export const barOfPos = (g: GridSpec, pos: number): number =>
+  g.change && pos >= g.change.time ? g.change.bar + (pos - g.change.time) / (4 * g.change.beat) : Math.min((pos - g.downbeat0) / (4 * g.beat), g.change?.bar ?? Infinity);
+/** Seconds per beat (at the original speed) in force at a bar. */
+export const beatAtBar = (g: GridSpec, bar: number): number => (g.change && bar >= g.change.bar - 1e-6 ? g.change.beat : g.beat);
 
 /** Context time of the next grid line at or after `t`, in units of `beats` (1 = beat, 4 = bar). */
 export function nextGrid(g: GridSpec, b: BaseLine, t: number, beats = 1): number {
-  const step = beats * g.beat;
-  const k = Math.ceil((posAt(b, t) - g.downbeat0) / step - 1e-6);
-  return timeOfPos(b, g.downbeat0 + k * step);
+  const pos = posAt(b, t);
+  const c = g.change;
+  const after = c && pos >= c.time - 1e-6;
+  const step = beats * (after ? c.beat : g.beat);
+  const from = after ? c.time : g.downbeat0;
+  const next = from + Math.ceil((pos - from) / step - 1e-6) * step;
+  // The old grid's line nearest the switch is the switch itself.
+  return timeOfPos(b, c && !after && next > c.time - step / 2 ? c.time : next);
 }
 
 /**

@@ -3,7 +3,8 @@
 //!
 //! The target is *DJ-usable*, not MIR-paper accuracy:
 //! - One constant grid (bpm + phase), because beatmatching and loop lengths
-//!   need a single period. `grid_conf` says how well it fits, so the planner
+//!   need a single period; a track that switches tempo for good gets a second
+//!   one from there (`TempoChange`). `grid_conf` says how well it fits, so the planner
 //!   can refuse to beatmatch a live-drummer track and cut instead.
 //! - Bars and phrases counted from the first bar with music in it.
 //! - Per-bar energy, which is what finds drops, breakdowns and outros.
@@ -32,7 +33,7 @@ const ONSET_LAG: f64 = 0.039;
 /// Bump when analysis output changes; stored tracks with an older version are re-analysed.
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
-pub const ANALYSIS_VERSION: u32 = 9;
+pub const ANALYSIS_VERSION: u32 = 10;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -59,6 +60,18 @@ pub struct WaveOverview {
     pub mid: Vec<u8>,
     pub high: Vec<u8>,
     pub peak: Vec<u8>,
+}
+
+/// Where a track switches tempo for good ("ALL THE TIME": 138 -> 174 BPM).
+#[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct TempoChange {
+    /// First bar at the new tempo, and the time of its downbeat.
+    pub bar: u32,
+    pub time: f64,
+    /// Seconds per beat from there on.
+    pub beat: f64,
 }
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -95,6 +108,35 @@ pub struct Analysis {
     pub centroid: f64,
     pub onset_rate: f64,
     pub wave: WaveOverview,
+    /// `bpm`, `beat` and `downbeat0` hold until here (None: one tempo throughout).
+    #[serde(default)]
+    pub change: Option<TempoChange>,
+}
+
+impl Analysis {
+    /// Track time of a bar line.
+    pub fn bar_time(&self, bar: u32) -> f64 {
+        match self.change {
+            Some(c) if bar >= c.bar => c.time + (bar - c.bar) as f64 * 4.0 * c.beat,
+            c => (self.downbeat0 + bar as f64 * 4.0 * self.beat).min(c.map_or(f64::MAX, |c| c.time)),
+        }
+    }
+    /// Tempo at a bar.
+    pub fn bpm_at(&self, bar: u32) -> f64 {
+        self.change.filter(|c| bar >= c.bar).map_or(self.bpm, |c| 60.0 / c.beat)
+    }
+    /// The one tempo bars [lo, hi] hold, or None when the track switches in between.
+    pub fn bpm_over(&self, lo: u32, hi: u32) -> Option<f64> {
+        self.change.is_none_or(|c| hi <= c.bar || lo >= c.bar).then(|| self.bpm_at(lo))
+    }
+    /// Seconds from one bar line to another, at the original speed.
+    pub fn secs(&self, from: u32, to: u32) -> f64 {
+        (self.bar_time(to) - self.bar_time(from)).max(0.0)
+    }
+    /// Tempo the track ends on.
+    pub fn exit_bpm(&self) -> f64 {
+        self.change.map_or(self.bpm, |c| 60.0 / c.beat)
+    }
 }
 
 struct Spectrum {
@@ -836,7 +878,191 @@ fn percentile(v: &[f32], p: f32) -> f32 {
 
 /// `bpm_range` (from a tag/folder genre guess) folds octave errors: DnB read
 /// at 86 becomes 172. Without it the estimate is left alone.
+/// Full analysis of a track, on one beat grid or, when it switches tempo
+/// part-way, on two joined at a bar line.
 pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
+    let whole = analyze_part(pcm, bpm_range);
+    match find_tempo_change(pcm) {
+        Some(at) => join_parts(pcm, bpm_range, &whole, at).unwrap_or(whole),
+        None => whole,
+    }
+}
+
+/// Seconds in each window `find_tempo_change` reads a tempo from, and between windows.
+const TEMPO_WIN: f64 = 12.0;
+const TEMPO_STEP: f64 = 4.0;
+
+/// Roughly when (s) a track switches to another tempo for good, if it does.
+///
+/// Every window scores every tempo; one tempo for the whole track is then
+/// compared with the best "one tempo, then another" split. Half, double and
+/// triplet readings of one tempo aren't a change, so each window scores a
+/// tempo by its best octave.
+fn find_tempo_change(pcm: &Pcm) -> Option<f64> {
+    let (scores, bpms) = window_tempos(pcm);
+    let (at, gain, a, b) = best_split(&scores, &bpms)?;
+    let ratio = (b / a).max(a / b);
+    let ratio = ratio.min(2.0 / ratio);
+    (gain >= CHANGE_GAIN && ratio >= 1.05).then_some(at as f64 * TEMPO_STEP + (TEMPO_WIN - TEMPO_STEP) / 2.0)
+}
+
+/// How much better (share of the one-tempo score) two tempos must fit than one.
+const CHANGE_GAIN: f64 = 0.25;
+
+/// Periodicity of every window at every tempo of one octave (95-190 BPM, 0.5 steps).
+fn window_tempos(pcm: &Pcm) -> (Vec<Vec<f64>>, Vec<f64>) {
+    let sp = stft(&pcm.samples, pcm.rate);
+    let fps = sp.fps();
+    let onset = detrend(&flux(&sp, 0, BINS), fps as usize);
+    let bpms: Vec<f64> = (0..190).map(|i| 95.0 + i as f64 * 0.5).collect();
+    let (win, step) = ((TEMPO_WIN * fps) as usize, (TEMPO_STEP * fps) as usize);
+    let mut out = vec![];
+    let mut s = 0;
+    while s + win <= onset.len() {
+        let ac = autocorr(&onset[s..s + win]);
+        // Beats 1..8 apart: long lags tell 160 from 175 where one beat can't.
+        out.push(bpms.iter().map(|b| (1..=8).map(|m| interp(&ac, m as f64 * 60.0 * fps / b)).sum::<f64>() / 8.0).collect());
+        s += step;
+    }
+    (out, bpms)
+}
+
+/// Best (window of the change, gain over one tempo, tempo before, tempo after).
+fn best_split(scores: &[Vec<f64>], bpms: &[f64]) -> Option<(usize, f64, f64, f64)> {
+    let (n, m) = (scores.len(), bpms.len());
+    // A part shorter than ~24 s isn't a tempo of its own.
+    let min = 6;
+    if n < 2 * min {
+        return None;
+    }
+    let best = |v: &[f64]| v.iter().cloned().enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0));
+    let mut total = vec![0.0; m];
+    for w in scores {
+        total.iter_mut().zip(w).for_each(|(t, x)| *t += x);
+    }
+    let one = best(&total).1.max(1e-9);
+    let mut before = vec![0.0; m];
+    let mut top: Option<(usize, f64, f64, f64)> = None;
+    for (k, score) in scores.iter().enumerate() {
+        if k >= min && n - k >= min {
+            let after: Vec<f64> = total.iter().zip(&before).map(|(t, b)| t - b).collect();
+            let (a, b) = (best(&before), best(&after));
+            let gain = (a.1 + b.1) / one - 1.0;
+            if top.is_none_or(|t| gain > t.1) {
+                top = Some((k, gain, bpms[a.0], bpms[b.0]));
+            }
+        }
+        before.iter_mut().zip(score).for_each(|(t, x)| *t += x);
+    }
+    top
+}
+
+/// Analyse both sides of a tempo change near `at` (s) and join them: bars
+/// count on from one part to the next, and the new tempo starts on one of
+/// its own downbeats.
+fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -> Option<Analysis> {
+    let rate = pcm.rate as f64;
+    let cut = |a: f64, b: f64| Pcm {
+        samples: pcm.samples[((a * rate) as usize).min(pcm.samples.len())..((b * rate) as usize).min(pcm.samples.len())].to_vec(),
+        rate: pcm.rate,
+    };
+    // Grids from well inside each part, where nothing of the other is heard.
+    let margin = TEMPO_WIN / 2.0;
+    let (g1, g2) = (analyze_part(&cut(0.0, at - margin), range), analyze_part(&cut(at + margin, whole.duration), range));
+    let start2 = at + margin + g2.downbeat0;
+    // The switch: the bar line of the second grid up to which the track keeps
+    // the first part's rhythm and after which it has the second's. Each
+    // part's rhythm is its average onset strength around the beat, learnt
+    // well inside it; a rhythm read at the wrong tempo averages to nothing.
+    // (Scoring onsets on the beats alone put a switch 15 s early: that
+    // track's strongest attacks sat between its beats.)
+    let sp = stft(&pcm.samples, pcm.rate);
+    let fps = sp.fps();
+    let onset = detrend(&flux(&sp, 0, BINS), fps as usize);
+    let frames = |a: f64, b: f64| ((a.max(0.0) * fps) as usize).min(onset.len())..((b.max(0.0) * fps) as usize).min(onset.len());
+    const SLOTS: usize = 12;
+    let slot = |i: usize, first: f64, beat: f64| {
+        let ph = ((i as f64 / fps + ONSET_LAG - first) / beat).rem_euclid(1.0);
+        (ph * SLOTS as f64) as usize % SLOTS
+    };
+    let rhythm = |first: f64, beat: f64, a: f64, b: f64| -> Vec<f64> {
+        let (mut sum, mut n) = ([0.0; SLOTS], [0.0; SLOTS]);
+        for i in frames(a, b) {
+            let k = slot(i, first, beat);
+            sum[k] += onset[i];
+            n[k] += 1.0;
+        }
+        let v: Vec<f64> = (0..SLOTS).map(|k| sum[k] / f64::max(n[k], 1.0)).collect();
+        let mean = v.iter().sum::<f64>() / SLOTS as f64;
+        let sd = (v.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / SLOTS as f64).sqrt().max(1e-9);
+        v.iter().map(|x| (x - mean) / sd).collect()
+    };
+    let (lo, hi) = ((at - 2.0 * TEMPO_WIN).max(0.0), (at + 2.0 * TEMPO_WIN).min(whole.duration));
+    let r1 = rhythm(g1.first_beat, g1.beat, at - 5.0 * TEMPO_WIN, at - margin);
+    let r2 = rhythm(start2, g2.beat, at + margin, at + 5.0 * TEMPO_WIN);
+    // Evidence for the first rhythm over the second, summed up to each frame.
+    let span = frames(lo, hi);
+    let mut sum = 0.0;
+    let evidence: Vec<f64> = span
+        .clone()
+        .map(|i| {
+            sum += onset[i] * (r1[slot(i, g1.first_beat, g1.beat)] - r2[slot(i, start2, g2.beat)]);
+            sum
+        })
+        .collect();
+    let bar2 = 4.0 * g2.beat;
+    let time = (-40..=40).map(|k| start2 + k as f64 * bar2).filter(|t| *t > lo + 2.0 && *t < hi - 2.0).max_by(|a, b| {
+        let e = |t: f64| evidence[((t * fps) as usize).saturating_sub(span.start).min(evidence.len() - 1)];
+        e(*a).total_cmp(&e(*b))
+    })?;
+    let (p1, p2) = (analyze_part(&cut(0.0, time), range), analyze_part(&cut(time, whole.duration), range));
+    let same = |a: f64, b: f64| (a / b - 1.0).abs() < 0.01;
+    if !same(p1.beat, g1.beat) || !same(p2.beat, g2.beat) || same(p1.beat, p2.beat) {
+        return None; // a part too short or loose to hold its own grid
+    }
+    // The second part's bar 0 sits on its first downbeat, at most a bar in.
+    let time = time + p2.downbeat0;
+    let bar = ((time - p1.downbeat0) / (4.0 * p1.beat)).round() as u32;
+    if bar < 8 || p2.bars < 8 {
+        return None;
+    }
+    // Each part's energies are relative to its own loud parts; bring both to the louder one's.
+    let top = p1.loudness.max(p2.loudness);
+    let level = |p: &Analysis| (0.65 * (top - p.loudness) / 24.0).clamp(0.0, 0.5) as f32;
+    let (l1, l2) = (level(&p1), level(&p2));
+    let mut bar_energy: Vec<f32> =
+        (0..bar as usize).map(|b| p1.bar_energy.get(b).or(p1.bar_energy.last()).map_or(0.0, |e| (e - l1).max(0.0))).collect();
+    bar_energy.extend(p2.bar_energy.iter().map(|e| (e - l2).max(0.0)));
+    let mut sections: Vec<Section> = p1.sections.iter().filter(|s| s.start < bar).cloned().collect();
+    sections.iter_mut().for_each(|s| s.energy = (s.energy - l1).max(0.0));
+    if let Some(s) = sections.last_mut() {
+        s.end = bar;
+    }
+    sections.extend(p2.sections.iter().enumerate().map(|(i, s)| Section {
+        start: if i == 0 { bar } else { s.start + bar },
+        end: s.end + bar,
+        energy: (s.energy - l2).max(0.0),
+    }));
+    let joined = |a: &[u32], b: &[u32]| a.iter().copied().filter(|x| x + 4 <= bar).chain(b.iter().map(|x| x + bar)).collect::<Vec<u32>>();
+    Some(Analysis {
+        bpm: p1.bpm,
+        beat: p1.beat,
+        first_beat: p1.first_beat,
+        downbeat0: p1.downbeat0,
+        grid_conf: p1.grid_conf.min(p2.grid_conf),
+        bars: bar + p2.bars,
+        start_bar: p1.start_bar,
+        sections,
+        drops: joined(&p1.drops, &p2.drops),
+        breaks: joined(&p1.breaks, &p2.breaks),
+        outro_bar: bar + p2.outro_bar,
+        bar_energy,
+        change: Some(TempoChange { bar, time, beat: p2.beat }),
+        ..whole.clone()
+    })
+}
+
+fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     let x = &pcm.samples;
     let rate = pcm.rate;
     let dur = x.len() as f64 / rate as f64;
@@ -1015,6 +1241,7 @@ pub fn analyze_pcm(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         centroid,
         onset_rate,
         wave: overview(&sp, x, low_bins.max(1), hi_bin),
+        change: None,
     }
 }
 
@@ -1217,6 +1444,26 @@ pub(crate) mod tests {
         let kick = train(b);
         let mix: Vec<f64> = train(b / 3.0).iter().zip(&kick).map(|(h, k)| 0.6 * h + 2.0 * k).collect();
         assert_eq!(undot_tempo(&mix, &kick, 128.0, fps, 125.0, 1.0), 128.0);
+    }
+
+    #[test]
+    fn a_track_that_switches_tempo_gets_two_grids() {
+        let layout = [("intro", 8), ("drop", 32), ("outro", 8)];
+        let mut x = synth(138.0, 0.3, &layout, 22_050, 1);
+        // Cut on a bar line, then on at 174 from its own first downbeat.
+        let at = 0.3 + 48.0 * 4.0 * 60.0 / 138.0;
+        x.samples.truncate((at * 22_050.0) as usize);
+        x.samples.extend(synth(174.0, 0.0, &LAYOUT, 22_050, 2).samples);
+        let a = analyze_pcm(&x, None);
+        let c = a.change.expect("the switch is found");
+        assert!((a.bpm - 138.0).abs() < 0.1 && (60.0 / c.beat - 174.0).abs() < 0.1, "{} -> {}", a.bpm, 60.0 / c.beat);
+        let bar2 = 4.0 * c.beat;
+        let off = (c.time - at) / bar2;
+        assert!((off - off.round()).abs() < 0.03 && off.abs() < 4.1, "switch {:.3} s, really {at:.3}", c.time);
+        assert!((a.bar_time(c.bar) - c.time).abs() < 1e-9 && a.bar_energy.len() == a.bars as usize);
+        assert!(a.sections.windows(2).all(|w| w[0].end == w[1].start), "{:?}", a.sections);
+        assert!((a.bpm_at(0) - 138.0).abs() < 0.1 && (a.exit_bpm() - 174.0).abs() < 0.1);
+        assert!(analyze_pcm(&synth(128.0, 0.4, &LAYOUT, 22_050, 5), None).change.is_none());
     }
 
     #[test]

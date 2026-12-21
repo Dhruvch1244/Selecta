@@ -3,7 +3,7 @@
 // AudioContext clock; nothing here uses setTimeout for audio timing.
 
 import type { Analysis } from "@selecta/protocol";
-import { type BaseLine, type GridSpec, barOfPos, nextGrid, posAt, posOfBar, timeOfPos } from "./grid";
+import { type BaseLine, type GridSpec, barOfPos, beatAtBar, gridOf, nextGrid, posAt, posOfBar, timeOfPos } from "./grid";
 import { type MeterState, newMeter, stepMeter } from "./meter";
 import { type Waveform, waveformOf } from "./waveform";
 import { loopBuffer } from "./loop";
@@ -208,7 +208,7 @@ export class Deck {
   }
 
   get grid(): GridSpec | null {
-    return this.track ? { beat: this.track.analysis.beat, downbeat0: this.track.analysis.downbeat0 } : null;
+    return this.track ? gridOf(this.track.analysis) : null;
   }
   /** True when the loaded track has a vocal stem (vox/inst are separable). */
   get hasStems(): boolean {
@@ -241,7 +241,13 @@ export class Deck {
   }
   /** Current tempo after pitch/rate, in BPM. */
   get bpm(): number {
-    return this.track ? this.track.analysis.bpm * this.base.rate : 0;
+    if (!this.track) return 0;
+    const a = this.track.analysis;
+    return (a.change && this.bar() >= a.change.bar ? 60 / a.change.beat : a.bpm) * this.base.rate;
+  }
+  /** Seconds a beat lasts at this deck's rate, at bar `bar` (a track can switch tempo part-way). */
+  beatSec(bar: number): number {
+    return beatAtBar(this.gridOrThrow(), bar) / this.base.rate;
   }
 
   load(track: LoadedTrack): void {
@@ -509,8 +515,9 @@ export class Deck {
     if (this.busyUntil > at && this.busyUntil !== Infinity) return false; // an effect owns playback
     // Loop from the beat the playhead reaches at `at`, snapped to the grid.
     const pos0 = this.loop ? this.position(at) : posAt(this.base, at);
-    const a = g.downbeat0 + Math.round((pos0 - g.downbeat0) / g.beat) * g.beat;
-    const len = beats * g.beat;
+    const bar0 = Math.round(barOfPos(g, pos0) * 4) / 4;
+    const a = posOfBar(g, bar0);
+    const len = beats * beatAtBar(g, bar0);
     // Its own buffer with the wrap crossfaded (see loop.ts): a native loop
     // on the track clicked on every wrap.
     const s = this.source(loopBuffer(this.ctx, t.buffer, a, len));
@@ -566,7 +573,7 @@ export class Deck {
     if (!this.track || !this.playing || this.loop) return false;
     const at = this.nextBeat(1, this.ctx.currentTime + 0.02);
     const g = this.gridOrThrow();
-    const pos = Math.max(0, posAt(this.base, at) + bars * 4 * g.beat);
+    const pos = Math.max(0, posOfBar(g, barOfPos(g, posAt(this.base, at)) + bars));
     this.seek(Math.min(pos, this.track.buffer.duration - 1), at);
     return true;
   }

@@ -20,6 +20,7 @@ export type { SetPlan } from "./generated/SetPlan";
 export type { SetSummary } from "./generated/SetSummary";
 export type { SetTrack } from "./generated/SetTrack";
 export type { StemsStatus } from "./generated/StemsStatus";
+export type { TempoChange } from "./generated/TempoChange";
 export type { TempoRamp } from "./generated/TempoRamp";
 export type { TrackSummary } from "./generated/TrackSummary";
 export type { TrackTags } from "./generated/TrackTags";
