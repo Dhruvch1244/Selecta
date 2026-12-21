@@ -209,6 +209,17 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   its last value. `shiftPitch` with a curve pauses the offline render
   (`ctx.suspend`) at each step, sends the pitch, and waits for a
   `dropBuffers(0)` reply before resuming.
+- **Every panel is its own compositing layer** (`Panel`: `will-change` +
+  `contain`). WebKitGTK merges a frame's damage into one rectangle, so a meter
+  and a waveform at opposite ends repainted the whole window: 30 fps idle,
+  25 in transitions, with only 5 ms of JS per frame. In `onFrame`, never
+  read `clientWidth` (use `fit`), never write unchanged text (`setText`), and
+  skip a canvas whose picture hasn't changed.
+- **Nothing track-sized on the main thread:** a stem track is ~230 MB of
+  samples; splitting, measuring or copying it froze the UI 200-300 ms right
+  in the middle of transitions. Heavy work goes in `engine/heavy.ts` (worker),
+  copies through `readChannels`/`writeChannels`. `SELECTA_AUTOPLAY` logs fps
+  and stalls every second: check them in the real webview, Chrome hides this.
 - **Tempo rides must end before the move:** transitions and effects are
   scheduled from `timeOfBar` on a steady grid, and loops on C/D are locked
   to the host's rate. A ramp ends 2 bars before the next move, and layers

@@ -22,3 +22,8 @@ export function onFrame(tick: Tick): () => void {
     subs.delete(tick);
   };
 }
+
+/** Write a readout only when it changed: setting the same text again still repaints it, every frame. */
+export function setText(el: Element | null | undefined, s: string): void {
+  if (el && el.textContent !== s) el.textContent = s;
+}

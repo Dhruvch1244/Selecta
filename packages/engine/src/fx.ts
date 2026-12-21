@@ -351,16 +351,16 @@ const F: Record<string, Impl> = {
     // "Pull up!": wheel the record back with a rising-then-falling whirr, then
     // drop back in N bars earlier, on the grid (the build and drop come round again).
     const tr = o.deck.track;
-    const rev = o.deck.reversed;
-    if (!tr || !rev) return false;
+    if (!tr) return false;
     const back = o.jumpTo ?? Math.max(0, Math.floor(o.deck.bar(o.t0)) - frac(o.param));
     const dur = o.t1 - o.t0;
     return o.deck.override(o.t0, o.t1, (a, _b, p0) => {
-      const s = o.deck.source(rev, 1);
+      // At most 5x speed for as long as it spins.
+      const s = o.deck.source(o.deck.reversedBefore(p0, dur * 5)!, 1);
       s.playbackRate.setValueAtTime(0.3, a);
       s.playbackRate.exponentialRampToValueAtTime(5, a + dur * 0.55);
       s.playbackRate.exponentialRampToValueAtTime(0.05, a + dur * 0.95);
-      s.start(a, Math.max(0, tr.buffer.duration - p0));
+      s.start(a, 0);
       s.stop(a + dur * 0.95);
       return [s];
     }, { after: { pos: posOfBar(gridOf(tr.analysis), back) }, posFn: (t, p0) => p0 - (t - o.t0) * 2.5 });
@@ -456,14 +456,13 @@ const F: Record<string, Impl> = {
 
 function spin(o: FireOptions & { t0: number; t1: number; beat: number }, after: "slip" | "stop"): boolean {
   const tr = o.deck.track;
-  const rev = o.deck.reversed;
-  if (!tr || !rev) return false;
+  if (!tr) return false;
   const dur = o.t1 - o.t0;
   return o.deck.override(o.t0, o.t1, (a, _b, p0) => {
-    const s = o.deck.source(rev, o.deck.rate * 3);
+    const s = o.deck.source(o.deck.reversedBefore(p0, dur * o.deck.rate * 3.2)!, o.deck.rate * 3);
     s.playbackRate.setValueAtTime(o.deck.rate * 3.2, a);
     s.playbackRate.exponentialRampToValueAtTime(0.02, a + dur);
-    s.start(a, Math.max(0, tr.buffer.duration - p0));
+    s.start(a, 0);
     return [s];
   }, { after, posFn: (t, p0) => p0 - (t - o.t0) * 1.5 });
 }

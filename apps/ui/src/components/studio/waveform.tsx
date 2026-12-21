@@ -16,10 +16,22 @@ export function resolveColor(css: CSSStyleDeclaration, color: string): string {
   return m?.[1] ? css.getPropertyValue(m[1]).trim() : color;
 }
 
+/** Canvas sizes in CSS px, kept by an observer: reading clientWidth after any text changed forces a layout, once per canvas per frame. */
+const sizes = new WeakMap<Element, { w: number; h: number }>();
+const observer = new ResizeObserver((es) => {
+  for (const e of es) sizes.set(e.target, { w: e.contentRect.width, h: e.contentRect.height });
+});
+
+/** Match a canvas's pixel size to its box. Resizing clears it, so `w`/`h` belong in any "nothing changed" key. */
 export function fit(cv: HTMLCanvasElement) {
+  let s = sizes.get(cv);
+  if (!s) {
+    sizes.set(cv, (s = { w: cv.clientWidth, h: cv.clientHeight }));
+    observer.observe(cv);
+  }
   const dpr = Math.min(2, devicePixelRatio || 1);
-  const w = Math.round(cv.clientWidth * dpr);
-  const h = Math.round(cv.clientHeight * dpr);
+  const w = Math.round(s.w * dpr);
+  const h = Math.round(s.h * dpr);
   if (cv.width !== w || cv.height !== h) {
     cv.width = w;
     cv.height = h;
@@ -140,17 +152,22 @@ export function DetailWave({ deck, color, className }: { deck: Deck; color: stri
     if (!cv) return;
     let tiles = new Map<number, HTMLCanvasElement>();
     let sig = "";
+    let drawn = "";
     return onFrame((nowMs) => {
       const { w, h, dpr } = fit(cv);
       const c = cv.getContext("2d");
       const pal = palette(nowMs);
       if (!c || !pal || !w || !h) return;
-      c.clearRect(0, 0, w, h);
       const wv = deck.wave;
       const tr = deck.track;
+      const pxs = w / (2 * SPAN);
+      // A stopped or empty deck looks the same every frame: leave it alone.
+      const still = !tr || !wv ? `empty|${w}|${h}` : deck.playing ? "" : `${tr.id}|${wv.peak.length}|${Math.round(deck.position(deck.heardTime()) * pxs)}|${w}|${h}|${pal.key}`;
+      if (still && still === drawn) return;
+      drawn = still;
+      c.clearRect(0, 0, w, h);
       if (!wv || !tr) return;
       const p = pal.p;
-      const pxs = w / (2 * SPAN);
       const key = `${tr.id}|${wv.peak.length}|${w}|${h}|${pal.key}`;
       if (key !== sig || (tiles as Map<number, HTMLCanvasElement> & { wave?: Waveform }).wave !== wv) {
         tiles = new Map();
@@ -223,13 +240,19 @@ export function OverviewWave({ deck, color, onSeek, className, cues = [] }: { de
     // The static strip is painted once per track/size/theme; frames only add the playhead.
     let img: HTMLCanvasElement | null = null;
     let sig = "";
+    let drawn = "";
     return onFrame((nowMs) => {
       const { w, h, dpr } = fit(cv);
       const c = cv.getContext("2d");
       const pal = palette(nowMs);
       if (!c || !pal || !w || !h) return;
-      c.clearRect(0, 0, w, h);
       const tr = deck.track;
+      // The playhead crosses a pixel every quarter second or so; nothing else moves.
+      const px = tr ? Math.round((deck.position(deck.heardTime()) / tr.analysis.duration) * w * 2) / 2 : 0;
+      const now = `${tr?.id ?? "empty"}|${px}|${w}|${h}|${pal.key}`;
+      if (now === drawn) return;
+      drawn = now;
+      c.clearRect(0, 0, w, h);
       if (!tr) return;
       const p = pal.p;
       const a = tr.analysis;
@@ -267,7 +290,6 @@ export function OverviewWave({ deck, color, onSeek, className, cues = [] }: { de
         }
       }
       c.drawImage(img, 0, 0);
-      const px = (deck.position(deck.heardTime()) / a.duration) * w;
       c.fillStyle = p.background;
       c.globalAlpha = 0.45;
       c.fillRect(0, 0, px, h);
@@ -306,14 +328,18 @@ export function LoopWave({ deck, color, className }: { deck: Deck; color: string
     if (!cv) return;
     let img: HTMLCanvasElement | null = null;
     let sig = "";
+    let drawn = "";
     return onFrame((nowMs) => {
       const { w, h, dpr } = fit(cv);
       const c = cv.getContext("2d");
       const pal = palette(nowMs);
       if (!c || !pal || !w || !h) return;
-      c.clearRect(0, 0, w, h);
       const lp = deck.loop;
       const wv = deck.wave;
+      const still = !lp || !wv || !deck.track ? `empty|${w}|${h}` : deck.playing ? "" : `${deck.track.id}|${lp.a}|${lp.len}|${w}|${h}|${pal.key}`;
+      if (still && still === drawn) return;
+      drawn = still;
+      c.clearRect(0, 0, w, h);
       if (!lp || !wv || !deck.track) return;
       const p = pal.p;
       const key = `${deck.track.id}|${lp.a}|${lp.len}|${wv.peak.length}|${w}|${h}|${pal.key}`;

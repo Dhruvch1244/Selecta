@@ -3,7 +3,7 @@ import type { DeckId } from "@selecta/engine";
 import type { FxDef, LyricLine, SetPlan, SetTrack } from "@selecta/protocol";
 import catalog from "@selecta/protocol/fx-catalog.json";
 import { fit, resolveColor } from "@/components/studio/waveform";
-import { onFrame } from "@/lib/frame";
+import { onFrame, setText } from "@/lib/frame";
 import { api } from "@/lib/api";
 import { hintProps } from "@/lib/hint";
 import { leadDeck } from "@/lib/now-playing";
@@ -109,9 +109,9 @@ export function StageView({ onClose }: { onClose: () => void }) {
       const whole = Math.floor(bar);
       const beat = Math.floor((bar - whole) * 4);
       const pos = deck.position(t);
-      if (barRef.current) barRef.current.textContent = `${Math.max(0, whole + 1)}`;
-      if (timeRef.current) timeRef.current.textContent = `${clock(pos)} / ${clock(deck.track!.buffer.duration)}`;
-      if (bpmRef.current) bpmRef.current.textContent = deck.bpm.toFixed(1);
+      setText(barRef.current, `${Math.max(0, whole + 1)}`);
+      setText(timeRef.current, `${clock(pos)} / ${clock(deck.track!.buffer.duration)}`);
+      setText(bpmRef.current, deck.bpm.toFixed(1));
       if (beat !== lastBeat && beatDots.current) {
         lastBeat = beat;
         [...beatDots.current.children].forEach((c, i) => c.toggleAttribute("data-on", i === beat));
@@ -126,16 +126,16 @@ export function StageView({ onClose }: { onClose: () => void }) {
       const k = useSet.getState().index;
       const nx = useSet.getState().playing ? p?.tracks[k + 1] : null;
       if (nextWhen.current) {
-        if (!nx) nextWhen.current.textContent = "";
+        if (!nx) setText(nextWhen.current, "");
         else {
           const to = nx.trans.fromBar - bar;
           const inMove = to <= 0 && to > -Math.max(1, nx.trans.len);
-          nextWhen.current.textContent = inMove ? "now" : to > 0 ? `in ${Math.ceil(to)} bar${Math.ceil(to) === 1 ? "" : "s"}` : "";
+          setText(nextWhen.current, inMove ? "now" : to > 0 ? `in ${Math.ceil(to)} bar${Math.ceil(to) === 1 ? "" : "s"}` : "");
         }
       }
       if (setClock.current && p && useSet.getState().playing) {
         const done = p.tracks.slice(0, k).reduce((s, x) => s + x.estSec, 0) + pos / Math.max(0.5, deck.rate);
-        setClock.current.textContent = `${clock(done)} / ${clock(p.estTotalSec)}`;
+        setText(setClock.current, `${clock(done)} / ${clock(p.estTotalSec)}`);
       }
       drawEnergy(energy.current, a.barEnergy, a.drops, bar, DECK_COLOR[id]);
     });
@@ -276,9 +276,9 @@ function Lyrics({ deckId, trackId }: { deckId: DeckId; trackId: string }) {
       const i = lo - 1;
       if (i === shown) return;
       shown = i;
-      if (prev.current) prev.current.textContent = lines[i - 1]?.text ?? "";
-      if (now.current) now.current.textContent = i >= 0 ? lines[i]!.text || "♪" : "";
-      if (after.current) after.current.textContent = lines[i + 1]?.text ?? "";
+      setText(prev.current, lines[i - 1]?.text ?? "");
+      setText(now.current, i >= 0 ? lines[i]!.text || "♪" : "");
+      setText(after.current, lines[i + 1]?.text ?? "");
     });
   }, [lines, deckId]);
   if (!lines) return null;
@@ -302,12 +302,12 @@ function UpcomingFx({ track, deckId }: { track: SetTrack; deckId: DeckId | null 
       const bar = deck.bar(deck.heardTime());
       const cue = track.fx.find((c) => c.bar + c.beats / 4 > bar);
       if (!cue) {
-        ref.current.textContent = "";
+        setText(ref.current, "");
         return;
       }
       const to = cue.bar - bar;
       const name = FX_LABEL.get(cue.fx) ?? cue.fx;
-      ref.current.textContent = to > 0 ? `Next FX: ${name} in ${Math.ceil(to)} bar${Math.ceil(to) === 1 ? "" : "s"}` : `FX: ${name}`;
+      setText(ref.current, to > 0 ? `Next FX: ${name} in ${Math.ceil(to)} bar${Math.ceil(to) === 1 ? "" : "s"}` : `FX: ${name}`);
     });
   }, [track, deckId]);
   return <div ref={ref} className="mt-2 font-mono text-[15px] text-[var(--violet)]" />;
@@ -319,6 +319,10 @@ function drawEnergy(cv: HTMLCanvasElement | null, e: number[], drops: number[], 
   const { w, h } = fit(cv);
   const ctx = cv.getContext("2d");
   if (!ctx) return;
+  // Redrawn when the playhead crosses a pixel, or once a second (a theme switch).
+  const now = `${e.length}|${drops.length}|${Math.round((bar / e.length) * w)}|${w}|${h}|${deckColor}|${Math.floor(performance.now() / 1000)}`;
+  if (cv.dataset.drawn === now) return;
+  cv.dataset.drawn = now;
   const css = getComputedStyle(cv);
   const col = resolveColor(css, deckColor);
   const faint = css.getPropertyValue("--rule").trim();

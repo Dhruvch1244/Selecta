@@ -66,6 +66,11 @@ export function computeWaveform(channels: Float32Array[], sampleRate: number, fp
 const cache = new WeakMap<AudioBuffer, Waveform | Promise<Waveform>>();
 const chans = (buf: AudioBuffer) => Array.from({ length: Math.min(4, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
 
+/** Use an already computed waveform for `buf` (the audio worker's, or the one it had before a pitch shift). */
+export function setWaveform(buf: AudioBuffer, w: Waveform): void {
+  cache.set(buf, w);
+}
+
 /** The buffer's waveform, computed in slices (cached; `waveformOf` then returns it at once). */
 export function waveformAsync(buf: AudioBuffer): Promise<Waveform> {
   const got = cache.get(buf);

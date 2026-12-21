@@ -14,10 +14,11 @@ import { inRamp, rateAtBar } from "./ramp";
 import { fire, type FxContext } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
-import { waveformAsync } from "./waveform";
+import { setWaveform, waveformAsync } from "./waveform";
+import { chopsOf, readChannels, writeChannels } from "./offload";
 import { loopBuffer } from "./loop";
-import { type ChopStyle, findHook, pattern, renderChops } from "./chops";
-import { measureLoudness, TARGET_LUFS } from "./loudness";
+import type { ChopStyle } from "./chops";
+import { TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
 
 /** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
@@ -60,20 +61,18 @@ const CHOP_BARS = 8;
  * rhythm, or null when it has no vocal stem or no clear hook word. `beat` is
  * a beat of the rhythm, in buffer seconds.
  */
-function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number): AudioBuffer | null {
+async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number): Promise<{ buffer: AudioBuffer; lufs: number; peakDb: number } | null> {
   if (buffer.numberOfChannels < 4) return null;
-  // The search only needs the hook itself, not the whole track.
-  const s0 = Math.max(0, Math.floor((from - 0.1) * buffer.sampleRate));
-  const s1 = Math.min(buffer.length, Math.ceil((to + 0.1) * buffer.sampleRate));
-  const [l, r] = [buffer.getChannelData(2).subarray(s0, s1), buffer.getChannelData(3).subarray(s0, s1)];
-  const mono = l.map((x, i) => 0.5 * (x + r[i]!));
-  const at = s0 / buffer.sampleRate;
-  const hook = findHook(mono, buffer.sampleRate, from - at, to - at, beat);
-  if (!hook) return null;
-  const chs = renderChops(buffer, [{ ...hook[0], at: hook[0].at + at }, { ...hook[1], at: hook[1].at + at }], pattern(style, bars), beat, bars);
-  const out = ctx.createBuffer(chs.length, chs[0]!.length, buffer.sampleRate);
-  chs.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
-  return out;
+  // Only the hook itself, plus the longest chop (a bar) from its last word.
+  const sr = buffer.sampleRate;
+  const s0 = Math.max(0, Math.floor((from - 0.1) * sr));
+  const s1 = Math.min(buffer.length, Math.ceil((to + 4 * beat + 0.1) * sr));
+  const at = s0 / sr;
+  const got = await chopsOf({ sampleRate: sr, channels: await readChannels(buffer, s0, s1), from: from - at, to: to - at, beat, style, bars });
+  if (!got) return null;
+  const out = ctx.createBuffer(got.channels.length, got.channels[0]!.length, sr);
+  await writeChannels(out, got.channels);
+  return { buffer: out, lufs: got.lufs, peakDb: got.peakDb };
 }
 
 interface Pending {
@@ -266,7 +265,7 @@ export class Conductor {
         .then((track) => this.keylocked(t, track))
         .then(async (track) => {
           await waveformAsync(track.buffer).catch(() => {});
-          this.prepareBuild(t, track);
+          await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
           return track;
         });
       // Its layers' loops render alongside (a whole track ahead of use).
@@ -295,7 +294,11 @@ export class Conductor {
     const from = posOfBar(g, Math.max(0, first - 2)) - 1;
     const to = posOfBar(g, t.outBar + 24);
     try {
-      return { ...track, buffer: await shiftPitch(track.buffer, semis, { from, to }) };
+      // Shifting the pitch doesn't change the picture: the waveform carries over.
+      const wave = await waveformAsync(track.buffer);
+      const buffer = await shiftPitch(track.buffer, semis, { from, to });
+      setWaveform(buffer, wave);
+      return { ...track, buffer };
     } catch (e) {
       console.warn("keylock render failed, playing the original:", e);
       return track;
@@ -303,13 +306,13 @@ export class Conductor {
   }
 
   /** An acapella build or bootleg: its hook, chopped tighter and tighter into the drop. */
-  private prepareBuild(t: SetTrack, track: LoadedTrack): void {
+  private async prepareBuild(t: SetTrack, track: LoadedTrack): Promise<void> {
     const { loopFrom, loopBars, swapAt, enterAt } = t.trans;
     if (loopFrom == null || !loopBars || swapAt == null) return;
     const g = gridOf(track.analysis);
     const bars = swapAt - enterAt;
-    const buffer = chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars);
-    if (buffer) this.buildAudio.set(t, { bars, buffer });
+    const chop = await chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars);
+    if (chop) this.buildAudio.set(t, { bars, buffer: chop.buffer });
   }
 
   private prepareLayers(t: SetTrack): void {
@@ -363,15 +366,15 @@ export class Conductor {
     const vocal = l.part === "vocal";
     const beat = srcBeat / l.beatRatio; // a host beat, in source seconds
     const style: ChopStyle = Math.floor(l.fromBar / 8) % 2 ? "bounce" : "call";
-    const buffer = vocal ? chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS) : loopBuffer(this.engine.ctx, shifted, a, len);
+    const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS) : null;
+    const buffer = vocal ? chop?.buffer : loopBuffer(this.engine.ctx, shifted, a, len);
     if (!buffer) return null;
     let gainDb = src.analysis.gainDb;
-    if (vocal) {
+    if (chop) {
       // A sung hook alone is far quieter than the song it came from, and
       // stems differ a lot: some hooks came in 8-10 dB under the host and
       // were lost. Level the vocal itself to VOCAL_LUFS.
-      const v = measureLoudness({ numberOfChannels: 2, sampleRate: buffer.sampleRate, getChannelData: (c) => buffer.getChannelData(2 + c) });
-      if (v.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - v.lufs, 2 - v.peakDb));
+      if (chop.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - chop.lufs, 2 - chop.peakDb));
     }
     // (Leveled here already: no isolation lift on top.)
     return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, beat: srcBeat, bpm: 60 / srcBeat, downbeat0: 0, change: null, gainDb } }, a: 0, len: vocal ? CHOP_BARS * 4 * beat : len };

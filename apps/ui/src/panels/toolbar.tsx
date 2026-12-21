@@ -3,7 +3,7 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { useLayout } from "@/lib/layout";
 import { Lcd } from "@/components/studio/lcd";
 import { Meter } from "@/components/studio/meter";
-import { onFrame } from "@/lib/frame";
+import { onFrame, setText } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { getEngine, peekEngine, useApp } from "@/lib/store";
 import { useRecording } from "@/lib/recording";
@@ -35,13 +35,13 @@ export function Toolbar() {
         if (!e) return;
         const live = (["A", "B"] as const).map((id) => e.decks[id]).filter((d) => d.playing && d.track);
         const lead = live.sort((x, y) => y.meter.rmsDb - x.meter.rmsDb)[0];
-        if (bpm.current) bpm.current.textContent = lead ? lead.bpm.toFixed(2) : "---.--";
-        if (key.current) key.current.textContent = lead?.track ? lead.track.analysis.camelot : "--";
+        setText(bpm.current, lead ? lead.bpm.toFixed(2) : "---.--");
+        setText(key.current, lead?.track ? lead.track.analysis.camelot : "--");
         if (time.current && lead) {
           const p = lead.position(lead.heardTime());
-          time.current.textContent = `${Math.floor(p / 60)}:${String(Math.floor(p % 60)).padStart(2, "0")}.${Math.floor((p % 1) * 10)}`;
+          setText(time.current, `${Math.floor(p / 60)}:${String(Math.floor(p % 60)).padStart(2, "0")}.${Math.floor((p % 1) * 10)}`);
         }
-        if (lat.current) lat.current.textContent = `${e.latencyMs} ms`;
+        setText(lat.current, `${e.latencyMs} ms`);
       }),
     [],
   );
@@ -57,7 +57,7 @@ export function Toolbar() {
   };
 
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-2 shadow-ambient">
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-2 shadow-ambient [contain:layout_paint] will-change-transform">
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       <DropdownMenu>
         <DropdownMenuTrigger className="flex h-8 items-center gap-2 rounded-sm px-2 outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Selecta menu" })}>
@@ -139,7 +139,7 @@ function RecButton() {
         const e = peekEngine();
         if (!clock.current || since === null || !e) return;
         const t = Math.max(0, e.ctx.currentTime - since);
-        clock.current.textContent = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+        setText(clock.current, `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`);
       }),
     [],
   );
