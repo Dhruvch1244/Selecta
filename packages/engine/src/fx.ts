@@ -250,7 +250,7 @@ const F: Record<string, Impl> = {
   },
 
   hp_sweep: (fx, o) => insert(fx, o.deck, o.t0, o.t1, (i, k) => {
-    const f = bq(fx.ctx, "highpass", 30, 6);
+    const f = bq(fx.ctx, "highpass", 30, 2);
     f.frequency.setValueAtTime(30, o.t0);
     f.frequency.exponentialRampToValueAtTime(o.param === "x" ? 2500 : 5000, o.t1);
     i.connect(f);
@@ -376,7 +376,8 @@ const F: Record<string, Impl> = {
     f.frequency.setValueAtTime(250, o.t0);
     f.frequency.exponentialRampToValueAtTime(9000, o.t1);
     g.gain.setValueAtTime(0.0001, o.t0);
-    g.gain.exponentialRampToValueAtTime(0.5, o.t1 - 0.02);
+    // A hint of air under the build, not a wall of hiss over the track (it peaked at 0.5).
+    g.gain.exponentialRampToValueAtTime(0.16, o.t1 - 0.02);
     g.gain.linearRampToValueAtTime(0, o.t1);
     n.connect(f).connect(g).connect(fx.master);
     n.start(o.t0);
@@ -393,7 +394,7 @@ const F: Record<string, Impl> = {
     n.buffer = noise(ctx);
     const f = bq(ctx, o.param === "crash" ? "highpass" : "lowpass", o.param === "crash" ? 3000 : 2500);
     const g = ctx.createGain();
-    env(g.gain, t, 0.002, 0.02, o.param === "crash" ? 2.2 : 0.9, o.param === "crash" ? 0.45 : 0.4);
+    env(g.gain, t, 0.002, 0.02, o.param === "crash" ? 1.1 : 0.6, o.param === "crash" ? 0.16 : 0.22);
     const cv = ctx.createConvolver();
     cv.buffer = impulse(ctx, "hall");
     const wet = ctx.createGain();

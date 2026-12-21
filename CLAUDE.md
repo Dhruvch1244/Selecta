@@ -180,8 +180,18 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   places loops in a track's solo bars. The exception is a double drop where
   nobody really sings (vocal presence < 0.6: stems pick up synth bleed in
   loud drops): a third track's sung hook loops over both drops
-  (`over_mix`), and both decks' vocals duck for it. Vocal loops are
-  preferred over riffs unless the prompt asks for basslines.
+  (`over_mix`), and both decks' vocals duck for it. Riffs (a second
+  song's bass and synths) are placed only when the prompt or the AI asks.
+- **Vocal loops are chopped, not looped:** a whole sung phrase on repeat was
+  heard as a stuck record. `engine/chops.ts` finds the hook *word* on the
+  stem (clear start, held, repeated through the hook) and retriggers it in 1,
+  1/2, 1/4 and 1/8 beat rhythms with gaps; no clear word, no layer. Builds
+  tighten into the drop and leave its last half beat empty.
+- **Noise adds up:** risers, crashes, sirens, bitcrush, phaser and gates each
+  sounded fine alone and like hiss together. `fx.rs` never places horns,
+  sirens, crush, phaser, flanger or gate by itself; risers and crashes stay
+  under 0.2 peak. When comparing recordings, compare the same songs: one
+  bright track moved a 5-minute average by 4 dB.
 
 - **A new GainNode is at gain 1 until its first event:** effects scheduled
   ~1 s ahead played over the dry track for the whole lookahead (+6 dB before

@@ -916,8 +916,9 @@ pub(crate) fn vox(c: &Candidate, lo: u32, hi: u32) -> f64 {
 }
 
 /// The track's strongest sung hook: a phrase-aligned 8-bar window (else 4)
-/// past the intro, where the vocal is present almost throughout. Loops of
-/// it ride another track in sync, the way a DJ loops an acapella.
+/// past the intro, where the vocal is present almost throughout, preferring
+/// the line that leads into a drop or is sung in the loudest part (the
+/// chorus): the most continuously sung bars are often just a verse.
 pub(crate) fn vocal_hook(c: &Candidate) -> Option<(u32, u32)> {
     let a = &c.analysis;
     c.vocals.as_ref()?;
@@ -927,11 +928,16 @@ pub(crate) fn vocal_hook(c: &Candidate) -> Option<(u32, u32)> {
             .map(|s| {
                 // Every bar of the loop should be sung: the weakest bar counts most.
                 let min = (s..s + len).map(|b| vox(c, b, b + 1)).fold(1.0, f64::min);
-                (s, 0.6 * min + 0.4 * vox(c, s, s + len))
+                let sung = 0.6 * min + 0.4 * vox(c, s, s + len);
+                let near_drop = a.drops.iter().any(|d| s + len == *d || (*d..*d + 16).contains(&s));
+                let e = &a.bar_energy;
+                let (x, y) = ((s as usize).min(e.len()), ((s + len) as usize).min(e.len()));
+                let energy = if y > x { e[x..y].iter().sum::<f32>() as f64 / (y - x) as f64 } else { 0.0 };
+                (s, sung, sung + if near_drop { 0.2 } else { 0.0 } + 0.2 * energy)
             })
-            .max_by(|x, y| x.1.total_cmp(&y.1));
-        if let Some((s, score)) = best.filter(|b| b.1 >= 0.5) {
-            let _ = score;
+            .filter(|b| b.1 >= 0.5)
+            .max_by(|x, y| x.2.total_cmp(&y.2));
+        if let Some((s, _, _)) = best {
             return Some((s, len));
         }
     }
@@ -2073,9 +2079,16 @@ mod tests {
     #[test]
     fn layers_ride_solo_bars_and_recur_without_neighbours() {
         let lib = dnb_keyed();
+        let opts = Options { seed: 3, exclude: vec![], curation: None, keylock: true };
         let mut it = intent::parse("crazy dnb mashup 20 min", &[]);
         it.chaos = 0.9;
         it.mashups = 0.9;
+        let unasked = plan(&it, &lib, &opts).unwrap();
+        assert!(
+            unasked.tracks.iter().flat_map(|t| &t.layers).all(|l| l.part == crate::layers::LayerPart::Vocal),
+            "a second song's bass and synths only when asked for"
+        );
+        it.prompt = "crazy dnb bassline mashup 20 min".into();
         let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: true }).unwrap();
         let total: usize = p.tracks.iter().map(|t| t.layers.len()).sum();
         assert!(total >= 1, "a chaotic mashup set should layer something: {:?}", p.notes);

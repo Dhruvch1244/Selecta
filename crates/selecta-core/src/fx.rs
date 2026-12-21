@@ -184,14 +184,13 @@ pub fn def(id: &str) -> Option<FxDef> {
     catalog().into_iter().find(|d| d.id == id)
 }
 
-/// Genre style for hits: which drop hits suit it (weights).
+/// Genre style for hits: which drop hits suit it (weights). Horns and sirens
+/// are for the user's own finger: placed automatically they were just noise.
 fn hits_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
-        Some("dnb" | "dubstep") => &[("impact:boom", 3.0), ("sub_drop:2", 3.0), ("siren:dub", 2.0), ("horn:triple", 1.0)],
-        Some("bollywood" | "punjabi" | "edm") => &[("horn:triple", 4.0), ("impact:boom", 2.0), ("sub_drop:2", 1.0)],
-        Some("desi_hiphop" | "hiphop" | "trap") => &[("impact:boom", 2.0), ("horn:single", 2.0), ("sub_drop:2", 2.0)],
-        Some("house" | "techno" | "trance") => &[("impact:crash", 3.0), ("sub_drop:2", 1.0)],
-        _ => &[("impact:boom", 2.0), ("impact:crash", 1.0)],
+        Some("dnb" | "dubstep" | "desi_hiphop" | "hiphop" | "trap") => &[("sub_drop:2", 3.0), ("impact:boom", 2.0)],
+        Some("house" | "techno" | "trance") => &[("impact:crash", 2.0), ("sub_drop:2", 1.0)],
+        _ => &[("impact:boom", 2.0), ("sub_drop:2", 1.0)],
     }
 }
 
@@ -202,14 +201,15 @@ fn throws_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     }
 }
 
+/// Phrase flavour: rhythmic edits of the track itself. (Bitcrush, phasers,
+/// flangers and trance gates over a full mix read as noise, not as a move.)
 fn flavour_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
-        Some("dnb" | "dubstep") => &[("roll:1/4", 2.0), ("stutter:1/16", 2.0), ("gate:chop", 1.0), ("phaser:fast", 1.0), ("crush:8", 1.0)],
-        Some("house" | "techno") => &[("gate:trance", 2.0), ("flanger:slow", 2.0), ("lp_sweep:2", 2.0), ("phaser:slow", 1.0)],
-        Some("trance" | "edm") => &[("gate:trance", 3.0), ("roll:1/2", 1.0), ("flanger:jet", 1.0)],
-        Some("desi_hiphop" | "hiphop" | "trap") => &[("stutter:1/8", 2.0), ("tape_stop:1", 1.0), ("crush:8", 1.0), ("roll:1/2", 1.0)],
-        Some("bollywood" | "punjabi") => &[("roll:1/2", 2.0), ("echo:3/16", 1.0), ("gate:half", 1.0)],
-        _ => &[("echo:3/16", 1.0), ("lp_sweep:2", 1.0), ("flanger:slow", 1.0)],
+        Some("dnb" | "dubstep") => &[("roll:1/4", 2.0), ("stutter:1/16", 1.0), ("roll:1/2", 1.0)],
+        Some("house" | "techno" | "trance" | "edm") => &[("roll:1/2", 2.0), ("lp_sweep:2", 2.0), ("echo:3/16", 1.0)],
+        Some("desi_hiphop" | "hiphop" | "trap") => &[("stutter:1/8", 2.0), ("roll:1/2", 1.0), ("tape_stop:1", 0.5)],
+        Some("bollywood" | "punjabi") => &[("roll:1/2", 2.0), ("echo:3/16", 1.0)],
+        _ => &[("echo:3/16", 1.0), ("lp_sweep:2", 1.0)],
     }
 }
 
@@ -294,7 +294,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             }
         }
         // Hit the one, but not every drop and never twice in a row.
-        if !last_hit && rng.next_f64() < 0.25 + 0.6 * chaos {
+        if !last_hit && rng.next_f64() < 0.2 + 0.3 * chaos {
             let id = *rng.pick(hits_for(genre));
             // Hits are master one-shots; they may overlap the build's last beat.
             if let Some(dd) = def(id) {
@@ -324,7 +324,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         let e = a.bar_energy.get(b as usize).copied().unwrap_or(0.0) as f64;
         // The 8 bars after a drop are the payoff: leave them alone.
         let after_drop = a.drops.iter().any(|&d| (d..d + 8).contains(&b) || (d..d + 8).contains(&(b + 7)));
-        if !after_drop && e > 0.6 && rng.next_f64() < 0.12 + 0.45 * chaos {
+        if !after_drop && e > 0.6 && rng.next_f64() < 0.06 + 0.2 * chaos {
             let id = *rng.pick(flavour_for(genre));
             if let Some(dd) = def(id) {
                 // Short moves end on the phrase line; long ones start on it.

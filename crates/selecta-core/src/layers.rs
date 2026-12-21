@@ -89,8 +89,9 @@ pub struct AiLayer {
 pub fn material(c: &Candidate, part: LayerPart) -> Option<(u32, u32)> {
     let a = &c.analysis;
     match part {
-        // Its whole sung hook, 8 bars when it has one that long (vocal stem
-        // required): a 4-bar chop repeated over 16 bars sounded like a stuck record.
+        // Where its hook is sung (vocal stem required). The engine finds the
+        // hook word in there and chops it into a rhythm (engine/chops.ts):
+        // the whole phrase on repeat sounded like a stuck record.
         LayerPart::Vocal => vocal_hook(c),
         // The first 4 bars of a drop that is energetic and (when known) not sung over.
         LayerPart::Riff => a
@@ -216,9 +217,8 @@ pub fn place(
         let h = hosts[i];
         let ha = &h.analysis;
         let host_bpm = tracks[i].bpm * tracks[i].rate;
-        let long = intent.chaos >= 0.55 && hi >= lo + 16;
-        // Window lengths: a riff plays its 8-bar phrase twice; vocals 8 or 16.
-        let len_for = |part: LayerPart| if part == LayerPart::Riff || long { 16 } else { 8 };
+        // A riff plays its 8-bar phrase twice; vocal chops say it in 8 bars and leave.
+        let len_for = |part: LayerPart| if part == LayerPart::Riff { 16 } else { 8 };
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
             let kind = match set_at {
                 Some(j) if *j + 2 <= i => LayerKind::Callback,
@@ -238,6 +238,11 @@ pub fn place(
                 let starts: Vec<u32> = phrases(ha, lo, hi.saturating_sub(len)).into_iter().filter(|b| b + len <= hi).collect();
                 if starts.is_empty() {
                     refuse(s, h, part, "its solo part is too short");
+                    continue;
+                }
+                // A second song's bass and synths over a full track is mostly
+                // mud: only when the prompt or the AI asks for it.
+                if part == LayerPart::Riff && !want_riff && !ai_wants(&s.track.id, &h.track.id, part) {
                     continue;
                 }
                 let Some(loop_at) = material(s, part) else {
@@ -401,7 +406,7 @@ pub fn place(
         let s = srcs[o.src].0;
         let kind = if motifs.contains(&o.src) { LayerKind::Anthem } else { o.kind };
         let what = match o.part {
-            LayerPart::Vocal => "vocal hook",
+            LayerPart::Vocal => "vocal chops",
             LayerPart::Riff => "riff",
         };
         let reason = match kind {
