@@ -8,7 +8,7 @@
 // Everything is scheduled on the AudioContext clock; nodes are released
 // after the effect (and its tail) has finished.
 
-import type { Deck } from "./deck";
+import { type Deck, EQ_KILL_DB } from "./deck";
 import { loopBuffer } from "./loop";
 
 export interface FxContext {
@@ -190,6 +190,18 @@ function loop(deck: Deck, t0: number, t1: number, lenBeats: number, gate = 0): b
 }
 
 const F: Record<string, Impl> = {
+  // The Low knob killed for the beat(s) before a drop and slammed back on
+  // the one. 10 ms edges: an isolator band stepped mid-waveform clicks.
+  bass_cut: (_fx, o) => {
+    const e = 0.01;
+    o.deck.automate([
+      { side: "out", target: "low", at: o.t0 - e, value: 0 },
+      { side: "out", target: "low", at: o.t0 - e, value: EQ_KILL_DB, until: o.t0 },
+      { side: "out", target: "low", at: o.t1 - e, value: EQ_KILL_DB },
+      { side: "out", target: "low", at: o.t1 - e, value: 0, until: o.t1 },
+    ]);
+    return true;
+  },
   echo: (fx, o) => send(fx, o.deck, o.t0, o.t1, 6, 0.7, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.45)),
   throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 6, 0.9, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.55)),
   reverb: (fx, o) => send(fx, o.deck, o.t0, o.t1, 7, o.param === "wash" ? 1 : 0.6, (i, k) => convolver(fx.ctx, i, k, o.param)),
