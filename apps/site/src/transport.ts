@@ -1,0 +1,121 @@
+import workletUrl from "./deck-worklet.js?url";
+import { BAR, BARS, LEN, RATE, type Song } from "./music";
+
+/**
+ * The decks' clock. It always runs, sound or not: with the sound off it is a
+ * plain integrator, with it on it follows the worklet's reported position, so
+ * the record on screen is where the needle really is.
+ */
+export class Transport {
+  /** Playback position in bars, 0..8. */
+  pos = 0;
+  rate = 1;
+  /** Deck B's lateness in beats. */
+  offset = 0;
+  sound = false;
+  readonly gains = new Float32Array(8);
+  private goal = 1;
+  private slew = 0.002;
+  private loop: { at: number; len: number } | null = null;
+  private ctx: AudioContext | null = null;
+  private node: AudioWorkletNode | null = null;
+  private filter: BiquadFilterNode | null = null;
+  private send: GainNode | null = null;
+  private master: GainNode | null = null;
+  private heard: { pos: number; rate: number; t: number } | null = null;
+  private sent = "";
+  songs: [Song, Song] | null = null;
+
+  /** Must be called from a click: browsers only start audio for one. */
+  async setSound(on: boolean): Promise<void> {
+    if (on && !this.ctx) {
+      if (!this.songs) return;
+      const ctx = new AudioContext({ latencyHint: "interactive" });
+      this.ctx = ctx;
+      await ctx.audioWorklet.addModule(workletUrl);
+      const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, outputChannelCount: [2] });
+      this.node = node;
+      node.port.onmessage = (e) => (this.heard = e.data);
+      this.filter = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 20000, Q: 1 });
+      this.send = new GainNode(ctx, { gain: 0 });
+      const delay = new DelayNode(ctx, { delayTime: (0.75 * BAR) / 4 / RATE });
+      const back = new GainNode(ctx, { gain: 0.62 });
+      this.master = new GainNode(ctx, { gain: 0 });
+      const glue = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 4, attack: 0.004, release: 0.16 });
+      node.connect(this.filter).connect(glue);
+      this.send.connect(delay).connect(back).connect(delay);
+      this.filter.connect(this.send);
+      delay.connect(glue);
+      // Two drops at once overshoot the compressor: round them off below full scale.
+      const curve = Float32Array.from({ length: 2049 }, (_, i) => Math.tanh((i / 1024 - 1) * 2) / Math.tanh(2) * 0.94);
+      const trim = new GainNode(ctx, { gain: 0.36 });
+      glue.connect(trim).connect(new WaveShaperNode(ctx, { curve, oversample: "2x" })).connect(this.master).connect(ctx.destination);
+      node.port.postMessage({ stems: this.songs.flatMap((s) => s.stems), gains: this.gains, jump: this.pos * BAR, loop: this.loop && { at: this.loop.at * BAR, len: this.loop.len * BAR }, offset: this.offset * (BAR / 4) });
+      this.setRate(this.goal, this.slew);
+    }
+    const { ctx, master } = this;
+    if (!ctx || !master) return;
+    this.sound = on;
+    if (on) await ctx.resume();
+    master.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.04);
+    if (!on) {
+      this.heard = null;
+      setTimeout(() => !this.sound && void ctx.suspend(), 250);
+    }
+  }
+
+  setRate(rate: number, slew = 0.002) {
+    this.goal = rate;
+    this.slew = slew;
+    this.node?.port.postMessage({ rate, slew });
+  }
+  jump(bar: number) {
+    this.pos = ((bar % BARS) + BARS) % BARS;
+    this.heard = null;
+    this.node?.port.postMessage({ jump: this.pos * BAR });
+  }
+  setLoop(at: number, len: number) {
+    this.loop = { at, len };
+    this.node?.port.postMessage({ loop: { at: at * BAR, len: len * BAR } });
+  }
+  endLoop() {
+    this.loop = null;
+    this.node?.port.postMessage({ loop: null });
+  }
+  setOffset(beats: number) {
+    if (Math.abs(beats - this.offset) < 1e-4) return;
+    this.offset = beats;
+    this.node?.port.postMessage({ offset: beats * (BAR / 4) });
+  }
+  setGains(g: ArrayLike<number>) {
+    this.gains.set(g);
+    const key = this.gains.join();
+    if (key === this.sent) return;
+    this.sent = key;
+    this.node?.port.postMessage({ gains: this.gains });
+  }
+  /** Low-pass cutoff (20 kHz = open) and echo send, both glided. */
+  setFx(cutoff: number, echo: number, glide = 0.05) {
+    if (!this.ctx) return;
+    this.filter?.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, glide);
+    this.send?.gain.setTargetAtTime(echo, this.ctx.currentTime, 0.02);
+  }
+
+  advance(dt: number) {
+    const h = this.heard;
+    if (this.sound && this.ctx && h) {
+      this.rate = h.rate;
+      const late = Math.min(0.1, this.ctx.currentTime - h.t - (this.ctx.outputLatency || 0));
+      this.pos = (((h.pos + late * RATE * h.rate) / LEN) * BARS + BARS * 2) % BARS;
+      return;
+    }
+    // The worklet's one-pole slew, over a frame's worth of samples.
+    this.rate += (this.goal - this.rate) * (1 - (1 - this.slew) ** (dt * RATE));
+    let p = this.pos + (this.rate * dt * RATE) / BAR;
+    if (this.loop) {
+      const d = p - this.loop.at;
+      if (d >= this.loop.len || d < 0) p = this.loop.at + (((d % this.loop.len) + this.loop.len) % this.loop.len);
+    }
+    this.pos = ((p % BARS) + BARS) % BARS;
+  }
+}
