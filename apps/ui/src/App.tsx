@@ -13,6 +13,7 @@ import { FxPad } from "@/panels/fx-pad";
 import { useSet } from "@/lib/set-store";
 import { useLayout } from "@/lib/layout";
 import { hintProps } from "@/lib/hint";
+import { StageView } from "@/panels/stage";
 import { Toolbar } from "@/panels/toolbar";
 
 /**
@@ -46,6 +47,7 @@ export function App() {
     const keys: Record<string, () => void> = {
       n: () => useSet.getState().skip(),
       l: () => useLayout.getState().toggleLibrary(),
+      p: () => useLayout.getState().toggleStage(),
     };
     for (const id of DECK_IDS) {
       const k = DECK_KEYS[id];
@@ -73,8 +75,10 @@ export function App() {
   }, []);
 
   const libraryOpen = useLayout((s) => s.libraryOpen);
+  const stageOpen = useLayout((s) => s.stageOpen);
   return (
     <div className="flex h-full flex-col">
+      {stageOpen && <StageView onClose={() => useLayout.getState().toggleStage()} />}
       <Toolbar />
       <HintBar />
       <main className={`grid min-h-0 flex-1 gap-1.5 p-1.5 ${libraryOpen ? "grid-cols-[minmax(240px,300px)_1fr_auto]" : "grid-cols-[1.75rem_1fr_auto]"}`}>

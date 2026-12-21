@@ -73,6 +73,10 @@ export function Toolbar() {
             {libraryOpen ? "Hide library" : "Show library"}
             <DropdownMenuShortcut>L</DropdownMenuShortcut>
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => useLayout.getState().toggleStage()}>
+            Stage view
+            <DropdownMenuShortcut>P</DropdownMenuShortcut>
+          </DropdownMenuItem>
           <DropdownMenuCheckboxItem checked={autoHide} onCheckedChange={(v) => useLayout.getState().setAutoHide(v === true)}>
             Auto-hide library during sets
           </DropdownMenuCheckboxItem>
@@ -96,6 +100,14 @@ export function Toolbar() {
           <Lcd label="AI" width="w-20" hint={ai?.provider === "claude" ? `Claude CLI (${ai.model}). Click for settings` : "Off: rules only. Click for settings"}>
             {ai?.provider === "claude" ? ai.model : "off"}
           </Lcd>
+        </button>
+        <button
+          type="button"
+          className="h-8 rounded-sm border border-border bg-secondary px-2 font-display text-[11px] uppercase tracking-wider text-muted-foreground hover:text-foreground"
+          onClick={() => useLayout.getState().toggleStage()}
+          {...hintProps({ label: "Stage view", value: "Full-screen now playing, bar count and next move", keys: "P" })}
+        >
+          Stage
         </button>
         <RecButton />
         <Lcd label="Latency" valueRef={lat} width="w-16" hint="Audio output latency you actually hear">-- ms</Lcd>

@@ -9,7 +9,7 @@ makes everything after it better first.
 | 2 | **Set planner** | Prompt → intent → selection → beam-search ordering (key, tempo, energy arc) → phrase-aligned cues; conductor performs blend / bass swap / double drop / filter / echo out / slam; Set panel timeline | merged |
 | 3 | **AI curation (Claude CLI)** | Intent refinement, track vetting by real song knowledge (bangers vs ballads), running order, DJ moments, library genre/mood tagging. Optional: rules work without it | merged (#10) |
 | 4 | **FX director** | Effects with intent, not dice: tension/release over sections and lyrics (builds into drops, throws on line ends, rolls, rewinds), plus an FX pad. Adds backspin / tape stop / rewind / loop-roll transitions | merged (#11, #12) |
-| 5 | **Lyrics + Lyric Overlay link** | MPRIS now-playing (the overlay shows synced lyrics) and media keys: merged (#15). Still to do: an in-app stage view | partly merged (#15) |
+| 5 | **Lyrics + Lyric Overlay link** | MPRIS now-playing (the overlay shows synced lyrics) and media keys: merged (#15). In-app stage view (P) with opt-in lrclib.net synced lyrics | merged (#15), stage view in review |
 | 6 | **Spotify** | PKCE import, local matching, store links for missing tracks, export sets as playlists | |
 | 7 | **Neural beat tracking** | Beat + downbeat model via ONNX Runtime, replacing the DSP grid stage; best on live-drummer tracks | |
 | 8 | **Stem separation + mashups** | Demucs (htdemucs, PyTorch in a private uv env; ONNX ports lag in quality) picking GPU or CPU by measured speed; vocal stem per track; VOX/INS kills; acapella builds, bootlegs, mashups, vocal clash guard; rapid-fire pacing; instant draft sets | merged (#13, #14) |
