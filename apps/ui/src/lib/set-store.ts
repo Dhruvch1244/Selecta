@@ -25,6 +25,8 @@ interface SetState {
   /** What each loop deck is layering right now (cleared by the strip when it ends). */
   layers: Partial<Record<LayerDeckId, { layer: Layer; host: number }>>;
   recent: SetSummary[];
+  /** Build from these tracks only (an imported playlist), until it's cleared. */
+  source: { name: string; ids: string[] } | null;
   error: string | null;
   build: (prompt: string, opts: PlanOptions, reroll?: boolean) => Promise<void>;
   open: (id: string) => Promise<void>;
@@ -86,14 +88,17 @@ export const useSet = create<SetState>((set, get) => {
     leadDeck: null,
     layers: {},
     recent: [],
+    source: null,
     error: null,
 
     build: async (prompt, opts, reroll) => {
-      if (!prompt.trim()) return set({ error: "Describe the set you want first." });
+      const source = get().source;
+      prompt = prompt.trim() || (source?.name ?? "");
+      if (!prompt) return set({ error: "Describe the set you want first." });
       if (get().planning) return;
       set({ planning: true, error: null, progress: [] });
       const unlisten = await listen<string>("plan-progress", (e) => set((s) => ({ progress: [...s.progress, e.payload] }))).catch(() => () => {});
-      const seeded = { ...opts, ...(reroll ? { seed: Date.now() } : {}) };
+      const seeded = { ...opts, ...(source ? { only: source.ids } : {}), ...(reroll ? { seed: Date.now() } : {}) };
       // Claude takes a while (and sometimes fails): put an instant rules draft
       // on screen first, playable at once; the curated plan takes over from it.
       let curated = false;
@@ -129,7 +134,7 @@ export const useSet = create<SetState>((set, get) => {
 
     open: async (id) => {
       const plan = await api.set(id);
-      set({ plan, index: 0 });
+      set({ plan, index: 0, source: null });
       void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
     },
     refreshRecent: async () => set({ recent: await api.sets().catch(() => []) }),

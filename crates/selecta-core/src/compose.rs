@@ -24,6 +24,7 @@ pub fn build_set(
     ai_on: bool,
     seed: u64,
     keylock: bool,
+    whole: bool,
     restyle: &dyn Fn(&mut Intent),
     say: &dyn Fn(&str),
     notes: &mut Vec<String>,
@@ -39,7 +40,8 @@ pub fn build_set(
     }
     let mut curation = None;
     if ai_on && ai.curate {
-        let wide = planner::shortlist(it, cands, &[], 220);
+        // A hand-picked list is shown whole, whatever its genres.
+        let wide = if whole { cands.iter().take(220).collect() } else { planner::shortlist(it, cands, &[], 220) };
         if !wide.is_empty() {
             let per = if it.rapid { 60.0 } else { 110.0 };
             let need = ((it.duration_min * 60.0 / per).round() as usize).max(3);
@@ -67,7 +69,7 @@ pub fn build_set(
     } else {
         "Ordering by key, tempo and energy arc"
     });
-    let mut plan = planner::plan(it, cands, &planner::Options { seed, exclude: vec![], curation, keylock })?;
+    let mut plan = planner::plan(it, cands, &planner::Options { seed, exclude: vec![], curation, keylock, whole })?;
     if ai_on {
         // Written last, from the set as it will actually play.
         say(&format!("Claude ({}) is writing the set's notes from the final running order", ai.model));

@@ -16,6 +16,7 @@ pub mod llm;
 pub mod lyrics;
 pub mod planner;
 pub mod record;
+pub mod spotify;
 pub mod stems;
 
 #[derive(Debug, thiserror::Error)]

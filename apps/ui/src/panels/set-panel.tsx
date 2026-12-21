@@ -9,6 +9,7 @@ import { onFrame } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { getConductor, useSet } from "@/lib/set-store";
 import { cn } from "@/lib/utils";
+import { SpotifyDialog } from "./spotify-dialog";
 
 const CHIPS: [string, string][] = [
   ["Crazy DnB", "crazy DnB set, double drops"],
@@ -61,11 +62,12 @@ const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).p
  * clips meet.
  */
 export function SetPanel() {
-  const { plan, planning, playing, index, error, recent, progress, draft } = useSet();
+  const { plan, planning, playing, index, error, recent, progress, draft, source } = useSet();
   const { build, play, stop, skip, open, refreshRecent } = useSet.getState();
   const [prompt, setPrompt] = React.useState("");
   const [minutes, setMinutes] = React.useState(0);
   const [chaos, setChaos] = React.useState(-0.05);
+  const [spotifyOpen, setSpotifyOpen] = React.useState(false);
 
   React.useEffect(() => {
     void refreshRecent();
@@ -78,12 +80,17 @@ export function SetPanel() {
     ...(chaos >= 0 ? { chaos } : {}),
     ...Object.fromEntries(Object.entries(style).filter(([, on]) => on)),
   });
-  const submit = (reroll = false) => void build(prompt || plan?.prompt || "", opts(), reroll);
+  const submit = (reroll = false) => void build(prompt || (source ? "" : (plan?.prompt ?? "")), opts(), reroll);
 
   return (
     <Panel
       title="Set"
       tools={
+        <>
+        <SpotifyDialog open={spotifyOpen} onOpenChange={setSpotifyOpen} />
+        <button type="button" onClick={() => setSpotifyOpen(true)} className="rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Spotify", value: "Build a set from one of your playlists, or save this set as one" })}>
+          Spotify
+        </button>
         <DropdownMenu onOpenChange={(o) => o && void refreshRecent()}>
           <DropdownMenuTrigger className="rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Recent sets" })}>
             Recent ▾
@@ -99,6 +106,7 @@ export function SetPanel() {
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        </>
       }
       bodyClassName="flex flex-col gap-1.5 p-1.5"
     >
@@ -125,6 +133,16 @@ export function SetPanel() {
         <Knob caption="Length" size="sm" label="Set length" min={0} max={120} defaultValue={0} value={minutes} onChange={setMinutes} format={(v) => (v < 2.5 ? "auto (from prompt)" : `${Math.round(v)} min`)} />
         <Knob caption="Chaos" size="sm" label="Chaos" min={-0.05} max={1} defaultValue={-0.05} value={chaos} onChange={setChaos} format={(v) => (v < 0 ? "auto (from prompt)" : `${Math.round(v * 100)}%: ${v > 0.7 ? "slams and double drops" : v > 0.35 ? "mixed" : "smooth blends"}`)} />
       </div>
+      {source && (
+        <div className="flex items-center gap-1.5 self-start rounded-sm border border-accent/50 px-2 py-0.5 text-[11px]">
+          <span className="text-muted-foreground">Only from</span>
+          <span className="max-w-64 truncate text-foreground">{source.name}</span>
+          <span className="font-mono text-[10px] text-muted-foreground">{source.ids.length} trk</span>
+          <button type="button" onClick={() => useSet.setState({ source: null })} aria-label="Use the whole library again" className="px-1 text-muted-foreground hover:text-foreground" {...hintProps({ label: "Use the whole library again" })}>
+            ✕
+          </button>
+        </div>
+      )}
       {/* While a set plays the room goes to the decks: styles and presets are for building one. */}
       <div className={cn("flex flex-wrap items-center gap-1", playing && "hidden")} role="group" aria-label="Set style">
         <span className="font-display text-[10px] uppercase tracking-wider text-[var(--ink-faint)]">Style</span>

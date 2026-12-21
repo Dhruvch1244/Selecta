@@ -27,7 +27,7 @@ async function installRealLibrary(): Promise<boolean> {
   const tracks: TrackSummary[] = lib.map((t) => ({ id: t.id, path: t.path, artist: t.artist, title: t.title, album: t.album, genreTag: t.genreTag, duration: t.duration, analyzed: true, bpm: t.analysis.bpm, key: t.analysis.key, camelot: t.analysis.camelot, mood: t.mood, error: null, stems: !!t.vocals }));
   const planList = Object.entries(plans).map(([prompt, p], i) => ({ ...p, id: `real${i}`, prompt }));
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "" }),
     ai_status: () => ({ available: false, provider: "off", model: "", detail: "AI off (real-library mock)" }),
     library_tracks: () => tracks,
     library_scan: () => ({ found: tracks.length, added: 0, updated: 0, removed: 0 }),
@@ -88,8 +88,33 @@ function cueHandlers(): Record<string, (args: Record<string, unknown>) => unknow
   };
 }
 
+/** A signed-in Spotify whose playlist has half of the library and two songs that aren't in it. */
+function spotifyHandlers(lib: Record<string, (args: Record<string, unknown>) => unknown>): Record<string, (args: Record<string, unknown>) => unknown> {
+  let connected = !new URLSearchParams(location.search).has("nospotify");
+  const links = ["Bandcamp", "Beatport", "Amazon", "Spotify"].map((store) => ({ store, url: "https://open.spotify.com/" }));
+  return {
+    spotify_status: () => ({ connected, user: connected ? "Mock DJ" : null, redirectUri: "http://127.0.0.1:8888/callback" }),
+    spotify_connect: () => void (connected = true),
+    spotify_cancel: () => null,
+    spotify_disconnect: () => void (connected = false),
+    spotify_playlists: () => [
+      { id: "liked", name: "Liked Songs", owner: "you", tracks: 812 },
+      { id: "p1", name: "Friday warm-up", owner: "Mock DJ", tracks: 42 },
+      { id: "p2", name: "DnB bangers", owner: "Someone Else", tracks: 9 },
+    ],
+    spotify_import: () => {
+      const tracks = (lib.library_tracks?.({}) ?? []) as TrackSummary[];
+      const found = tracks.filter((_, i) => i % 2 === 0).slice(0, 40).map((t) => ({ artist: t.artist, title: t.title, id: t.id, links: [] }));
+      const missing = [["Overmono", "So U Kno"], ["Interplanetary Criminal, Eliza Rose", "B.O.T.A. (Baddest Of Them All) - Edit"]].map(([artist, title]) => ({ artist, title, id: null, links }));
+      return { tracks: [...found, ...missing], unread: 0 };
+    },
+    spotify_export: (a) => ({ url: "https://open.spotify.com/playlist/mock", added: (a.ids as string[]).length - 1, missing: ["Some Artist – A dubplate"] }),
+    open_link: () => null,
+  };
+}
+
 function install(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
-  Object.assign(handlers, recordingHandlers(), cueHandlers());
+  Object.assign(handlers, recordingHandlers(), cueHandlers(), spotifyHandlers(handlers));
   Object.assign(window, {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
@@ -129,7 +154,7 @@ export async function installMockBackend(): Promise<void> {
     }
   }
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "" }),
     stems_status: () => ({ installed: true, installing: false, device: "cuda", detail: "", done: 0, total: 0 }),
     stems_install: () => null,
     audio_output: () => ({ name: "mock", description: "Mock speakers", bluetooth: false, codec: null, suggestedDelayMs: 0 }),

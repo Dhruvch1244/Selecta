@@ -9,12 +9,13 @@ to what is actually playing.
 Native desktop app: **Tauri 2 shell + Rust core + React UI**. Everything runs
 on your machine.
 
-> **Status:** foundation plus the set planner. Describe a set and Selecta
-> picks, orders and performs it: beatmatched blends, bass swaps, double drops,
-> filter mixes, echo-outs, slams, backspins, rewinds and loop rolls on phrase
+> **Status:** working, pre-1.0. Describe a set and Selecta picks,
+> orders and performs it: beatmatched blends, bass swaps, double drops, filter mixes,
+> echo-outs, slams, backspins, rewinds and loop rolls on phrase
 > boundaries, with an FX director (builds into drops, hits on the one, throws
 > into breakdowns), a live FX pad, and optional AI curation by your Claude CLI.
-> Lyrics, Spotify, stems and keylock follow: see [docs/ROADMAP.md](docs/ROADMAP.md).
+> Vocal stems, keylock, vocal chops, a stage view with synced lyrics, set
+> recording and Spotify playlists are in: see [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ![Selecta mid-transition: a planned DnB set, deck A handing over to deck B with bar lines aligned](docs/img/set-transition.png)
 
@@ -32,6 +33,17 @@ npm run build      # installers for this OS (AppImage/deb/rpm, NSIS, dmg)
 
 UI work without the Rust build: `npm run dev:ui`, then open
 `http://localhost:1420/?mock` (see `apps/ui/src/dev/mock-backend.ts`).
+
+## Spotify (optional)
+
+Selecta plays only files you own; Spotify picks which. It can build a set from
+the songs of a playlist that are in your library, link shops for the others,
+and save a set as a private playlist. Spotify limits hobby apps to a few
+invited accounts, so you use your own (free to make, needs Premium): create an
+app at [developer.spotify.com](https://developer.spotify.com/dashboard) with
+the Web API and the redirect URI `http://127.0.0.1:8888/callback`, then paste
+its client ID in Settings → Spotify. There is no secret to enter. Spotify ends
+each sign-in after six months.
 
 ## Repository
 

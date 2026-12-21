@@ -50,12 +50,13 @@ fn main() {
             let say = |m: &str| eprintln!("  · {m}");
             let mut notes = vec![];
             let t = std::time::Instant::now();
-            let mut p = compose::build_set(&mut it, &cands, &ai, true, 1000 + i as u64, keylock, &|_| {}, &say, &mut notes).expect("plan");
+            let mut p =
+                compose::build_set(&mut it, &cands, &ai, true, 1000 + i as u64, keylock, false, &|_| {}, &say, &mut notes).expect("plan");
             eprintln!("  built in {:.0}s", t.elapsed().as_secs_f64());
             p.notes.extend(notes);
             p
         } else {
-            plan(&it, &cands, &Options { seed: 1000 + i as u64, exclude: vec![], curation: None, keylock }).expect("plan")
+            plan(&it, &cands, &Options { seed: 1000 + i as u64, exclude: vec![], curation: None, keylock, whole: false }).expect("plan")
         };
         out.insert(prompt.clone(), p);
     }

@@ -2,7 +2,7 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LyricLine, ScanReport, SetPlan, SetSummary, SetTrack, StemsStatus, TrackSummary } from "@selecta/protocol";
+import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LyricLine, PlaylistExport, PlaylistImport, ScanReport, SetPlan, SetSummary, SetTrack, SpotifyPlaylist, SpotifyStatus, StemsStatus, TrackSummary } from "@selecta/protocol";
 import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
@@ -16,6 +16,8 @@ export interface Settings {
   outputDelayMs: number | null;
   /** Look up synced lyrics on lrclib.net for the stage view (opt-in: sends artist/title/album/length). */
   lyricsOnline: boolean;
+  /** The user's own Spotify app (developer.spotify.com); empty = Spotify is off. */
+  spotifyClientId: string;
 }
 
 /** The desktop's audio output and its typical extra delay (Bluetooth buffers 100-300 ms). */
@@ -38,6 +40,8 @@ export interface PlanOptions {
   noAi?: boolean;
   /** The instant rules draft played while Claude plans (rules only, not saved). */
   draft?: boolean;
+  /** Play these tracks only, all of them (an imported playlist). */
+  only?: string[];
 }
 
 /** One line of a recorded set's tracklist (seconds from the start of the recording). */
@@ -87,6 +91,16 @@ export const api = {
   audioOutput: () => call<AudioOutput>("audio_output"),
   stemsInstall: () => call<void>("stems_install"),
   stemsPrioritise: (ids: string[]) => call<void>("stems_prioritise", { ids }),
+  spotifyStatus: () => call<SpotifyStatus>("spotify_status"),
+  /** Signs in through the browser; resolves once the user is done there. */
+  spotifyConnect: () => call<void>("spotify_connect"),
+  spotifyCancel: () => call<void>("spotify_cancel"),
+  spotifyDisconnect: () => call<void>("spotify_disconnect"),
+  spotifyPlaylists: () => call<SpotifyPlaylist[]>("spotify_playlists"),
+  spotifyImport: (id: string) => call<PlaylistImport>("spotify_import", { id }),
+  spotifyExport: (name: string, ids: string[]) => call<PlaylistExport>("spotify_export", { name, ids }),
+  /** Opens one of the backend's own links (shops, Spotify) in the browser. */
+  openLink: (url: string) => call<void>("open_link", { url }),
   trackVocals: (id: string) => call<string | null>("track_vocals", { id }),
 };
 

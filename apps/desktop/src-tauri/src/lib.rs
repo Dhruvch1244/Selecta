@@ -24,6 +24,7 @@ use selecta_core::llm::{self, AiConfig, AiStatus};
 use selecta_core::lyrics;
 use selecta_core::planner::{self, SetPlan};
 use selecta_core::record;
+use selecta_core::spotify::{self, PlaylistExport, PlaylistImport, Spotify, SpotifyPlaylist, SpotifyStatus};
 use selecta_core::stems::{self, Separator, StemPaths, StemQueue, StemsStatus};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -48,6 +49,9 @@ struct Settings {
     /// track's artist, title, album and length). Off until the user opts in.
     #[serde(default)]
     lyrics_online: bool,
+    /// The user's own Spotify app (developer.spotify.com). Empty: no Spotify.
+    #[serde(default)]
+    spotify_client_id: String,
 }
 
 /// The audio output the desktop is using, and how late it typically is.
@@ -332,6 +336,8 @@ struct PlanOptions {
     draft: bool,
     smooth: Option<bool>,
     turntablism: Option<bool>,
+    /// Build the set from these tracks only, all of them (an imported playlist).
+    only: Option<Vec<String>>,
 }
 
 impl PlanOptions {
@@ -391,10 +397,29 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
             let seed = o.seed.unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
             });
-            let cands = lib.candidates().map_err(err)?;
-            let mut plan = compose::build_set(&mut it, &cands, &ai, ai_on, seed, keylock, &|it| o.apply_style(it), &say, &mut ai_notes)?;
+            let mut cands = lib.candidates().map_err(err)?;
+            let mut pending = lib.needs_analysis().map_err(err)?.len();
+            if let Some(only) = &o.only {
+                cands.retain(|c| only.contains(&c.track.id));
+                pending = only.len() - cands.len();
+                if !it.duration_explicit {
+                    let each = if it.rapid { 60.0 } else { 110.0 };
+                    it.duration_min = (cands.len() as f64 * each / 60.0).clamp(5.0, 120.0).round();
+                }
+            }
+            let mut plan = compose::build_set(
+                &mut it,
+                &cands,
+                &ai,
+                ai_on,
+                seed,
+                keylock,
+                o.only.is_some(),
+                &|it| o.apply_style(it),
+                &say,
+                &mut ai_notes,
+            )?;
             plan.notes.extend(ai_notes);
-            let pending = lib.needs_analysis().map_err(err)?.len();
             if pending > 0 {
                 plan.notes.push(format!("{pending} tracks are still being analysed and weren't considered yet."));
             }
@@ -422,6 +447,75 @@ async fn plan_splice(
         planner::rescript(&intent, &cands, &from, &rest, 0x5e1ec7a, keylock)
     })
     .await
+}
+
+/// The Spotify account, if any (see `selecta_core::spotify`).
+struct Account(Arc<Spotify>);
+
+#[tauri::command(async)]
+async fn spotify_status(app: State<'_, App>, sp: State<'_, Account>) -> Res<SpotifyStatus> {
+    let (id, sp) = (app.settings.lock().unwrap().spotify_client_id.clone(), sp.0.clone());
+    blocking(move || Ok(sp.status(&id))).await
+}
+
+/// Sign in through the user's browser; returns when they're done there (or
+/// cancel). The page's address also goes to the UI, for when no browser opens.
+#[tauri::command(async)]
+async fn spotify_connect(handle: tauri::AppHandle, app: State<'_, App>, sp: State<'_, Account>) -> Res<()> {
+    let (id, sp) = (app.settings.lock().unwrap().spotify_client_id.clone(), sp.0.clone());
+    blocking(move || {
+        sp.sign_in(&id, &|url| {
+            let _ = handle.emit("spotify-sign-in", url.to_string());
+            let _ = open::that_detached(url);
+        })
+    })
+    .await
+}
+
+#[tauri::command(async)]
+async fn spotify_cancel(sp: State<'_, Account>) -> Res<()> {
+    sp.0.cancel_login();
+    Ok(())
+}
+
+#[tauri::command(async)]
+async fn spotify_disconnect(sp: State<'_, Account>) -> Res<()> {
+    let sp = sp.0.clone();
+    blocking(move || sp.disconnect()).await
+}
+
+#[tauri::command(async)]
+async fn spotify_playlists(sp: State<'_, Account>) -> Res<Vec<SpotifyPlaylist>> {
+    let sp = sp.0.clone();
+    blocking(move || sp.playlists()).await
+}
+
+/// A playlist's songs: which are in the library, and where to get the others.
+#[tauri::command(async)]
+async fn spotify_import(app: State<'_, App>, sp: State<'_, Account>, id: String) -> Res<PlaylistImport> {
+    let (lib, sp) = (app.lib.clone(), sp.0.clone());
+    blocking(move || sp.import(&id, &lib.tracks().map_err(err)?)).await
+}
+
+/// Save tracks (a set, in order) as a new private playlist.
+#[tauri::command(async)]
+async fn spotify_export(app: State<'_, App>, sp: State<'_, Account>, name: String, ids: Vec<String>) -> Res<PlaylistExport> {
+    let (lib, sp) = (app.lib.clone(), sp.0.clone());
+    blocking(move || {
+        let tracks: std::collections::HashMap<_, _> = lib.tracks().map_err(err)?.into_iter().map(|t| (t.id.clone(), t)).collect();
+        let set: Vec<_> = ids.iter().filter_map(|id| tracks.get(id)).map(|t| (t.artist.clone(), t.title.clone(), t.duration)).collect();
+        sp.export(&name, &set)
+    })
+    .await
+}
+
+/// Open one of our own links (a shop, Spotify) in the browser.
+#[tauri::command(async)]
+async fn open_link(url: String) -> Res<()> {
+    if !spotify::may_open(&url) {
+        return Err("Selecta doesn't open that address.".into());
+    }
+    open::that_detached(&url).map_err(err)
 }
 
 /// Tag every untagged track with the AI, 60 per call, one call at a time.
@@ -728,6 +822,7 @@ pub fn run() {
                     keylock: true,
                     output_delay_ms: None,
                     lyrics_online: false,
+                    spotify_client_id: String::new(),
                 });
             allow_dirs(app.handle(), &settings.music_dirs);
             let lib = Arc::new(Library::open(&data.join("library.db")).map_err(|e| e.to_string())?);
@@ -737,6 +832,7 @@ pub fn run() {
             let workers = std::thread::available_parallelism().map(|n| (n.get() / 2).max(1)).unwrap_or(2);
             app.manage(NowPlayingBus::default());
             app.manage(Recorder::default());
+            app.manage(Account(Arc::new(Spotify::new(conf.join("spotify.json")))));
             app.manage(App {
                 tagging: Arc::new(TagProgress::default()),
                 lib,
@@ -778,7 +874,15 @@ pub fn run() {
             record_chunk,
             record_stop,
             cues_get,
-            cues_set
+            cues_set,
+            spotify_status,
+            spotify_connect,
+            spotify_cancel,
+            spotify_disconnect,
+            spotify_playlists,
+            spotify_import,
+            spotify_export,
+            open_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running Selecta");

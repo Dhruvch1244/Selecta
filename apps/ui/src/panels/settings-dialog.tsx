@@ -1,8 +1,10 @@
 import * as React from "react";
-import type { AiConfig, AiStatus, StemsStatus } from "@selecta/protocol";
+import type { AiConfig, AiStatus, SpotifyStatus, StemsStatus } from "@selecta/protocol";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/dsgn/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/dsgn/dialog";
+import { Input } from "@/components/dsgn/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/dsgn/select";
 import { Switch } from "@/components/dsgn/switch";
 import { api } from "@/lib/api";
@@ -140,6 +142,8 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
             <Switch checked={settings.lyricsOnline ?? false} onCheckedChange={(v) => void saveSettings({ ...settings, lyricsOnline: v })} aria-label="Look up stage lyrics on lrclib.net" />
           </Row>
         </Section>
+
+        <SpotifySection />
 
         <StemsSection />
       </DialogContent>
@@ -314,6 +318,86 @@ function StemsSection() {
           />
         </Row>
       )}
+    </Section>
+  );
+}
+
+/**
+ * Spotify: the user's own app (a Personal app serves a handful of invited
+ * accounts, so Selecta can't ship one) and the sign-in, which happens in
+ * their browser.
+ */
+function SpotifySection() {
+  const settings = useApp((s) => s.settings);
+  const [id, setId] = React.useState(settings?.spotifyClientId ?? "");
+  const [st, setSt] = React.useState<SpotifyStatus | null>(null);
+  const [page, setPage] = React.useState<string | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const waiting = React.useRef(false);
+  const refresh = () => api.spotifyStatus().then(setSt).catch(() => setSt(null));
+  React.useEffect(() => {
+    void refresh();
+    // Closing Settings gives up a sign-in that's still waiting for the browser.
+    return () => {
+      if (waiting.current) void api.spotifyCancel().catch(() => {});
+    };
+  }, []);
+  if (!settings) return null;
+
+  const saveId = async () => {
+    if (id.trim() !== (settings.spotifyClientId ?? "")) await useApp.getState().saveSettings({ ...settings, spotifyClientId: id.trim() });
+  };
+  const connect = async () => {
+    setBusy(true);
+    setError(null);
+    waiting.current = true;
+    const unlisten = await listen<string>("spotify-sign-in", (e) => setPage(e.payload)).catch(() => () => {});
+    try {
+      await saveId();
+      await api.spotifyConnect();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+    unlisten();
+    waiting.current = false;
+    setPage(null);
+    setBusy(false);
+    void refresh();
+  };
+
+  return (
+    <Section title="Spotify">
+      {st?.connected ? (
+        <Row label={`Connected as ${st.user}`} hint="Import playlists and save sets from the Spotify button on the Set panel.">
+          <Button size="xs" variant="ghost" onClick={() => void api.spotifyDisconnect().catch((e) => setError(String(e))).then(refresh)}>Disconnect</Button>
+        </Row>
+      ) : (
+        <>
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            Import your playlists and save sets as playlists. Spotify asks every user for an app of their own (free to make, needs Premium): on{" "}
+            <button type="button" className="text-foreground underline underline-offset-2" onClick={() => void api.openLink("https://developer.spotify.com/dashboard").catch((e) => setError(String(e)))}>developer.spotify.com</button>, create an app with the Web API and this redirect URI, then paste its client ID here.
+          </p>
+          <Row label="Redirect URI">
+            <span className="font-mono text-[11px]" data-selectable>{st?.redirectUri ?? "…"}</span>
+          </Row>
+          <div className="flex items-center gap-2">
+            <Input value={id} onChange={(e) => setId(e.target.value)} onBlur={() => void saveId()} placeholder="Client ID" aria-label="Spotify client ID" spellCheck={false} disabled={busy} className="h-8 flex-1 font-mono text-[11px]" />
+            {busy ? (
+              <Button size="xs" variant="secondary" onClick={() => void api.spotifyCancel()}>Cancel</Button>
+            ) : (
+              <Button size="xs" variant="accent" disabled={!id.trim()} onClick={() => void connect()}>Connect</Button>
+            )}
+          </div>
+          {busy && (
+            <div role="status" className="flex flex-col gap-1 text-[11px] text-muted-foreground">
+              Finish signing in in your browser. If none opened, go to:
+              {page && <span className="max-h-16 overflow-y-auto break-all font-mono text-[10px]" data-selectable>{page}</span>}
+            </div>
+          )}
+        </>
+      )}
+      {error && <p role="alert" className="text-[11px] text-destructive">{error}</p>}
     </Section>
   );
 }
