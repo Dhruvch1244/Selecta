@@ -11,7 +11,7 @@ makes everything after it better first.
 | 4 | **FX director** | Effects with intent, not dice: tension/release over sections and lyrics (builds into drops, throws on line ends, rolls, rewinds), plus an FX pad. Adds backspin / tape stop / rewind / loop-roll transitions | merged (#11, #12) |
 | 5 | **Lyrics + Lyric Overlay link** | MPRIS now-playing (the overlay shows synced lyrics) and media keys: merged (#15). In-app stage view (P) with opt-in lrclib.net synced lyrics | merged (#15), stage view in review |
 | 6 | **Spotify** | PKCE import, local matching, store links for missing tracks, export sets as playlists | |
-| 7 | **Neural beat tracking** | Beat + downbeat model via ONNX Runtime, replacing the DSP grid stage; best on live-drummer tracks | |
+| 7 | **Neural beat tracking** | Beat + downbeat model via ONNX Runtime, replacing the DSP grid stage; best on live-drummer tracks | kick-based tempo fix in review; model not started |
 | 8 | **Stem separation + mashups** | Demucs (htdemucs, PyTorch in a private uv env; ONNX ports lag in quality) picking GPU or CPU by measured speed; vocal stem per track; VOX/INS kills; acapella builds, bootlegs, mashups, vocal clash guard; rapid-fire pacing; instant draft sets | merged (#13, #14) |
 | 9 | **Keylock** | Signalsmith Stretch (WASM) rendered offline per track: tempo changes keep the key; harmonic key shifts of ±1–2 semitones in sets; manual Sync keylocks in seconds | merged (#16) |
 | 10 | **Recording & release polish** | Record the master: merged (#41). Still to do: auto-updater, signed builds | partly merged (#41) |
