@@ -138,6 +138,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   `gridOf` + `posOfBar`/`beatAtBar`/`deck.beatSec(bar)` in the engine. No move,
   ride, loop or effect may span the switch. It is located by each part's own
   rhythm, not by onsets on the beat (that put it 15 s early).
+- **A song can keep its tempo and lose its beat:** "Scrap Attack" comes back
+  from its breakdown 0.6 of a beat late (1 of 125 real tracks). It gets a second
+  grid too (`find_beat_jump`), so `change.beat` can equal `beat`: ask
+  `switchesTempo` before showing a new BPM. Both the low and the high end must
+  jump; off-beat hats alone look like half a beat. The second part's own grid
+  sat on the bass after the kick, so the weaker part is turned to the other's rhythm.
 - **Headless test browsers must be muted:** start Chrome with `--mute-audio`
   (or route it to a null sink). An unmuted CDP test once played whole test sets
   through the user's Bluetooth speaker.
