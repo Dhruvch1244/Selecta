@@ -19,7 +19,10 @@ on your machine.
 > Vocal stems, keylock, vocal chops, a stage view with synced lyrics, set
 > recording and Spotify playlists are in: see [docs/ROADMAP.md](docs/ROADMAP.md).
 
-![Selecta mid-transition: a planned DnB set, deck A handing over to deck B with bar lines aligned](docs/img/set-transition.png)
+While a set plays you can steer it: *drop now*, *pull up*, *stay*, *next*, turn
+the chaos up or down, or type a new direction and the rest is planned again.
+
+![Selecta mid-transition: both songs' waveforms meet at one line, deck A's vocal and deck B's music handing over, with platters, pads, mixer and effects below](docs/img/set-transition.png)
 
 ## Run it
 
@@ -52,13 +55,13 @@ each sign-in after six months.
 ```
 crates/selecta-core     Rust: decode, analysis, library (SQLite), job scheduler. No Tauri, ever.
 apps/desktop/src-tauri  Rust: Tauri shell, thin async commands over the core
-apps/ui                 React + TypeScript + Vite + Tailwind v4, dsgn components, "Studio" voice
+apps/ui                 React + TypeScript + Vite + Tailwind v4, dsgn components, "Night booth" voice
 packages/engine         TypeScript: Web Audio decks, mixer, beat-grid maths. No React, ever.
 packages/protocol       TypeScript types generated from the Rust structs (ts-rs)
 ```
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the pieces fit, and why
-- [docs/DESIGN.md](docs/DESIGN.md): the FL-Studio-inspired design principles and tokens
+- [docs/DESIGN.md](docs/DESIGN.md): the "Night booth" design principles and tokens
 - [docs/ROADMAP.md](docs/ROADMAP.md): what's next, PR by PR
 
 ## Checks
