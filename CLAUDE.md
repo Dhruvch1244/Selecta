@@ -216,7 +216,21 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   heard as a stuck record. `engine/chops.ts` finds the hook *word* on the
   stem (clear start, held, repeated through the hook) and retriggers it in 1,
   1/2, 1/4 and 1/8 beat rhythms with gaps; no clear word, no layer. Builds
-  tighten into the drop and leave its last half beat empty.
+  tighten into the drop and leave its last half beat empty. Chops alone
+  sounded generic: when a 1-4 beat *line* clearly repeats (`findPhrase`:
+  "go back", "push the tempo") most layers play it in the singer's own voice
+  instead (`linePattern`: called back, answered, stuttered into, its last
+  word echoing), still never a whole phrase on repeat.
+- **One build, one lead:** riser + filter sweep + loop roll stacked into
+  every drop fought each other ("roll-ups sound weird"). A build is a roll
+  *or* a sweep (a riser under the roll only at chaos >= 0.75), a roll only
+  where the bars it loops have drums, and a track that builds into its own
+  drop (`builds_itself`) gets at most a one-beat bass cut.
+- **The outro is a section boundary:** `outro_bar` wasn't one, so a last drop
+  ran to the end of the file and 37 of 157 real tracks showed no outro.
+  `outro_start` finds where the track thins out for good. Drops 8-16 bars
+  after another (drop, 4 bars of break, drop again) come from the bass
+  returning (`with_bass_returns`): the energy finder keeps 16 bars apart.
 - **Noise adds up:** risers, crashes, sirens, bitcrush, phaser and gates each
   sounded fine alone and like hiss together. `fx.rs` never places horns,
   sirens, crush, phaser, flanger or gate by itself; risers and crashes stay

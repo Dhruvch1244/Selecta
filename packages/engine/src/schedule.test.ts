@@ -129,6 +129,24 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("vocal out: the incoming's beat takes over on the swap, the outgoing's singer finishes the line over it", () => {
+    const s = scheduleTransition(tr({ kind: "vocal_out", fromBar: 56, len: 16, enterAt: 56, swapAt: 64, voxInFrom: 72, echoDiv: 0.1875 }), barTime, barSec);
+    const at = (side: string, target: string, t: number) => s.moves.filter((m) => m.side === side && m.target === target && Math.abs((m.until ?? m.at) - t) < 1e-9);
+    // On the swap: the outgoing's instrumental goes (declicked), the incoming's bass comes in.
+    expect(at("out", "inst", barTime(64))[0]).toMatchObject({ value: 0 });
+    expect(at("in", "low", barTime(64))[0]).toMatchObject({ value: 0 });
+    expect(s.moves.find((m) => m.side === "in" && m.target === "low")).toMatchObject({ at: barTime(56), value: KILL_DB });
+    // The outgoing's vocal keeps going (a touch back) until the line ends, then the fader and an echo take it.
+    expect(s.moves.some((m) => m.side === "out" && m.target === "vox" && m.value === 0)).toBe(false);
+    expect(last(s.moves, "out", "fader")).toMatchObject({ value: 0, until: barTime(72) });
+    expect(s.echo!.until).toBeCloseTo(barTime(72), 9);
+    // One singer: the incoming's vocal is held until then.
+    const inVox = s.moves.filter((m) => m.side === "in" && m.target === "vox");
+    expect(inVox[0]).toMatchObject({ at: barTime(56), value: 0 });
+    expect(inVox.at(-1)).toMatchObject({ value: 1, until: barTime(72) });
+    expect(s.handoverAt).toBeCloseTo(barTime(64), 9);
+  });
+
   it("mashup: both drops together, bass stays with the outgoing until 4 bars from the end", () => {
     const s = scheduleTransition(tr({ kind: "mashup", fromBar: 44, len: 32, enterAt: 44, swapAt: 60, voxOut: 60 }), barTime, barSec);
     expect(s.handoverAt).toBeCloseTo(barTime(60), 9);

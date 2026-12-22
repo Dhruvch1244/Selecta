@@ -3,7 +3,7 @@
 // through `offload.ts`) so that preparing the next track never stalls the
 // decks' animation, and are unit-tested here without one.
 
-import { type ChopStyle, findHook, pattern, renderChops } from "./chops";
+import { type ChopStyle, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops } from "./chops";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
 import { computeWaveform, type Waveform } from "./waveform";
@@ -54,6 +54,8 @@ export interface ChopsOut {
   /** Loudness and peak of the chopped vocal alone. */
   lufs: number;
   peakDb: number;
+  /** What was played: the song's line, or chops of its hook word. */
+  kind: string;
 }
 
 /** The hook of a vocal as a chop rhythm, or null when nobody clearly sings one. */
@@ -61,8 +63,15 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const [l, r] = [channels[2]!, channels[3]!];
   const mono = l.map((x, i) => 0.5 * (x + r[i]!));
   const hook = findHook(mono, sampleRate, from, to, beat);
-  if (!hook) return null;
+  // The song's own line ("go back", "push the tempo"), when one clearly
+  // repeats: most layers play it in the singer's voice, the rest chop the
+  // hook word. Chopping every hook into the same 1/8ths sounded generic.
+  const line = findPhrase(mono, sampleRate, from, to, beat);
+  const useLine = line !== null && (seed % 10) / 10 < (style === "build" ? 0.8 : 0.65);
+  if (!hook && !useLine) return null;
   const src = { ...source(channels, sampleRate), length: l.length };
-  const out = renderChops(src, hook, pattern(style, bars, seed), beat, bars);
-  return { channels: out, ...measureLoudness(source(out.slice(2), sampleRate)) };
+  const slices = useLine ? [line, ...(hook ?? [])] : hook!;
+  const hits = useLine ? (style === "build" ? lineBuild(bars, seed, line.beats) : linePattern(style, bars, seed, line.beats)) : pattern(style, bars, seed);
+  const out = renderChops(src, slices, hits, beat, bars);
+  return { channels: out, ...measureLoudness(source(out.slice(2), sampleRate)), kind: useLine ? `line of ${line.beats} beats` : "chops" };
 }

@@ -33,6 +33,7 @@ const MOVE_LABEL: Record<string, string> = {
   chop_in: "Chop in",
   melt: "Melt",
   roll_in: "Roll in",
+  vocal_out: "Vocal out",
 };
 
 const FX_LABEL = new Map((catalog as FxDef[]).map((f) => [f.id, f.label]));

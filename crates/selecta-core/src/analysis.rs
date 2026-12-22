@@ -34,7 +34,7 @@ const ONSET_LAG: f64 = 0.039;
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
 /// 11: section kinds, per-bar bass and drums, bar line checked against the snare.
-pub const ANALYSIS_VERSION: u32 = 12;
+pub const ANALYSIS_VERSION: u32 = 13;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -898,6 +898,60 @@ fn sections(feats: &[[f64; 4]], energy: &[f32], start_bar: usize, extra: &[u32])
         .collect()
 }
 
+/// Drops the energy steps miss: the bass and drums come back in full, near
+/// the track's top, after at least four bars with the bass or the beat out.
+/// The energy finder keeps drops 16 bars apart, so a radio edit's "drop,
+/// four bars of break, drop again" lost its second drop (6 of 157 real
+/// tracks, 12-14 bars after the first). Here 8 bars apart is enough, since
+/// the bass going away in between says it is a drop of its own.
+fn with_bass_returns(mut drops: Vec<u32>, energy: &[f32], bass: &[f32], drums: &[f32], start_bar: usize) -> Vec<u32> {
+    let nb = energy.len().min(bass.len()).min(drums.len());
+    if nb < start_bar + 16 {
+        return drops;
+    }
+    let loud = percentile(&energy[..nb], 90.0);
+    let thin = |b: usize| bass[b] < 0.45 || drums[b] < 0.45;
+    let full = |b: usize| bass[b] >= 0.8 && drums[b] >= 0.6;
+    let mut b = start_bar + 4;
+    while b + 4 <= nb {
+        let comes_back = (b - 4..b).all(thin) && (b..b + 4).all(full) && energy[b..b + 4].iter().sum::<f32>() / 4.0 >= 0.85 * loud;
+        if comes_back && drops.iter().all(|&d| (d as i64 - b as i64).abs() >= 8) {
+            drops.push(b as u32);
+            b += 8;
+        } else {
+            b += 1;
+        }
+    }
+    drops.sort_unstable();
+    drops
+}
+
+/// Where the track winds down for good: its last break in the final 40%,
+/// or else the phrase after the last bar that is still full (drums, bass and
+/// energy all up), so a song that thins out over its last 24 bars gets a
+/// 24-bar outro and one that plays full to the end gets its last 8 to 16
+/// bars. Never before the last drop has had 8 bars.
+fn outro_start(breaks: &[u32], drops: &[u32], energy: &[f32], bass: &[f32], drums: &[f32], start_bar: usize) -> u32 {
+    let nb = energy.len();
+    if let Some(b) = breaks.iter().rev().find(|b| **b as f64 > nb as f64 * 0.6) {
+        return *b;
+    }
+    let fallback = nb.saturating_sub(16).max(start_bar) as u32;
+    if nb < start_bar + 24 {
+        return fallback;
+    }
+    let loud = percentile(energy, 90.0);
+    let full = |b: usize| energy[b] >= 0.8 * loud && bass.get(b).is_some_and(|&x| x >= 0.6) && drums.get(b).is_some_and(|&x| x >= 0.6);
+    let lo = (nb as f64 * 0.6) as usize;
+    let Some(last) = (lo..nb).rev().find(|&b| full(b)) else { return fallback };
+    let after_drop = drops.iter().filter(|&&d| (d as usize) < nb).max().map_or(0, |&d| d as usize + 8);
+    // The next 4-bar line from the song's own first bar.
+    let line = |b: usize| start_bar + (b.saturating_sub(start_bar)).div_ceil(4) * 4;
+    let b = line(last + 1).max(after_drop).max(nb.saturating_sub(48));
+    let b = if b + 8 > nb { line(nb.saturating_sub(16)).max(after_drop) } else { b };
+    b.min(nb.saturating_sub(4)).max(start_bar) as u32
+}
+
 /// Name each section. A drop is where the analyser found one; what leads into
 /// it with the bass held back (or the energy climbing) is its build; a part
 /// with little beat or bass left is a break.
@@ -1383,11 +1437,6 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         (feats, bar_energy, start_bar, drops, breaks, _) = structure(downbeat0);
     }
     let nb = feats.len();
-    let extra: Vec<u32> = drops.iter().chain(&breaks).cloned().collect();
-    let mut secs = sections(&feats, &bar_energy, start_bar, &extra);
-    let outro_bar =
-        breaks.iter().rev().find(|b| **b as f64 > nb as f64 * 0.6).copied().unwrap_or((nb.saturating_sub(16)).max(start_bar) as u32);
-
     // Each bar's bass and drums against the track's own full level.
     let lows: Vec<f32> = feats.iter().map(|f| f[1] as f32).collect();
     let full = percentile(&lows, 90.0);
@@ -1397,6 +1446,12 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         (0..nb as i64).map(|b| (0..4).filter_map(|k| usize::try_from(first + b * 4 + k).ok()).map(hit_at).sum::<f64>() as f32).collect();
     let full = percentile(&hits, 80.0).max(1e-9);
     let bar_drums: Vec<f32> = hits.iter().map(|h| (h / full).clamp(0.0, 1.0)).collect();
+    let drops = with_bass_returns(drops, &bar_energy, &bar_bass, &bar_drums, start_bar);
+    let outro_bar = outro_start(&breaks, &drops, &bar_energy, &bar_bass, &bar_drums, start_bar);
+    // The outro is a section of its own: without the boundary a last drop ran
+    // to the end of the file and 37 of 157 real tracks showed no outro.
+    let extra: Vec<u32> = drops.iter().chain(&breaks).chain([&outro_bar]).cloned().collect();
+    let mut secs = sections(&feats, &bar_energy, start_bar, &extra);
     name_sections(&mut secs, &drops, outro_bar, &bar_bass, &bar_drums);
 
     let (key_name, camelot, key_conf) = key(&sp);
