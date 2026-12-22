@@ -375,8 +375,9 @@ pub fn place(
     let mut chosen: Vec<Opt> = vec![];
     while chosen.len() < target {
         // Re-scored every round: a source already layered gets a bonus (the
-        // same part coming back is what makes a motif), but never on
-        // neighbouring tracks and at most three times.
+        // same part coming back is what makes a motif), but it comes back
+        // once, at least four tracks later: three uses two tracks apart
+        // was heard as the same hook all set long.
         let best = opts
             .iter()
             .enumerate()
@@ -384,11 +385,11 @@ pub fn place(
                 let on_host: Vec<&Opt> = chosen.iter().filter(|c| c.host == o.host && c.over_mix == o.over_mix).collect();
                 let host_ok = on_host.is_empty() || (stack && on_host.len() == 1 && on_host[0].part != o.part && on_host[0].src != o.src);
                 let uses: Vec<&Opt> = chosen.iter().filter(|c| c.src == o.src).collect();
-                host_ok && uses.len() < 3 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 2 && u.part == o.part)
+                host_ok && uses.len() < 2 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 4 && u.part == o.part)
             })
             .map(|(k, o)| {
                 let reuse = chosen.iter().any(|c| c.src == o.src && c.loop_at == o.loop_at);
-                (k, o.score + if reuse { 0.6 } else { 0.0 })
+                (k, o.score + if reuse { 0.3 } else { 0.0 })
             })
             .max_by(|a, b| a.1.total_cmp(&b.1));
         let Some((k, _)) = best else { break };
