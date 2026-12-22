@@ -222,13 +222,17 @@ pub fn cut_build(cut_at: u32, chaos: f64, rapid: bool) -> Vec<FxCue> {
     let long = chaos > 0.55 && !rapid;
     let (riser, sweep) = if long { ("riser:8", "hp_sweep:4") } else { ("riser:4", "hp_sweep:2") };
     let reason = "Build into the switch".to_string();
-    [riser, sweep]
-        .iter()
+    // A calm set builds with the filter alone: a riser is a festival sound.
+    let ids: &[&str] = if chaos < CALM { &[sweep] } else { &[riser, sweep] };
+    ids.iter()
         .filter_map(|id| {
             def(id).map(|d| FxCue { bar: cut_at as f64 - d.beats / 4.0, fx: (*id).into(), beats: d.beats, reason: reason.clone() })
         })
         .collect()
 }
+
+/// Below this chaos a set is calm: builds are filter sweeps, no risers.
+const CALM: f64 = 0.3;
 
 pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u32, chaos: f64, rng: &mut Rng) -> Vec<FxCue> {
     let mut cues: Vec<FxCue> = vec![];
@@ -261,7 +265,10 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         if !(lo + 4.0..hi).contains(&d) {
             continue;
         }
-        if rng.next_f64() < 0.45 + 0.5 * chaos {
+        // A calm set builds less often, with the filter alone, and keeps its
+        // hits for the odd drop (a chill set had 12 risers and 4 impacts in
+        // 11 tracks).
+        if rng.next_f64() < 0.15 + 0.8 * chaos {
             // A build is a stack, not one effect: a riser over the last 4-8
             // bars, the track high-passed away over the last 2-4, and a loop
             // roll tightening into the drop: a bar at low chaos, 2 or 4 bars
@@ -276,7 +283,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             let start = d - span;
             if start >= lo && free(&taken, start, d) {
                 let reason = format!("Build into the drop at bar {d}");
-                let roll = if chaos < 0.25 {
+                let roll = if chaos < CALM {
                     None
                 } else if chaos < 0.45 {
                     (rng.next_f64() < 0.6).then_some("roll_build:1")
@@ -287,7 +294,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 };
                 let long_roll = matches!(roll, Some("roll_build:2" | "roll_build:4"));
                 for (id, layer) in [(riser, "riser"), (sweep, "sweep"), (roll.unwrap_or(""), "roll")] {
-                    if (layer == "roll" && roll.is_none()) || (layer == "sweep" && long_roll) {
+                    if (layer == "roll" && roll.is_none()) || (layer == "sweep" && long_roll) || (layer == "riser" && chaos < CALM) {
                         continue;
                     }
                     if let Some(x) = def(id) {
@@ -310,7 +317,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             }
         }
         // Hit the one, but not every drop and never twice in a row.
-        if !last_hit && rng.next_f64() < 0.2 + 0.3 * chaos {
+        if !last_hit && rng.next_f64() < 0.05 + 0.45 * chaos {
             let id = *rng.pick(hits_for(genre));
             // Hits are master one-shots; they may overlap the build's last beat.
             if let Some(dd) = def(id) {
@@ -428,6 +435,23 @@ mod tests {
                 assert!(!cues.iter().any(|c| c.fx.starts_with("hp_sweep") && c.reason == r.reason), "sweep under a long roll: {cues:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_calm_set_builds_with_the_filter_not_risers() {
+        let a = analyze_pcm(&synth(124.0, 0.3, &LAYOUT, 22_050, 1), Some((110.0, 130.0)));
+        let calm: Vec<FxCue> = (1..60).flat_map(|seed| direct(&a, Some("house"), 0, 110, 0.15, &mut Rng::new(seed))).collect();
+        assert!(
+            !calm.iter().any(|c| c.fx.starts_with("riser") || c.fx.starts_with("roll_build")),
+            "calm set got a riser or roll: {calm:?}"
+        );
+        assert!(calm.iter().any(|c| c.fx.starts_with("hp_sweep")), "a calm set still builds, with the filter");
+        let wild: Vec<FxCue> = (1..60).flat_map(|seed| direct(&a, Some("house"), 0, 110, 0.9, &mut Rng::new(seed))).collect();
+        let count = |v: &[FxCue], f: &str| v.iter().filter(|c| c.fx.starts_with(f)).count();
+        assert!(count(&calm, "hp_sweep") < count(&wild, "riser"), "calm sets build less often than wild ones");
+        assert!(count(&calm, "impact") + count(&calm, "sub_drop") < count(&wild, "impact") + count(&wild, "sub_drop"));
+        assert!(cut_build(64, 0.15, false).iter().all(|c| c.fx.starts_with("hp_sweep")));
+        assert!(cut_build(64, 0.9, false).iter().any(|c| c.fx.starts_with("riser")));
     }
 
     #[test]

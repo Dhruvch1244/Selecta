@@ -113,7 +113,17 @@ const CRAZY: &[&str] = &[
 ];
 const CHILL: &[&str] = &[
     "chill",
+    "chilled",
+    "chilling",
     "relax",
+    "relaxed",
+    "relaxing",
+    "laid back",
+    "laidback",
+    "unwind",
+    "lounge",
+    "easy listening",
+    "focus",
     "mellow",
     "soft",
     "calm",
@@ -128,6 +138,7 @@ const CHILL: &[&str] = &[
     "dinner",
     "background",
 ];
+const WARM_UP: &[&str] = &["warm up", "warmup", "warm-up", "opening set", "early set", "early doors", "opener"];
 const PARTY: &[&str] = &[
     "friends",
     "party",
@@ -266,6 +277,9 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
     } else {
         Energy::Normal
     };
+    // Lofi and ambient are calm unless the prompt says otherwise.
+    let calm_genre = energy == Energy::Normal && genres.keys().any(|g| g == "lofi");
+    let energy = if calm_genre { Energy::Chill } else { energy };
     let rapid = any(RAPID);
     let mut chaos: f64 = match energy {
         Energy::Crazy => 0.9,
@@ -273,6 +287,10 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
         Energy::Normal => 0.5,
         Energy::Chill => 0.18,
     };
+    // A warm-up grooves but holds back: blends, no risers or cut tricks yet.
+    if energy == Energy::Normal && any(WARM_UP) {
+        chaos = 0.28;
+    }
     if rapid {
         chaos = chaos.max(0.75);
     }
@@ -361,6 +379,21 @@ fn title_for(it: &Intent, top: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calm_words_and_warm_ups_hold_the_tricks_back() {
+        // Read as "normal" (chaos 0.5) before: 21 risers and 17 roll builds in a lofi evening.
+        for p in ["relaxed lofi evening 30 min", "laid back sunday", "lofi beats", "chilled garage"] {
+            assert!(parse(p, &[]).chaos < 0.3, "{p}");
+        }
+        for p in ["warm up house set 30 min", "a warm-up for the night", "opening set, deep house"] {
+            let it = parse(p, &[]);
+            assert!(it.chaos < 0.3 && it.energy == Energy::Normal, "{p}: {it:?}");
+        }
+        // Words that mean something else still win.
+        assert!(parse("crazy lofi remixes", &[]).chaos > 0.8);
+        assert_eq!(parse("friday evening house party", &[]).energy, Energy::Party);
+    }
 
     #[test]
     fn crazy_dnb() {

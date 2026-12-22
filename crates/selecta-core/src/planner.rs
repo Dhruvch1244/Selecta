@@ -1157,8 +1157,11 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
     }
     if compat {
         // Situational moves aren't in the tables either: `place_move` finds
-        // the moment for them, or the pair doesn't get one.
-        let wild = 0.5 + chaos;
+        // the moment for them, or the pair doesn't get one. Trades, chop-ins
+        // and roll-ins are cuts and loop rolls: a calm set all but never gets
+        // one (at `0.5 + chaos` a chill sunset set still drew a trade, a
+        // chop-in and a roll-in in 11 tracks).
+        let wild = situational(chaos);
         weights.push((TransitionKind::Trade, 1.8 * wild));
         weights.push((TransitionKind::ChopIn, 2.0 * wild));
         weights.push((TransitionKind::RollIn, 2.2 * wild));
@@ -1225,6 +1228,12 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         weights.retain(|(k, _)| !matches!(k, TransitionKind::DoubleDrop | TransitionKind::Mashup | TransitionKind::Trade));
     }
     weights
+}
+
+/// The taste for trades, chop-ins and roll-ins at a set's chaos: next to
+/// nothing in a calm set, a little under the old 1.4 at chaos 0.9.
+fn situational(chaos: f64) -> f64 {
+    (1.6 * chaos - 0.2).clamp(0.05, 1.5)
 }
 
 /// A move placed on two tracks: the incoming's entry, the outgoing's exit.
@@ -1812,6 +1821,15 @@ fn script(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn situational_cuts_all_but_vanish_in_a_calm_set() {
+        assert!(super::situational(0.15) <= 0.05 + 1e-9);
+        assert!(super::situational(0.3) < 0.3);
+        assert!(super::situational(0.9) > 1.0);
+        assert!((0..=20).map(|i| super::situational(i as f64 / 20.0)).collect::<Vec<_>>().windows(2).all(|w| w[0] <= w[1]));
+    }
+
     use super::*;
     use crate::analysis::analyze_pcm;
     use crate::analysis::tests::{synth, LAYOUT};
@@ -2373,7 +2391,7 @@ mod tests {
             }
         }
         for (src, hosts) in uses {
-            assert!(hosts.len() <= 3, "{src} layered {} times", hosts.len());
+            assert!(hosts.len() <= 2, "{src} layered {} times", hosts.len());
             for w in hosts.windows(2) {
                 assert!(w[1] >= w[0] + 2, "{src} on neighbouring tracks {w:?}");
             }
