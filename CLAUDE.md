@@ -65,6 +65,10 @@ record's grooves are the envelopes of the two songs `music.ts` synthesises, and
 both decks play from one worklet position, so picture and sound can't drift.
 Everything must work with sound off, without WebGL and with reduced motion.
 Grooves blend with `MaxEquation`: added up they burn to white at low angles.
+Each section is one screen and the page snaps to its top (the beats section is
+three screens, snapping at each): snapping to the middle of the words left the
+last section's tail on screen. Content must fit one screen down to 1280x720 and
+390x844; check that every resting point is a section top after a layout change.
 `vercel.json` sets the CSP: check a production build under it, not only dev.
 
 ## Architecture rules

@@ -20,10 +20,10 @@
   --booth: 62px;
 }
 * { box-sizing: border-box; }
-/* Every section has a resting place: the page settles there instead of
-   between two looks of the record. A section's words are its snap area, so
-   words taller than the screen scroll freely and snap again at their edges
-   (CSS scroll snap lets a snap area larger than the screen cover it). */
+/* One section, one screen: the page settles with a section's top at the top
+   of the screen, never between two looks of the record. (Snapping to the
+   middle of the words left the last section's tail showing above them.) A
+   section taller than the screen scrolls freely and snaps at its edges. */
 html { scroll-snap-type: y mandatory; background: var(--void); scroll-behavior: smooth; scrollbar-color: #3a3347 var(--void); -webkit-text-size-adjust: 100%; }
 body { margin: 0; color: var(--ink); font: 400 17px/1.55 var(--font-sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
 a { color: inherit; }
@@ -58,23 +58,21 @@ nav a:not(.btn):hover { color: var(--ink); }
 /* The record sits behind the page and stays draggable between the words. */
 main, section { position: relative; pointer-events: none; }
 main :is(a, button, img), .booth, header { pointer-events: auto; }
-section { min-height: 135vh; padding: 0 var(--gut); display: flex; align-items: center; }
-/* Where a section rests: its words centred, clear of the header (about
-   80px) and the booth, before the record moves on. */
-:is(.ask, .stems, .moves, .app) > .copy { scroll-snap-align: center; scroll-margin: 84px 0 var(--booth); }
+/* Its words centred between the header (about 80px) and the booth. */
+section { min-height: 100svh; padding: 84px var(--gut) var(--booth); display: flex; align-items: center; scroll-snap-align: start; }
 .snap { position: absolute; left: 0; width: 1px; height: 0; pointer-events: none; }
-.hero .snap { top: 0; scroll-snap-align: start; }
+/* The beats section is a fly down the lanes, three screens: rest at the top of each. */
+section.grid { scroll-snap-align: none; }
+.grid .snap { scroll-snap-align: start; }
+.grid .snap.a { top: 0; }
+.grid .snap.b { top: 100svh; }
+.grid .snap.c { top: 200svh; }
+/* The last section also rests at the page's end (its footer). */
 .get .snap { bottom: 0; scroll-snap-align: end; }
-/* The beats section is a fly down the lanes: rest at its start, middle and end. */
-.grid .snap { scroll-snap-align: center; }
-.grid .snap.a { top: 50vh; }
-.grid .snap.b { top: 140vh; }
-.grid .snap.c { top: 230vh; }
 section.hero { min-height: 100svh; align-items: flex-end; padding-bottom: calc(var(--booth) + 6vh); }
-section.grid { min-height: 300vh; align-items: stretch; }
+section.grid { min-height: 300svh; padding-block: 0; align-items: stretch; }
 .pin { position: sticky; top: 0; height: 100svh; display: flex; align-items: center; }
-section.app, section.get { min-height: 100vh; padding-block: 16vh; }
-section.get { padding-bottom: calc(var(--booth) + 40px); align-items: flex-end; min-height: 110vh; }
+section.get { padding-bottom: calc(var(--booth) + 40px); align-items: flex-end; }
 
 .copy { max-width: 540px; }
 .copy.wide { max-width: 640px; }
@@ -130,11 +128,14 @@ h2 { font-size: clamp(54px, min(7.4vw, 11.5vh), 112px); line-height: 0.88; margi
 figure { margin: 10px 0 44px; perspective: 1500px; }
 .tilt { transform: rotateX(var(--rx, 24deg)) scale(var(--sc, 0.92)); transform-origin: 50% 100%; border-radius: 8px; overflow: hidden; border: 1px solid rgb(255 255 255 / 0.16); box-shadow: 0 40px 120px -30px #000, 0 0 90px -40px var(--accent); }
 .tilt img { display: block; width: 100%; height: auto; }
+/* The booth picture, its heading and its four lines fit one screen together. */
+.app figure { margin: 4px auto 28px; max-width: calc((100svh - 84px - var(--booth) - 350px) * 1850 / 1150); }
+.app h2 { margin-bottom: 16px; }
 dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px; margin: 0; }
 dt { font: 400 25px/1.05 var(--font-display); letter-spacing: 0.02em; margin-bottom: 6px; }
 dd { margin: 0; color: var(--ink-soft); font-size: 15.5px; }
 
-.get h2 { font-size: clamp(76px, 14vw, 210px); line-height: 0.82; }
+.get h2 { font-size: clamp(64px, min(14vw, 20vh), 210px); line-height: 0.82; }
 .downloads { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 20px; }
 .downloads a { display: flex; flex-direction: column; gap: 3px; padding: 18px; border: 1px solid var(--rule); border-radius: 5px; background: rgb(9 7 14 / 0.78); text-decoration: none; transition: border-color 0.2s, transform 0.25s var(--ease-fluid); }
 .downloads a:hover { border-color: var(--accent); transform: translateY(-3px); }
@@ -172,16 +173,29 @@ footer a:hover { color: var(--ink); }
   dl { grid-template-columns: 1fr 1fr; }
   .downloads { grid-template-columns: repeat(2, 1fr); }
 }
+/* Short screens (a 720p laptop): the example prompts sit side by side and
+   the set's strip gets lower, so each section still fits one screen. */
+@media (max-height: 820px) {
+  .prompts { flex-direction: row; flex-wrap: wrap; gap: 4px 22px; margin-bottom: 18px; }
+  .prompts button { font-size: clamp(15px, 2.4vh, 18px); }
+  .lane { height: 34px; }
+  .ask .note { display: none; }
+}
+
+@media (max-height: 700px) {
+  h2 { font-size: 46px; margin-bottom: 16px; }
+  .set h3 { font-size: 24px; }
+  .set li { padding-block: 5px; }
+}
+
 @media (max-width: 760px) {
   body { font-size: 16px; }
   header { padding-block: 12px; }
   nav a:not(.btn) { display: none; }
   /* The record moves to the top of the screen, the words to the bottom. */
   .scrim { background: linear-gradient(transparent 22%, rgb(9 7 14 / 0.72) 52%, rgb(9 7 14 / 0.9)); }
-  section { align-items: flex-end; padding-bottom: calc(var(--booth) + 9vh); min-height: 150vh; }
-  /* The words sit at the bottom here, under the record: rest with them just
-     above the booth. */
-  :is(.ask, .stems, .moves, .app) > .copy { scroll-snap-align: end; scroll-margin-bottom: calc(var(--booth) + 2vh); }
+  /* The words sit at the bottom here, under the record, just above the booth. */
+  section { align-items: flex-end; padding-bottom: calc(var(--booth) + 4vh); }
   .pin { align-items: flex-end; padding-bottom: calc(var(--booth) + 4vh); }
   h1 { font-size: 29vw; }
   .hint { display: none; }
@@ -200,7 +214,10 @@ footer a:hover { color: var(--ink); }
   .play span, .read, .fade { display: none; }
   .crates { flex: 1; }
   .crates button { flex: 1; padding: 10px 6px; }
-  dl { grid-template-columns: 1fr; }
+  /* On a phone the four features are their names: their lines took the
+     section past one screen. */
+  dl { grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+  dd { display: none; }
   .faders { grid-template-columns: repeat(2, 1fr); }
   .row .btn { flex: 1; }
 }
