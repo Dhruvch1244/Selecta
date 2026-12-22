@@ -20,7 +20,7 @@ use crate::llm::{TagRow, TrackTags};
 use crate::planner::{Candidate, SetPlan};
 use crate::Result;
 
-const AUDIO_EXTS: [&str; 10] = ["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "aiff", "aif", "alac"];
+pub(crate) const AUDIO_EXTS: [&str; 10] = ["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "aiff", "aif", "alac"];
 
 #[derive(Serialize, TS, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -431,7 +431,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 /// (artist, title, album, genre, duration). Untagged files fall back to the
 /// common "Artist - Title.ext" name, and the parent folder doubles as a genre
 /// hint ("Music/DnB/...").
-fn read_tags(path: &Path) -> (String, String, String, String, f64) {
+pub(crate) fn read_tags(path: &Path) -> (String, String, String, String, f64) {
     let (mut artist, mut title, mut album, mut genre, mut dur) = (String::new(), String::new(), String::new(), String::new(), 0.0);
     if let Ok(tf) = lofty::read_from_path(path) {
         dur = tf.properties().duration().as_secs_f64();

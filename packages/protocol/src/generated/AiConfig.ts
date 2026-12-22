@@ -2,13 +2,18 @@
 
 export type AiConfig = { 
 /**
- * "claude" or "off".
+ * "claude", "local" or "off".
  */
 provider: string, 
 /**
- * Model alias passed to `claude --model`: sonnet | haiku | opus.
+ * Model alias passed to `claude --model` (sonnet | haiku | opus), or the
+ * local server's model name (`qwen3:14b`).
  */
 model: string, 
+/**
+ * A local server's OpenAI-style API root (`http://127.0.0.1:11434/v1`).
+ */
+baseUrl: string, 
 /**
  * Executable to run; "claude" resolves on PATH. Tests point this at a fake.
  */

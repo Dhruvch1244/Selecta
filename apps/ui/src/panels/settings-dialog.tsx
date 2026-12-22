@@ -10,6 +10,8 @@ import { Switch } from "@/components/dsgn/switch";
 import { api } from "@/lib/api";
 import { onFrame } from "@/lib/frame";
 import { getEngine, outputDelayMs, useApp } from "@/lib/store";
+import { LocalAiPicker } from "./local-ai";
+import { UpdatesSection } from "./updates";
 
 /**
  * Settings: music folders and the AI brain. Changes save immediately (no
@@ -40,7 +42,7 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
       <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-display text-lg uppercase tracking-wider">Settings</DialogTitle>
-          <DialogDescription>Everything runs on this machine. The AI uses your own signed-in Claude CLI.</DialogDescription>
+          <DialogDescription>Everything runs on this machine. The AI is your own signed-in Claude CLI or a model running on this computer.</DialogDescription>
         </DialogHeader>
 
         <Section title="Music folders">
@@ -66,12 +68,13 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
               <SelectTrigger className="h-8 w-44 text-xs" aria-label="AI provider"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="claude">Claude CLI</SelectItem>
+                <SelectItem value="local">Local model</SelectItem>
                 <SelectItem value="off">Off (rules only)</SelectItem>
               </SelectContent>
             </Select>
           </Row>
+          {ai.provider === "local" && <LocalAiPicker ai={ai} setAi={setAi} />}
           {ai.provider === "claude" && (
-            <>
               <Row label="Model" hint="Used for every step: reading the request, placing the songs and choosing transitions, writing the notes. Opus is the deepest (a set takes 2-5 minutes); Sonnet is quicker.">
                 <Select value={ai.model} onValueChange={(v) => setAi({ model: v })}>
                   <SelectTrigger className="h-8 w-44 text-xs" aria-label="Claude model"><SelectValue /></SelectTrigger>
@@ -82,6 +85,9 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
                   </SelectContent>
                 </Select>
               </Row>
+          )}
+          {(ai.provider === "claude" || ai.provider === "local") && (
+            <>
               <Row label="Curate every set" hint="Picks bangers, vetoes wrong-mood tracks, suggests a running order and DJ moments.">
                 <Switch checked={ai.curate} onCheckedChange={(v) => setAi({ curate: v })} aria-label="Curate every set" />
               </Row>
@@ -146,6 +152,8 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
         <SpotifySection />
 
         <StemsSection />
+
+        <UpdatesSection />
       </DialogContent>
     </Dialog>
   );
@@ -402,7 +410,7 @@ function SpotifySection() {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+export function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-2 border-t border-border pt-3">
       <h3 className="font-display text-[12px] font-semibold uppercase tracking-[0.1em] text-muted-foreground">{title}</h3>
@@ -411,7 +419,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string | undefined; children: React.ReactNode }) {
+export function Row({ label, hint, children }: { label: string; hint?: string | undefined; children: React.ReactNode }) {
   return (
     <div className="flex items-center gap-3">
       <div className="min-w-0 flex-1">
