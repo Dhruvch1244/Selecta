@@ -242,11 +242,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   music + drums, so every older move works; `music`/`drums` are its parts.
   Tracks separated before drums were kept are re-separated in the background;
   a `drum_swap` on a deck without drums plays as a `bassswap`.
-- **The stem worker must die with the app, and remember its devices:** an app
+- **The stem worker must die with the app, and measure its GPU:** an app
   killed by `timeout` never closed the worker's stdin, and orphaned workers
   held the GPU at 100% for minutes (it now watches `getppid()`). A laptop GTX
   1650 Ti capped at 300 MHz (power/thermal) took >15 min for a song the CPU
-  did in 72 s; the picker's speeds now persist in `device-speed.json`. A set's
+  did in 72 s, yet runs at 9x realtime when cool. The worker times a short clip
+  on the GPU before each song and uses the CPU only while the GPU crawls;
+  never persist the speeds (a saved CPU-only file kept a healthy GPU idle). A set's
   stems are separated in set order, and the model loads before a track is
   taken, or the library's first track jumps the set's queue.
 - **A triple drop is one bassline and a third lead:** a third track's drop
