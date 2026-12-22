@@ -18,7 +18,13 @@ class Decks extends AudioWorkletProcessor {
     this.loop = null;
     this.dip = 1;
     this.tick = 0;
+    this.cued = null;
     this.port.onmessage = ({ data: m }) => {
+      if (m.cue) this.cued = m.cue;
+      if (m.use && this.cued) {
+        m.stems = this.cued;
+        this.cued = null;
+      }
       if (m.stems) {
         this.stems = m.stems;
         this.len = m.stems[0].l.length;

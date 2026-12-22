@@ -9,6 +9,16 @@ export const BEAT = 19845;
 export const BAR = BEAT * 4;
 export const BARS = 8;
 export const LEN = BAR * BARS;
+
+/**
+ * Samples a second *as heard*. A crate cut at 45 rpm plays 1.35x faster, so
+ * its songs are made slower and lower by as much: every sound asks for its
+ * real pitch and decay and comes out right once the record spins up.
+ */
+let heard = RATE;
+export const cutAt = (speed: number) => {
+  heard = RATE * speed;
+};
 export const STEMS = ["drums", "bass", "music", "vocals"] as const;
 /** Envelope columns per bar. */
 export const COLS = 1024;
@@ -25,6 +35,8 @@ export interface Song {
 
 export const TAU = Math.PI * 2;
 export const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+/** How far a note's waveform moves in one sample, for sounds that glide. */
+export const inc = (midi: number) => hz(midi) / heard;
 export const S16 = BEAT / 4;
 
 export const blank = (): Stem => ({ l: new Float32Array(LEN), r: new Float32Array(LEN) });
@@ -35,7 +47,7 @@ export function put(s: Stem, at: number, len: number, gain: number, pan: number,
   const gr = gain * Math.sin(((pan + 1) * Math.PI) / 4);
   const a = Math.round(at);
   for (let i = 0; i < len; i++) {
-    const v = f(i, i / RATE);
+    const v = f(i, i / heard);
     const k = (a + i) % LEN;
     s.l[k]! += v * gl;
     s.r[k]! += v * gr;
@@ -63,7 +75,7 @@ export function svf(q: number) {
   return (x: number, cut: number) => {
     if (cut !== lastCut) {
       lastCut = cut;
-      f = Math.min(1.2, 2 * Math.sin((Math.PI * cut) / RATE));
+      f = Math.min(1.2, 2 * Math.sin((Math.PI * cut) / heard));
     }
     out.lo += f * out.band;
     out.high = x - out.lo - q * out.band;
@@ -77,7 +89,7 @@ export const saw = (p: number) => 2 * (p - Math.floor(p)) - 1;
 export const kick = (s: Stem, at: number, g: number) => {
   let ph = 0;
   put(s, at, 15000, g, 0, (_, t) => {
-    ph += (46 + 150 * Math.exp(-t * 38)) / RATE;
+    ph += (46 + 150 * Math.exp(-t * 38)) / heard;
     return Math.tanh(1.7 * Math.sin(TAU * ph) * Math.exp(-t * 8.5) + 0.5 * Math.exp(-t * 700));
   });
 };
@@ -98,7 +110,7 @@ export function sing(s: Stem, at: number, len: number, midi: number, v: string, 
   let ph = 0;
   put(s, at, len, g, pan, (i, t) => {
     const f0 = hz(midi) * (1 + 0.006 * Math.sin(TAU * 5.6 * t) * Math.min(1, t * 4));
-    ph += f0 / RATE;
+    ph += f0 / heard;
     const src = saw(ph) * 0.6 + saw(ph * 1.006) * 0.4;
     const e = Math.min(1, i / 500) * Math.min(1, (len - i) / 1800);
     return e * (bank[0]!(src, fs[0]).band + 0.6 * bank[1]!(src, fs[1]).band + 0.22 * bank[2]!(src, fs[2]).band) * 0.22;
@@ -120,6 +132,75 @@ export function echo(s: Stem, time: number, fb: number, wet: number) {
     s.l[i]! += el[i]! * wet;
     s.r[i]! += er[i]! * wet;
   }
+}
+
+/** Glides from one note to another and drives into soft clipping: an 808, or a dhol's bass skin. */
+export function boom(s: Stem, at: number, len: number, from: number, to: number, g: number, fast = 14) {
+  let ph = 0;
+  put(s, at, len, g, 0, (i, t) => {
+    const m = to + (from - to) * Math.exp(-t * fast);
+    ph += hz(m) / heard;
+    const e = Math.min(1, i / 30) * Math.min(1, (len - i) / 1200);
+    return e * Math.tanh(2.2 * Math.sin(TAU * ph) + 0.6 * Math.exp(-t * 60));
+  });
+}
+
+/**
+ * A room: four damped combs a side, then two all-passes that smear them.
+ * Run twice round, so the loop's first bar already has the last one's tail.
+ */
+export function room(s: Stem, wet: number, tail = 0.8, damp = 0.35) {
+  const side = (x: Float32Array, spread: number) => {
+    const out = new Float32Array(LEN);
+    for (const ms of [29.7, 37.1, 41.1, 43.7]) {
+      const buf = new Float32Array(Math.round((heard * (ms + spread)) / 1000));
+      let k = 0;
+      let low = 0;
+      for (let i = 0; i < LEN * 2; i++) {
+        const y = buf[k]!;
+        low = y * (1 - damp) + low * damp;
+        buf[k] = x[i % LEN]! + low * tail;
+        if (++k === buf.length) k = 0;
+        if (i >= LEN) out[i - LEN]! += y * 0.25;
+      }
+    }
+    for (const ms of [5, 1.7]) {
+      const buf = new Float32Array(Math.round((heard * (ms + spread / 4)) / 1000));
+      let k = 0;
+      for (let i = -buf.length; i < LEN; i++) {
+        const j = (i + LEN) % LEN;
+        const y = buf[k]!;
+        const v = out[j]! + y * 0.6;
+        buf[k] = v;
+        if (++k === buf.length) k = 0;
+        if (i >= 0) out[i] = y - v * 0.6;
+      }
+    }
+    return out;
+  };
+  const [l, r] = [side(s.l, 0), side(s.r, 0.9)];
+  for (let i = 0; i < LEN; i++) {
+    s.l[i]! += l[i]! * wet;
+    s.r[i]! += r[i]! * wet;
+  }
+}
+
+/** A cymbal ringing out. */
+export function crash(s: Stem, at: number, g: number, n: () => number) {
+  for (const pan of [-0.6, 0.6]) {
+    const f = svf(0.8);
+    put(s, at, RATE * 1.6, g, pan, (i, t) => f(n(), 5200).high * Math.exp(-t * 3.2) * Math.min(1, (RATE * 1.6 - i) / 2000));
+  }
+}
+
+/** Air rushing up over the last beats before `to`. */
+export function riser(s: Stem, to: number, beats: number, g: number, n: () => number) {
+  const f = svf(0.25);
+  const len = beats * BEAT;
+  put(s, to - len, len, g, 0, (i) => {
+    const x = i / len;
+    return f(n(), 500 + 6500 * x * x).band * x * x * Math.min(1, (len - i) / 400);
+  });
 }
 
 /** Ducks a stem under the four-to-the-floor kick. */

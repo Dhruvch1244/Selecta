@@ -66,6 +66,9 @@ Plain Vite + three.js, deployed by Vercel (root directory `apps/site`). The
 record's grooves are the envelopes of the two songs `music.ts` synthesises, and
 both decks play from one worklet position, so picture and sound can't drift.
 Everything must work with sound off, without WebGL and with reduced motion.
+A crate is cut at 33⅓ or 45 rpm (`rpm` in `crate-list.ts`): 45 plays 1.35x
+faster, so its songs are made slower and lower by as much; use `t` and `inc` in
+`music.ts`, never `RATE`, for a pitch or a decay. `master()` balances every song.
 Grooves blend with `MaxEquation`: added up they burn to white at low angles.
 Each section is one screen and the page snaps to its top (the beats section is
 three screens, snapping at each): snapping to the middle of the words left the
@@ -117,6 +120,10 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   GSTREAMER_HELPERS_DIR=/usr/lib/gstreamer-1.0` (the plugin guesses Debian
   paths). On Arch, the native binary (`target/release/selecta-desktop`) uses
   the system GStreamer and needs none of this.
+- **An interrupted `tauri build` poisons the next ones:** its asset cache
+  (`target/release/build/selecta-desktop-*/out/tauri-codegen-assets`) is keyed
+  by hash, so a script left at 0 bytes is embedded again and the app opens to a
+  blank, silent window. Delete the empty file, touch `src-tauri/src/lib.rs`, rebuild.
 - **CSP vs worklets/WASM:** the window CSP must allow `script-src 'self' blob:
   'wasm-unsafe-eval'`: signalsmith-stretch (keylock) loads its AudioWorklet
   from a blob URL and compiles WASM. Without it keylock silently falls back

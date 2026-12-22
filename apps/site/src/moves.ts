@@ -13,6 +13,8 @@ export interface Booth {
   punch: number;
   /** 0..1, how molten the record is. */
   melt: number;
+  /** The crate a switch-up lands in: how much faster it turns than this one, and the hand that puts it on. */
+  next?: { ratio: number; put: () => void } | undefined;
 }
 
 export interface Move {
@@ -40,7 +42,7 @@ const land = (b: Booth, from: number) => () => {
 };
 const beatOf = (b: Booth) => Math.floor(b.t.pos * 4 + 0.05) / 4;
 
-/** Eight of the app's seventeen, performed on the page's two songs. */
+/** Ten of the app's twenty, performed on the page's two songs. */
 export const MOVES: Move[] = [
   {
     name: "Double drop",
@@ -158,6 +160,48 @@ export const MOVES: Move[] = [
       [6, () => (b.melt = 0)],
     ],
   },
+  {
+    name: "Drum swap",
+    what: "The next song's drums slide in under this one's tune.",
+    beats: 8,
+    steps: (b) => {
+      const [out, inn] = [b.lead, b.lead ? 0 : 1] as const;
+      const set = (o: number[], i: number[]) => () => {
+        b.deck = [1, 1];
+        b.stems[out] = o;
+        b.stems[inn] = i;
+        b.punch = 0.7;
+      };
+      return [[0, set([0, 1, 1, 1], [1, 0, 0, 0])], [4, set([0, 0, 1, 1], [1, 1, 0, 0])], [6, set([0, 0, 0, 1], [1, 1, 1, 0])], [8, () => {
+        b.lead = inn;
+        solo(b, inn);
+        b.punch = 1;
+      }]];
+    },
+  },
+  {
+    name: "Switch up",
+    what: "The build speeds up until it's another tempo, and another style drops.",
+    beats: 8,
+    steps: (b) => {
+      const at = beatOf(b);
+      return [
+        [0, () => {
+          b.t.setLoop(at, 1 / 4);
+          b.t.setRate(b.next?.ratio ?? 1.35, 0.00002);
+        }],
+        [4, () => b.t.setLoop(at, 1 / 8)],
+        [6, () => b.t.setLoop(at, 1 / 16)],
+        [7, () => b.t.setLoop(at, 1 / 32)],
+        [7.5, () => (b.deck = [0, 0])],
+        [8, () => {
+          b.next?.put();
+          land(b, 4)();
+          b.punch = 1.6;
+        }],
+      ];
+    },
+  },
 ];
 
 /** Runs one move at a time against the wall clock, starting on the next beat. */
@@ -188,9 +232,9 @@ export class Performer {
     b.t.setFx(20000, 0);
     solo(b, b.lead);
   }
-  advance(dt: number) {
+  advance(dt: number, speed = 1) {
     if (this.active < 0) return;
-    this.clock += dt / 0.45;
+    this.clock += (dt / 0.45) * speed;
     while (this.queue[0] && this.queue[0][0] <= this.clock) this.queue.shift()![1]();
     if (!this.queue.length && this.clock >= this.end) this.active = -1;
   }
