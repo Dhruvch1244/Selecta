@@ -799,12 +799,15 @@ async fn now_playing(_np: Option<serde_json::Value>) -> Res<()> {
 /// the output routed to a null sink and recorded, it's an end-to-end listening
 /// test of the real app (webview, GStreamer, everything).
 #[tauri::command(async)]
-async fn autoplay_config() -> Res<Option<(String, f64, bool, bool)>> {
+async fn autoplay_config() -> Res<Option<(String, f64, bool, bool, [String; 2])>> {
     Ok(std::env::var("SELECTA_AUTOPLAY").ok().map(|p| {
         let min = std::env::var("SELECTA_AUTOPLAY_MIN").ok().and_then(|m| m.parse().ok()).unwrap_or(5.0);
         // SELECTA_AUTOPLAY_AI=1: the AI builds the set (uses the user's Claude quota).
         // SELECTA_AUTOPLAY_RECORD=1: record it (WAV + tracklist in Music/Selecta Recordings).
-        (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some(), std::env::var_os("SELECTA_AUTOPLAY_RECORD").is_some())
+        // SELECTA_AUTOPLAY_FROM=switch_up: start at the song before the set's first such move.
+        // SELECTA_AUTOPLAY_DO="dropNow@20 steer:0.2@40": press a live control so many seconds in.
+        let extra = ["SELECTA_AUTOPLAY_FROM", "SELECTA_AUTOPLAY_DO"].map(|k| std::env::var(k).unwrap_or_default());
+        (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some(), std::env::var_os("SELECTA_AUTOPLAY_RECORD").is_some(), extra)
     }))
 }
 

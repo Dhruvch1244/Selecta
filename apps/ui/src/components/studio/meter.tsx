@@ -73,9 +73,9 @@ export function Meter({ read, onResetClip, label, className }: MeterProps) {
         aria-label={`${label} clip indicator${clipped ? ", clipped" : ""}`}
         onClick={onResetClip}
         {...hintProps({ label: `${label} clip LED`, value: clipped ? "Clipped (click to reset)" : "OK" })}
-        className={cn("h-1.5 w-full shrink-0 rounded-sm", clipped ? "bg-destructive" : "bg-muted")}
+        className={cn("h-1.5 w-full shrink-0 rounded-full", clipped ? "bg-destructive" : "bg-muted")}
       />
-      <canvas ref={ref} aria-hidden className="min-h-0 w-full flex-1 rounded-sm bg-muted" />
+      <canvas ref={ref} aria-hidden className="min-h-0 w-full flex-1 rounded-full bg-muted" />
     </div>
   );
 }

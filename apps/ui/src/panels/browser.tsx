@@ -6,15 +6,26 @@ import { Button } from "@/components/dsgn/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/dsgn/context-menu";
 import { Input } from "@/components/dsgn/input";
 import { Progress } from "@/components/dsgn/progress";
-import { Panel } from "@/components/studio/panel";
 import { hintProps } from "@/lib/hint";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
-const ROW = 30;
+const ROW = 26;
+/** Title, artist, genre, mood, tempo, key, length, stems. The middle ones go first when it's narrow. */
+const COLS = "grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,0.9fr)_4rem_3rem_3.5rem_4rem] items-center gap-3 px-3";
+type SortKey = "title" | "artist" | "genreTag" | "mood" | "bpm" | "camelot" | "duration" | "stems";
+const HEADS: [SortKey, string, string?][] = [["title", "Title"], ["artist", "Artist"], ["genreTag", "Genre"], ["mood", "Mood"], ["bpm", "BPM", "text-right"], ["camelot", "Key", "text-right"], ["duration", "Length", "text-right"], ["stems", "Stems", "text-right"]];
+/** Camelot keys in the order of the wheel (2A before 10A). */
+const rank = (t: TrackSummary, k: SortKey): string | number => {
+  if (k === "camelot") return t.camelot ? parseInt(t.camelot) * 2 + (t.camelot.endsWith("B") ? 1 : 0) : 99;
+  if (k === "stems") return t.stems ? 0 : 1;
+  const v = t[k];
+  return typeof v === "number" ? v : v === null ? (k === "bpm" ? 999 : "\uffff") : String(v).toLowerCase() || "\uffff";
+};
+const length = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 /**
- * Library browser. The list is windowed by hand (only visible rows are in the
+ * The library, as a table you can sort. The list is windowed by hand (only visible rows are in the
  * DOM): libraries run to tens of thousands of files, and a fixed row height
  * makes this a few lines rather than a virtualisation dependency.
  */
@@ -29,6 +40,7 @@ export function Browser() {
   const [q, setQ] = React.useState("");
   const [scrollTop, setScrollTop] = React.useState(0);
   const [height, setHeight] = React.useState(400);
+  const [sort, setSort] = React.useState<{ by: SortKey; down: boolean } | null>(null);
   const [selected, setSelected] = React.useState<string | null>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
 
@@ -42,8 +54,12 @@ export function Browser() {
 
   const rows = React.useMemo(() => {
     const n = q.trim().toLowerCase();
-    return n ? tracks.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag}`.toLowerCase().includes(n)) : tracks;
-  }, [tracks, q]);
+    const found = n ? tracks.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag} ${t.mood ?? ""} ${t.camelot ?? ""}`.toLowerCase().includes(n)) : tracks;
+    if (!sort) return found;
+    const keyed = found.map((t) => [rank(t, sort.by), t] as const);
+    keyed.sort(([a], [b]) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) * (sort.down ? -1 : 1));
+    return keyed.map((x) => x[1]);
+  }, [tracks, q, sort]);
   const first = Math.max(0, Math.floor(scrollTop / ROW) - 4);
   const visible = rows.slice(first, first + Math.ceil(height / ROW) + 8);
   const analysed = tracks.filter((t) => t.analyzed).length;
@@ -55,22 +71,42 @@ export function Browser() {
   };
 
   return (
-    <Panel
-      title="Browser"
-      tools={
-        <span className="font-mono text-[10px] tabular-nums text-muted-foreground" {...hintProps({ label: "Analysed tracks", value: `${analysed} of ${tracks.length}${failed ? `, ${failed} unreadable (point at the ⚠ for why)` : ""}` })}>
-          {analysed}/{tracks.length}
-          {failed > 0 && <span className="ml-1 text-destructive">⚠{failed}</span>}
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-2 px-3 pb-2">
+        <Input id="library-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, artist, genre, mood or key" aria-label="Search library" className="h-7 max-w-sm text-[12px]" {...hintProps({ label: "Search library", keys: "/" })} />
+        <span className="text-[11px] tabular-nums text-muted-foreground" {...hintProps({ label: "Analysed songs", value: `${analysed} of ${tracks.length}${failed ? `, ${failed} unreadable (point at the ⚠ for why)` : ""}` })}>
+          {rows.length === tracks.length ? `${tracks.length} songs` : `${rows.length} of ${tracks.length} songs`}
+          {failed > 0 && <span className="ml-2 text-destructive">⚠ {failed}</span>}
         </span>
-      }
-      bodyClassName="flex flex-col"
-    >
-      <div className="flex gap-1 border-b border-border p-1.5">
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search artist, title, genre" aria-label="Search library" className="h-7 text-xs" {...hintProps({ label: "Search library", keys: "Ctrl+F" })} />
+        <div className="ml-auto flex items-center gap-4">
+          {analysing && <Job name="Analysing" {...analysing} hint="Tempo, key and structure, on your machine" />}
+          {tagging && <Job name="Tagging" {...tagging} hint="Genre, mood and language, by the AI" />}
+          {stemming && <Job name="Stems" {...stemming} hint="Splitting vocals and drums from the music" />}
+          <Button size="xs" variant="secondary" onClick={pickFolder} {...hintProps({ label: "Add a music folder" })}>
+            Add folder
+          </Button>
+          <Button size="xs" variant="secondary" onClick={() => void scan()} disabled={scanning} {...hintProps({ label: "Rescan folders", value: settings?.musicDirs.join(", ") || "no folders yet" })}>
+            {scanning ? "Scanning…" : "Rescan"}
+          </Button>
+        </div>
       </div>
-      <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} role="listbox" aria-label="Tracks">
+      <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} role="listbox" aria-label="Songs">
+      <div className={cn(COLS, "sticky top-0 z-10 h-6 border-y border-border bg-card text-[11px] text-muted-foreground")}>
+        {HEADS.map(([k, label, cls]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setSort((s) => (s?.by !== k ? { by: k, down: false } : s.down ? null : { by: k, down: true }))}
+            className={cn("truncate text-left hover:text-foreground", cls, sort?.by === k && "text-foreground")}
+            {...hintProps({ label: `Sort by ${label.toLowerCase()}`, value: sort?.by === k ? (sort.down ? "Last to first; click for the library's own order" : "First to last; click to reverse") : "" })}
+          >
+            {label}
+            {sort?.by === k && (sort.down ? " ↓" : " ↑")}
+          </button>
+        ))}
+      </div>
         {rows.length === 0 ? (
-          <EmptyLibrary hasDirs={!!settings?.musicDirs.length} onAdd={pickFolder} onScan={scan} scanning={scanning} />
+          tracks.length ? <p className="p-4 text-center text-muted-foreground">Nothing in your library matches “{q}”.</p> : <EmptyLibrary hasDirs={!!settings?.musicDirs.length} onAdd={pickFolder} onScan={scan} scanning={scanning} />
         ) : (
           <div style={{ height: rows.length * ROW }} className="relative">
             {visible.map((t, k) => (
@@ -79,35 +115,18 @@ export function Browser() {
           </div>
         )}
       </div>
-      <footer className="flex flex-col gap-1.5 border-t border-border p-1.5">
-        {analysing && (
-          <div className="flex items-center gap-2" {...hintProps({ label: "Background analysis", value: `${analysing.done} of ${analysing.total} tracks` })}>
-            <Progress value={(analysing.done / Math.max(1, analysing.total)) * 100} className="h-1" />
-            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">{analysing.done}/{analysing.total}</span>
-          </div>
-        )}
-        {tagging && (
-          <div className="flex items-center gap-2" {...hintProps({ label: "AI tagging", value: `${tagging.done} of ${tagging.total} tracks: genre, mood, language` })}>
-            <Progress value={(tagging.done / Math.max(1, tagging.total)) * 100} className="h-1" />
-            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">AI {tagging.done}/{tagging.total}</span>
-          </div>
-        )}
-        {stemming && (
-          <div className="flex items-center gap-2" {...hintProps({ label: "Stem separation", value: `${stemming.done} of ${stemming.total} tracks: splitting vocals from the beat` })}>
-            <Progress value={(stemming.done / Math.max(1, stemming.total)) * 100} className="h-1" />
-            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">STEM {stemming.done}/{stemming.total}</span>
-          </div>
-        )}
-        <div className="flex gap-1">
-          <Button size="xs" variant="secondary" onClick={pickFolder} {...hintProps({ label: "Add a music folder" })}>
-            Add folder
-          </Button>
-          <Button size="xs" variant="soft" onClick={() => void scan()} disabled={scanning} {...hintProps({ label: "Rescan folders", value: settings?.musicDirs.join(", ") || "no folders yet" })}>
-            {scanning ? "Scanning…" : "Rescan"}
-          </Button>
-        </div>
-      </footer>
-    </Panel>
+    </div>
+  );
+}
+
+/** One kind of background work: what, how far. */
+function Job({ name, done, total, hint }: { name: string; done: number; total: number; hint: string }) {
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-muted-foreground" {...hintProps({ label: `${name}: ${done} of ${total} songs`, value: hint })}>
+      <span>{name}</span>
+      <Progress value={(done / Math.max(1, total)) * 100} className="h-1 w-16" />
+      <span className="font-mono text-[10px] tabular-nums">{done}/{total}</span>
+    </div>
   );
 }
 
@@ -127,30 +146,21 @@ function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top
             if (e.key === "Enter") onLoad(e.shiftKey ? "B" : "A");
           }}
           {...hintProps({ label: `${t.artist} – ${t.title}`, value: t.error ? `Can't analyse: ${t.error}` : t.analyzed ? `${t.bpm?.toFixed(1)} BPM · ${t.key} (${t.camelot})${t.mood ? ` · ${t.mood}` : ""}${t.stems ? " · stems ready" : ""}` : "not analysed yet", keys: "Enter → A · Shift+Enter → B" })}
-          style={{ top, height: 30 }}
-          className={cn(
-            "absolute inset-x-0 flex cursor-default items-center gap-2 border-b border-border/40 px-2 outline-none",
-            selected ? "bg-accent/15" : "hover:bg-muted",
-          )}
+          style={{ top, height: ROW }}
+          className={cn(COLS, "absolute inset-x-0 cursor-default text-[12px] text-muted-foreground outline-none", selected ? "bg-accent/15" : "hover:bg-secondary")}
         >
-          <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate text-[12px] text-foreground">{t.title}</div>
-            <div className="flex items-center gap-1 truncate text-[10px] text-muted-foreground">
-              <span className="truncate">{t.artist || "Unknown artist"}</span>
-              {t.mood && <span className="shrink-0 rounded-[2px] bg-muted px-1 text-[9px] uppercase tracking-wide">{t.mood}</span>}
-              {t.stems && (
-                <span className="shrink-0 rounded-[2px] border border-[var(--magenta)]/50 px-0.5 font-mono text-[8.5px] text-[var(--magenta)]" aria-label="Has stems" title="Vocal stem ready">
-                  STEM
-                </span>
-              )}
-            </div>
-          </div>
+          <span className="truncate font-medium text-foreground">{t.title}</span>
+          <span className="truncate">{t.artist || "Unknown artist"}</span>
+          <span className="truncate">{t.genreTag}</span>
+          <span className="truncate">{t.mood}</span>
           {t.error ? (
-            <span className="w-10 text-right text-[12px] text-destructive" aria-label={`Can't analyse: ${t.error}`}>⚠</span>
+            <span className="text-right text-destructive" aria-label={`Can't analyse: ${t.error}`}>⚠</span>
           ) : (
-            <span className="w-10 text-right font-mono text-[11px] tabular-nums text-muted-foreground">{t.bpm ? t.bpm.toFixed(1) : "···"}</span>
+            <span className="text-right font-mono text-[11px] tabular-nums text-foreground">{t.bpm ? t.bpm.toFixed(1) : "···"}</span>
           )}
-          <span className="w-7 text-right font-mono text-[11px] text-[var(--cyan)]">{t.camelot ?? ""}</span>
+          <span className="text-right font-mono text-[11px] text-foreground">{t.camelot ?? ""}</span>
+          <span className="text-right font-mono text-[11px] tabular-nums">{length(t.duration)}</span>
+          <span className="text-right text-[11px]">{t.stems ? "Ready" : ""}</span>
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>

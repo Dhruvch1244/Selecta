@@ -21,9 +21,12 @@ export interface DragValueOptions {
   travel?: number;
   /** Drag direction: vertical (knobs, faders) or horizontal (crossfader). */
   axis?: "x" | "y";
+  /** Where the control really is when a hand takes it (a set may have moved it since the last render). */
+  live?: () => number;
 }
 
-export function useDragValue({ value, min, max, defaultValue, onChange, label, format, keys, travel = 200, axis = "y" }: DragValueOptions) {
+export function useDragValue({ value, live, min, max, defaultValue, onChange, label, format, keys, travel = 200, axis = "y" }: DragValueOptions) {
+  const now = () => live?.() ?? value;
   const drag = React.useRef<{ y: number; v: number } | null>(null);
   const at = (e: React.PointerEvent<HTMLElement>) => (axis === "x" ? -e.clientX : e.clientY);
   const span = max - min;
@@ -46,8 +49,8 @@ export function useDragValue({ value, min, max, defaultValue, onChange, label, f
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
       if (e.button !== 0) return;
       e.currentTarget.setPointerCapture(e.pointerId);
-      drag.current = { y: at(e), v: value };
-      show(value);
+      drag.current = { y: at(e), v: now() };
+      show(now());
     },
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => {
       const d = drag.current;
@@ -59,17 +62,18 @@ export function useDragValue({ value, min, max, defaultValue, onChange, label, f
       drag.current = null;
       e.currentTarget.releasePointerCapture(e.pointerId);
     },
-    onPointerEnter: () => show(value),
+    onPointerEnter: () => show(now()),
     onPointerLeave: () => {
       if (!drag.current) useHintStore.getState().set(null);
     },
     onDoubleClick: () => commit(defaultValue),
-    onWheel: (e: React.WheelEvent<HTMLElement>) => commit(value - Math.sign(e.deltaY) * span * (e.shiftKey ? 0.005 : 0.03)),
+    onWheel: (e: React.WheelEvent<HTMLElement>) => commit(now() - Math.sign(e.deltaY) * span * (e.shiftKey ? 0.005 : 0.03)),
     onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
       const step = span * (e.shiftKey ? 0.005 : 0.02);
+      const v = now();
       const map: Record<string, number> = {
-        ArrowUp: value + step, ArrowRight: value + step, ArrowDown: value - step, ArrowLeft: value - step,
-        PageUp: value + span * 0.1, PageDown: value - span * 0.1, Home: min, End: max,
+        ArrowUp: v + step, ArrowRight: v + step, ArrowDown: v - step, ArrowLeft: v - step,
+        PageUp: v + span * 0.1, PageDown: v - span * 0.1, Home: min, End: max,
       };
       const next = map[e.key];
       if (next !== undefined) {

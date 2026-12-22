@@ -6,7 +6,7 @@
 // PR's loop roll). Track audio is fetched through an injected `loadTrack`,
 // so this package never touches Tauri or the network itself.
 
-import type { Layer, SetPlan, SetTrack } from "@selecta/protocol";
+import type { Analysis, Layer, SetPlan, SetTrack } from "@selecta/protocol";
 import { type Deck, type DeckId, EQ_KILL_DB, type LayerDeckId, type LoadedTrack } from "./deck";
 import type { Engine } from "./engine";
 import { barOfPos, beatAtBar, gridOf, matchRate, posOfBar } from "./grid";
@@ -597,33 +597,108 @@ export class Conductor {
     });
     // Not decoded in time: give the current track another phrase rather than cut early.
     if (tFrom - now < 0.25) {
-      const tr = next.trans;
-      // A drop-on-drop move waits for the outgoing's *next* drop, so both
-      // drops still hit together. Pushing it 8 bars landed the incoming's
-      // drop in the middle of the outgoing's (heard as "out of sync").
-      let by = 8;
-      if ((tr.kind === "double_drop" || tr.kind === "mashup" || tr.kind === "trade") && tr.swapAt !== null) {
-        // (A trade starts on the shared drop; the others arrive at it.)
-        const swap = tr.kind === "trade" ? tr.fromBar : tr.swapAt;
-        const bars = live.track.analysis.bars;
-        const d = live.track.analysis.drops.find((x) => x >= swap + 8 && x <= swap + 48 && x + 16 < bars);
-        if (d !== undefined) by = d - swap;
-        else next.trans = { ...tr, kind: "bassswap" };
-        // Its loop over the double drop moves with it.
-        for (const l of cur.layers ?? []) if (l.overMix && l.fromBar >= swap) Object.assign(l, { fromBar: l.fromBar + by, toBar: l.toBar + by });
-      }
-      const t = next.trans;
-      for (const k of ["fromBar", "enterAt"] as const) t[k] += by;
-      if (t.swapAt !== null) t.swapAt += by;
-      if (t.voxOut != null) t.voxOut += by;
-      if (t.voxInFrom != null) t.voxInFrom += by;
-      cur.outBar += by;
+      if (live.track) this.postpone(live.track.analysis, cur, next, 8);
       // About to run out of track while waiting: hold the current phrase in
       // a 4-bar loop on the grid (as a DJ would) instead of playing into silence.
-      const bars = live.track.analysis.bars;
-      if (cur.outBar + 8 >= bars && !live.loop) live.setLoop(16);
+      if (live.track && cur.outBar + 8 >= live.track.analysis.bars && !live.loop) live.setLoop(16);
       this.host.onEvent?.({ type: "postponed", index: this.index + 1 });
     }
+  }
+
+  /** Push the move out of `cur` (whose analysis is `a`) back `by` bars, or to the drop it needs, with everything timed with it. */
+  private postpone(a: Analysis, cur: SetTrack, next: SetTrack, by: number): void {
+    const tr = next.trans;
+    // A drop-on-drop move waits for the outgoing's *next* drop, so both
+    // drops still hit together. Pushing it 8 bars landed the incoming's
+    // drop in the middle of the outgoing's (heard as "out of sync").
+    if ((tr.kind === "double_drop" || tr.kind === "mashup" || tr.kind === "trade") && tr.swapAt !== null) {
+      // (A trade starts on the shared drop; the others arrive at it.)
+      const swap = tr.kind === "trade" ? tr.fromBar : tr.swapAt;
+      const d = a.drops.find((x) => x >= swap + 8 && x <= swap + 48 && x + 16 < a.bars);
+      if (d !== undefined) by = d - swap;
+      else next.trans = { ...tr, kind: "bassswap" };
+      // Its loop over the double drop moves with it.
+      for (const l of cur.layers ?? []) if (l.overMix && l.fromBar >= swap) Object.assign(l, { fromBar: l.fromBar + by, toBar: l.toBar + by });
+    }
+    const t = next.trans;
+    for (const k of ["fromBar", "enterAt"] as const) t[k] += by;
+    if (t.swapAt !== null) t.swapAt += by;
+    if (t.voxOut != null) t.voxOut += by;
+    if (t.voxInFrom != null) t.voxInFrom += by;
+    cur.outBar += by;
+  }
+
+  /** The playing deck and track, when nothing is in the way of a live move on it. */
+  private free(): { live: Deck; cur: SetTrack; next: SetTrack | null; bar: number; exit: number } | null {
+    const live = this.live;
+    const cur = this.plan?.tracks[this.index];
+    if (!live?.track || !cur || this.pending || !this.running) return null;
+    const next = this.plan!.tracks[this.index + 1] ?? null;
+    const now = this.engine.ctx.currentTime;
+    if (live.busyUntil > now) return null;
+    return { live, cur, next, bar: live.bar(), exit: next?.trans.fromBar ?? cur.outBar };
+  }
+
+  /**
+   * "Drop now": the next bar rolls up and lands on this song's next drop. With
+   * none left before the next move, the next song's drop slams in instead.
+   */
+  async dropNow(): Promise<"drop" | "next" | "busy" | "none"> {
+    const f = this.free();
+    if (!f || f.exit - f.bar < 2.5) return "busy";
+    const drop = f.live.track!.analysis.drops.find((d) => d > f.bar + 2 && d + 8 <= f.exit);
+    if (drop !== undefined) {
+      const at = f.live.nextBeat(4, this.engine.ctx.currentTime + 0.15);
+      const beat = f.live.beatSec(f.live.bar(at));
+      if (!fire(this.fx, "roll_build:1", { deck: f.live, at, beats: 4, jumpTo: drop })) return "busy";
+      fire(this.fx, "impact:boom", { deck: f.live, at: at + 4 * beat, beats: 2 });
+      return "drop";
+    }
+    if (!f.next) return "none";
+    const k = this.index + 1;
+    const track = await this.prepare(k).catch(() => null);
+    const g = this.free();
+    if (!track || !g || g.live !== f.live || g.next !== f.next) return "busy";
+    const a = track.analysis;
+    const after = this.plan!.tracks[k + 1];
+    const until = after?.trans.fromBar ?? f.next.outBar;
+    const land = a.drops.find((d) => d + 8 <= until) ?? a.drops.find((d) => d + 24 <= a.bars);
+    if (land === undefined) return "none";
+    // Planned to leave before its drop: it stays for it now.
+    if (until < land + 8) {
+      const by = Math.ceil((land + 16 - until) / 8) * 8;
+      if (after) this.postpone(a, g.next!, after, by);
+      else g.next!.outBar = Math.min(a.bars, until + by);
+    }
+    const b = Math.ceil(g.live.bar() + 1.2);
+    g.cur.outBar = b;
+    g.next!.inBar = land;
+    g.next!.trans = { kind: "slam", fromBar: b, len: 0, enterAt: b, swapAt: null, echoDiv: null, voxOut: null, loopFrom: null, loopBars: null, voxInFrom: null, air: 0.5 };
+    return "next";
+  }
+
+  /** "Rewind that": pull up, and the last drop comes round again from its build. */
+  pullUp(): "ok" | "busy" | "none" {
+    const f = this.free();
+    if (!f || f.exit - f.bar < 2.5) return "busy";
+    const a = f.live.track!.analysis;
+    const drop = [...a.drops].reverse().find((d) => d <= f.bar - 1);
+    if (drop === undefined) return "none";
+    const at = f.live.nextBeat(4, this.engine.ctx.currentTime + 0.15);
+    return fire(this.fx, "rewind:8", { deck: f.live, at, beats: 4, jumpTo: Math.max(a.startBar, drop - 8) }) ? "ok" : "busy";
+  }
+
+  /** "Stay on this one": the next move waits 16 bars more (for its drop, if it lands on one). */
+  stay(): "ok" | "busy" | "none" {
+    const f = this.free();
+    if (!f?.next) return f ? "none" : "busy";
+    if (f.live.timeOfBar(f.exit) - this.engine.ctx.currentTime < LOOKAHEAD + 0.2) return "busy";
+    // Only as far as the song goes: whole phrases, and none left means it can't.
+    const room = f.live.track!.analysis.bars - 8 - f.cur.outBar;
+    const by = room >= 16 ? 16 : room >= 8 ? 8 : 0;
+    if (!by) return "none";
+    this.postpone(f.live.track!.analysis, f.cur, f.next, by);
+    return "ok";
   }
 
   /** The beat the last tempo-ride step was scheduled on (one step per beat). */

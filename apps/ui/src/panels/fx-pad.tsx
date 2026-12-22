@@ -1,23 +1,21 @@
 import * as React from "react";
 import { type AnyDeckId, fire } from "@selecta/engine";
 import catalog from "@selecta/protocol/fx-catalog.json";
-import { Panel } from "@/components/studio/panel";
 import { hintProps, useHintStore } from "@/lib/hint";
 import { getEngine, useApp } from "@/lib/store";
 import { useSet } from "@/lib/set-store";
 import { cn } from "@/lib/utils";
 
-const CATEGORIES = ["build", "hit", "horn", "roll", "echo", "space", "filter", "gate", "mod", "dist", "tape"] as const;
+const GROUPS: [string, string][] = [["build", "Builds"], ["roll", "Rolls"], ["echo", "Echoes"], ["space", "Space"], ["filter", "Filters"], ["gate", "Gates"], ["mod", "Modulation"], ["dist", "Dirt"], ["tape", "Turntable"], ["hit", "Hits"], ["horn", "Horns"]];
 const QUANT: [string, number][] = [["Beat", 1], ["Bar", 4], ["Off", 0]];
 
 /**
- * The FX pad: every effect the director can use, playable live. Pads are
+ * Every effect the director can use, on one board, playable live. Pads are
  * quantised to the playing deck's grid (beat or bar) so a hand-fired roll
  * lands like a scripted one. Targets the deck you pick, or the one leading
  * the mix.
  */
 export function FxPad() {
-  const [cat, setCat] = React.useState<(typeof CATEGORIES)[number]>("build");
   const [target, setTarget] = React.useState<"lead" | AnyDeckId>("lead");
   const [quant, setQuant] = React.useState(1);
   const [flash, setFlash] = React.useState<string | null>(null);
@@ -39,60 +37,45 @@ export function FxPad() {
     if (!ok) useHintStore.getState().set({ label: "Deck busy", value: "Another loop or turntable move is still running" });
   };
 
-  const items = catalog.filter((c) => c.category === cat);
   return (
-    <Panel
-      title="FX"
-      tools={
-        <div className="flex items-center gap-2 text-[11px]">
-          <Segmented label="Target" value={target} options={[["Lead", "lead"], ["A", "A"], ["B", "B"], ["C", "C"], ["D", "D"]]} onChange={(v) => setTarget(v as typeof target)} />
-          <Segmented label="Quantise" value={String(quant)} options={QUANT.map(([l, v]) => [l, String(v)])} onChange={(v) => setQuant(Number(v))} />
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex shrink-0 items-center gap-4 px-3 pb-2 text-[11px]">
+        <Segmented label="Play on" value={target} options={[["Leading deck", "lead"], ["A", "A"], ["B", "B"], ["C", "C"], ["D", "D"]]} onChange={(v) => setTarget(v as typeof target)} />
+        <Segmented label="Land on" value={String(quant)} options={QUANT.map(([l, v]) => [l, String(v)])} onChange={(v) => setQuant(Number(v))} />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-1">
+        <div className="columns-[19rem] gap-4">
+        {GROUPS.map(([cat, name]) => (
+          <section key={cat} aria-label={name} className="mb-2.5 break-inside-avoid">
+            <h3 className="mb-1 text-[11px] font-medium text-muted-foreground">{name}</h3>
+            <div className="grid grid-cols-3 gap-1">
+              {catalog.filter((c) => c.category === cat).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => play(f.id, f.beats)}
+                  {...hintProps({ label: f.label, value: `${f.beats} beat${f.beats === 1 ? "" : "s"}${f.target === "master" ? " · over the whole mix" : ""} · lands on ${quant === 4 ? "the next bar" : quant ? "the next beat" : "your click"}` })}
+                  className={cn("h-7 truncate rounded-md border px-1.5 text-left text-[11.5px] font-medium active:translate-y-px", flash === f.id ? "border-accent bg-accent text-accent-foreground" : "border-border bg-secondary text-foreground hover:border-[var(--ink-faint)]")}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
         </div>
-      }
-      bodyClassName="flex flex-col gap-1.5 p-1.5"
-    >
-      <div className="flex flex-wrap gap-1" role="tablist" aria-label="Effect categories">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            role="tab"
-            aria-selected={c === cat}
-            onClick={() => setCat(c)}
-            className={cn("rounded-sm border px-2 py-0.5 font-display text-[11px] uppercase tracking-wider", c === cat ? "border-accent bg-accent text-accent-foreground" : "border-border bg-secondary text-muted-foreground hover:text-foreground")}
-          >
-            {c} <span className="opacity-60">{catalog.filter((x) => x.category === c).length}</span>
-          </button>
-        ))}
       </div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1">
-        {items.map((f) => (
-          <button
-            key={f.id}
-            type="button"
-            onClick={() => play(f.id, f.beats)}
-            {...hintProps({ label: f.label, value: `${f.beats} beat${f.beats === 1 ? "" : "s"}${f.target === "master" ? " · synth over the mix" : ""} · quantised to ${quant === 4 ? "the bar" : quant ? "the beat" : "nothing"}` })}
-            className={cn(
-              "h-11 rounded-sm border border-border bg-secondary px-1.5 text-left shadow-ambient transition-colors duration-100 active:translate-y-px",
-              flash === f.id ? "border-accent bg-accent/25" : "hover:border-[var(--ink-faint)]",
-            )}
-          >
-            <span className="block truncate text-[11.5px] font-medium text-foreground">{f.label}</span>
-            <span className="block font-mono text-[9.5px] text-muted-foreground">{f.beats}b{f.target === "master" ? " · synth" : ""}</span>
-          </button>
-        ))}
-      </div>
-    </Panel>
+    </div>
   );
 }
 
 function Segmented({ label, value, options, onChange }: { label: string; value: string; options: [string, string][]; onChange: (v: string) => void }) {
   return (
-    <div className="flex items-center gap-1" role="radiogroup" aria-label={label}>
-      <span className="font-display uppercase tracking-wider text-[var(--ink-faint)]">{label}</span>
-      <div className="flex overflow-hidden rounded-sm border border-border">
+    <div className="flex items-center gap-2" role="radiogroup" aria-label={label}>
+      <span className="text-muted-foreground">{label}</span>
+      <div className="flex overflow-hidden rounded-md border border-border">
         {options.map(([l, v]) => (
-          <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)} className={cn("px-1.5 py-px font-mono text-[10px]", value === v ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground hover:text-foreground")}>
+          <button key={v} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)} className={cn("px-2 py-0.5 text-[11px]", value === v ? "bg-accent text-accent-foreground" : "bg-muted text-muted-foreground hover:text-foreground")}>
             {l}
           </button>
         ))}

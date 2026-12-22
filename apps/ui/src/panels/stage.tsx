@@ -9,34 +9,10 @@ import { hintProps } from "@/lib/hint";
 import { leadDeck } from "@/lib/now-playing";
 import { getConductor, useSet } from "@/lib/set-store";
 import { getEngine, useApp } from "@/lib/store";
-import { DECK_COLOR } from "@/panels/deck-lane";
+import { DECK_COLOR, MOVE_LABEL } from "@/lib/decks";
 
 /** Bars in a phrase, for the phrase counter. */
 const PHRASE = 8;
-
-const MOVE_LABEL: Record<string, string> = {
-  start: "Start",
-  blend: "Blend",
-  bassswap: "Bass swap",
-  double_drop: "Double drop",
-  filter: "Filter fade",
-  echo_out: "Echo out",
-  slam: "Slam",
-  backspin: "Backspin",
-  tape_stop: "Tape stop",
-  rewind: "Rewind",
-  loop_roll: "Loop roll",
-  acapella_build: "Acapella build",
-  bootleg: "Bootleg",
-  mashup: "Mashup",
-  trade: "Drop trade",
-  chop_in: "Chop in",
-  melt: "Melt",
-  roll_in: "Roll in",
-  vocal_out: "Vocal out",
-  drum_swap: "Drum swap",
-  switch_up: "Switch up",
-};
 
 const FX_LABEL = new Map((catalog as FxDef[]).map((f) => [f.id, f.label]));
 
@@ -181,7 +157,7 @@ export function StageView({ onClose }: { onClose: () => void }) {
               {cur ? (cur.trans.kind === "start" ? " · Opening track" : ` · Came in on ${withArticle((MOVE_LABEL[cur.trans.kind] ?? cur.trans.kind).toLowerCase())}`) : ""}
             </span>
           </div>
-          <h1 className="truncate font-display text-7xl font-semibold leading-none" style={{ color }}>
+          <h1 className="truncate pb-2 font-display text-7xl font-semibold leading-none" style={{ color }}>
             {title}
           </h1>
           <p className="truncate text-3xl text-muted-foreground">{artist}</p>
@@ -292,7 +268,7 @@ function Lyrics({ deckId, trackId }: { deckId: DeckId; trackId: string }) {
   return (
     <div className="mt-6 flex flex-col gap-2" aria-live="off">
       <div ref={prev} className="min-h-[1.5em] truncate text-2xl text-[var(--ink-faint)]" />
-      <div ref={now} className="min-h-[1.25em] truncate font-display text-5xl font-semibold" />
+      <div ref={now} className="min-h-[1.25em] truncate font-display text-5xl font-semibold leading-tight" />
       <div ref={after} className="min-h-[1.5em] truncate text-2xl text-muted-foreground" />
     </div>
   );

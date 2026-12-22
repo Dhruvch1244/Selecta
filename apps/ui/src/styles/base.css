@@ -1,11 +1,11 @@
 @import "./tokens.css";
-@import "@fontsource-variable/inter";
+@import "@fontsource-variable/hanken-grotesk";
 @import "@fontsource-variable/jetbrains-mono";
 @import "@fontsource/barlow-condensed/500.css";
 @import "@fontsource/barlow-condensed/600.css";
 
 /*
- * A DAW is an application, not a document: no page scroll, no text
+ * A DJ booth is an application, not a document: no page scroll, no text
  * selection on controls, a 12px base so dense panels stay legible, and
  * motion kept to 80-150 ms state changes. Panels never animate in.
  */

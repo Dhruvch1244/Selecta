@@ -55,7 +55,9 @@ pactl unload-module $MOD   # always
 ```
 
 `SELECTA_AUTOPLAY` rescans, plans by rules (no AI quota), plays, logs every
-conductor event and exits. Check the recording for dropouts, clicks and
+conductor event and exits. `SELECTA_AUTOPLAY_FROM=switch_up` starts at the song
+before the set's first such move, and `SELECTA_AUTOPLAY_DO="dropNow@20
+steer:0.2@40"` presses the live controls so many seconds in. Check the recording for dropouts, clicks and
 silences, and check that the logged transitions are what the prompt asked for.
 
 ### The landing page (`apps/site`, selecta.dhruvchoudhary.com)
@@ -304,12 +306,19 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   miscounts at the first join, its worklet dies and the render is silent (a
   whole song was muted). Send the audio in one call, transferring the arrays,
   and run the self-test after touching `keylock.ts`: Vitest can't see this.
-- **Every panel is its own compositing layer** (`Panel`: `will-change` +
-  `contain`). WebKitGTK merges a frame's damage into one rectangle, so a meter
+- **Every panel is its own compositing layer** (`will-change-transform` +
+  `[contain:layout_paint]` on its section). WebKitGTK merges a frame's damage into one rectangle, so a meter
   and a waveform at opposite ends repainted the whole window: 30 fps idle,
   25 in transitions, with only 5 ms of JS per frame. In `onFrame`, never
   read `clientWidth` (use `fit`), never write unchanged text (`setText`), and
-  skip a canvas whose picture hasn't changed.
+  skip a canvas whose picture hasn't changed. All decks' waveforms share one
+  canvas (`theatre-canvas.tsx`), and knobs and faders take a `live` getter that
+  the frame loop paints, not React state: that took mixing from 36-59 fps to 60.
+- **Live controls edit the conductor's plan, not the store's:** `dropNow`,
+  `stay` and `pullUp` move the bars of `conductor.plan`; the timeline shows the
+  store's copy. "Drop now" may land in the next song, which can be planned to
+  leave before its drop: its own exit is pushed back with it. Steering keeps
+  everything up to the next (already loading) track and re-scripts the rest.
 - **Nothing track-sized on the main thread:** a stem track is ~230 MB of
   samples; splitting, measuring or copying it froze the UI 200-300 ms right
   in the middle of transitions. Heavy work goes in `engine/heavy.ts` (worker),
