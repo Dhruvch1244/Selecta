@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findHook, pattern, renderChops, type Slice } from "./chops";
+import { findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, type Slice } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -108,5 +108,55 @@ describe("vocal chops", () => {
     let step = 0;
     for (let i = 1; i < o!.length; i++) step = Math.max(step, Math.abs(o![i]! - o![i - 1]!));
     expect(step).toBeLessThan(0.04); // the tone's own slope is 0.031
+  });
+
+  it("finds the song's line, where it starts and how long it runs", () => {
+    // "push the tempo": three syllables over two beats, every 8 beats, among one-off words.
+    const lines = [1, 5, 9, 13];
+    const words: [number, number, number, number][] = [];
+    for (const t of lines) words.push([t, 0.2, 300, 0.3], [t + 0.25, 0.2, 400, 0.3], [t + 0.5, 0.45, 520, 0.3]);
+    words.push([2.6, 0.15, 900, 0.3], [3.3, 0.3, 1500, 0.25], [6.8, 0.2, 700, 0.3], [11.2, 0.12, 2200, 0.3], [14.6, 0.2, 650, 0.3]);
+    const found = findPhrase(vocal(words), SR, 0, 16, BEAT);
+    expect(found).not.toBeNull();
+    expect(Math.min(...lines.map((t) => Math.abs(found!.at - t)))).toBeLessThan(0.03);
+    expect(found!.beats).toBe(2);
+  });
+
+  it("finds no line in silence, bleed or one-off words", () => {
+    expect(findPhrase(new Float32Array(16 * SR), SR, 0, 16, BEAT)).toBeNull();
+    const random = vocal([[1, 0.2, 300, 0.3], [3.1, 0.4, 800, 0.3], [6.2, 0.3, 1300, 0.3], [9.7, 0.2, 2100, 0.3], [12.4, 0.5, 450, 0.3]]);
+    expect(findPhrase(random, SR, 0, 16, BEAT)).toBeNull();
+  });
+
+  it("line patterns stay in their bars, leave room and differ from layer to layer", () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 200; seed++) {
+      for (const P of [1, 2, 3, 4]) {
+        for (const style of ["call", "bounce"] as const) {
+          const hits = linePattern(style, 8, seed, P);
+          expect(hits.length).toBeGreaterThan(0);
+          for (const x of hits) expect(x.at + x.len, `${style} P${P} seed ${seed}`).toBeLessThanOrEqual(32 + 1e-9);
+          const sorted = [...hits].sort((a, b) => a.at - b.at);
+          for (let i = 1; i < sorted.length; i++) expect(sorted[i]!.at).toBeGreaterThanOrEqual(sorted[i - 1]!.at + sorted[i - 1]!.len - 1e-9);
+          expect(hits.reduce((t, x) => t + x.len, 0)).toBeLessThan(32 * 0.75);
+          if (P === 2 && style === "bounce") seen.add(JSON.stringify(hits));
+        }
+      }
+      const b = lineBuild(16, seed, 2);
+      const last = b.at(-1)!;
+      expect(last.at + last.len).toBeCloseTo(16 * 4 - 0.5);
+    }
+    expect(seen.size).toBeGreaterThan(150);
+  });
+
+  it("plays a line's last word as an echo, from inside the line", () => {
+    const tone = Float32Array.from({ length: 8 * SR }, (_, i) => (i < 1.5 * SR ? 0.5 * Math.sin((2 * Math.PI * 220 * i) / SR) : 0.5 * Math.sin((2 * Math.PI * 660 * i) / SR)));
+    const src = { numberOfChannels: 1, sampleRate: SR, length: tone.length, getChannelData: () => tone };
+    // A 2-beat line at 1 s: its last half beat (1.5-1.75 s) is the 660 Hz word.
+    const [o] = renderChops(src, [{ at: 1, score: 1 }], [{ at: 0, len: 0.5, src: 0, off: 1 }], BEAT, 1);
+    const seg = o!.subarray(Math.round(0.03 * SR), Math.round(0.2 * SR));
+    let z = 0;
+    for (let i = 1; i < seg.length; i++) if (seg[i - 1]! < 0 !== seg[i]! < 0) z++;
+    expect(z / 2 / (seg.length / SR)).toBeCloseTo(660, -1);
   });
 });

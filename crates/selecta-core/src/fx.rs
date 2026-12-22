@@ -231,6 +231,12 @@ pub fn cut_build(cut_at: u32, chaos: f64, rapid: bool) -> Vec<FxCue> {
         .collect()
 }
 
+/// Whether the track builds into the drop at `bar` by itself: a build
+/// section of at least two bars runs right up to it.
+fn builds_itself(a: &Analysis, bar: u32) -> bool {
+    a.sections.iter().any(|s| s.kind == crate::analysis::SectionKind::Build && s.end + 1 >= bar && s.end <= bar && s.end >= s.start + 2)
+}
+
 /// Below this chaos a set is calm: builds are filter sweeps, no risers.
 const CALM: f64 = 0.3;
 
@@ -268,35 +274,65 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         // A calm set builds less often, with the filter alone, and keeps its
         // hits for the odd drop (a chill set had 12 risers and 4 impacts in
         // 11 tracks).
-        if rng.next_f64() < 0.15 + 0.8 * chaos {
-            // A build is a stack, not one effect: a riser over the last 4-8
-            // bars, the track high-passed away over the last 2-4, and a loop
-            // roll tightening into the drop: a bar at low chaos, 2 or 4 bars
-            // (a bar, half, quarter... down to 1/16) higher up. A long roll
-            // brings its own rising high-pass, so it replaces the sweep.
-            // (One random effect per build was the "weak buildups" feedback.)
-            // They act on different parts of the chain (master synth, deck
-            // filter insert, deck playback), so they layer cleanly.
+        // A track that builds into its own drop (a snare roll, a riser, the
+        // bass pulled out) gets nothing stacked on it: a riser, a loop roll
+        // and a sweep on top of the producer's build fought it ("roll-ups
+        // sound weird"). A DJ lets that build play, and at most kills the
+        // bass for the last beat. The DJ's build is for drops that come
+        // out of a breakdown or a groove with no build of their own.
+        if builds_itself(a, d as u32) {
+            if chaos >= CALM && rng.next_f64() < 0.5 {
+                let at = d - 0.25;
+                if at >= lo && free(&taken, at, d) {
+                    cues.push(FxCue {
+                        bar: at,
+                        fx: "bass_cut:1".into(),
+                        beats: 1.0,
+                        reason: format!("Bass out for the last beat of the track's own build into bar {d}"),
+                    });
+                    taken.push((at, d));
+                }
+            } else {
+                taken.push((d - 4.0, d));
+            }
+        } else if rng.next_f64() < 0.15 + 0.8 * chaos {
+            // One build, one lead, as a DJ plays it: a loop roll tightening
+            // into the drop, or the track high-passed away, with a riser
+            // under the sweep once the set is lively and under the roll only
+            // at the wild end. All three at once (riser + sweep + roll, from
+            // the "weak buildups" round) fought each other: the roll then
+            // stuttered a track already filtered thin ("roll-ups sound weird").
+            // A roll needs drums in the bars it loops: rolling a pad or half
+            // a word of a breakdown is a glitch, not a build.
             let long = chaos > 0.55;
             let (riser, sweep) = if long { ("riser:8", "hp_sweep:4") } else { ("riser:4", "hp_sweep:2") };
-            let span = def(riser).map(|x| x.beats / 4.0).unwrap_or(4.0);
+            let roll = if chaos < CALM {
+                None
+            } else if chaos < 0.45 {
+                (rng.next_f64() < 0.45).then_some("roll_build:1")
+            } else if long && rng.next_f64() < chaos - 0.25 {
+                Some("roll_build:4")
+            } else if rng.next_f64() < 0.55 {
+                Some(if rng.next_f64() < 0.6 { "roll_build:2" } else { "roll_build:1" })
+            } else {
+                None
+            };
+            let drummed = |bars: f64| {
+                let (from, to) = (((d - bars).max(0.0)) as usize, (d as usize).min(a.bar_drums.len()));
+                to > from && a.bar_drums[from..to].iter().sum::<f32>() / (to - from) as f32 >= 0.5
+            };
+            let roll = roll.filter(|id| def(id).is_some_and(|x| drummed(x.beats / 4.0)));
+            let layers: Vec<&str> = match roll {
+                Some(r) if chaos >= 0.75 => vec![riser, r],
+                Some(r) => vec![r],
+                None if chaos >= CALM => vec![riser, sweep],
+                None => vec![sweep],
+            };
+            let span = layers.iter().filter_map(|id| def(id)).map(|x| x.beats / 4.0).fold(0.0, f64::max);
             let start = d - span;
-            if start >= lo && free(&taken, start, d) {
+            if span > 0.0 && start >= lo && free(&taken, start, d) {
                 let reason = format!("Build into the drop at bar {d}");
-                let roll = if chaos < CALM {
-                    None
-                } else if chaos < 0.45 {
-                    (rng.next_f64() < 0.6).then_some("roll_build:1")
-                } else if long && rng.next_f64() < chaos - 0.25 {
-                    Some("roll_build:4")
-                } else {
-                    Some(if rng.next_f64() < 0.6 { "roll_build:2" } else { "roll_build:1" })
-                };
-                let long_roll = matches!(roll, Some("roll_build:2" | "roll_build:4"));
-                for (id, layer) in [(riser, "riser"), (sweep, "sweep"), (roll.unwrap_or(""), "roll")] {
-                    if (layer == "roll" && roll.is_none()) || (layer == "sweep" && long_roll) || (layer == "riser" && chaos < CALM) {
-                        continue;
-                    }
+                for id in layers {
                     if let Some(x) = def(id) {
                         cues.push(FxCue { bar: d - x.beats / 4.0, fx: id.into(), beats: x.beats, reason: reason.clone() });
                     }
@@ -371,7 +407,36 @@ mod tests {
     use crate::analysis::{
         analyze_pcm,
         tests::{synth, LAYOUT},
+        SectionKind,
     };
+
+    /// The test track with its builds read as drummed grooves: drops that need the DJ to build into them.
+    fn grooving(mut a: Analysis) -> Analysis {
+        for s in a.sections.iter_mut().filter(|s| s.kind == SectionKind::Build) {
+            s.kind = SectionKind::Groove;
+            for b in s.start..s.end.min(a.bar_drums.len() as u32) {
+                a.bar_drums[b as usize] = 1.0;
+            }
+        }
+        a
+    }
+
+    #[test]
+    fn a_track_that_builds_itself_gets_nothing_stacked_on_its_build() {
+        // Every drop of this track has its own 8-24 bar build in front of it.
+        let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
+        assert!(a.drops.iter().all(|&d| builds_itself(&a, d)));
+        let mut cuts = 0;
+        for seed in 1..40 {
+            for c in direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed)) {
+                let into_drop = a.drops.iter().any(|&d| c.bar < d as f64 && c.bar + c.beats / 4.0 > d as f64 - 4.0);
+                assert!(!c.reason.starts_with("Build"), "stacked on the track's own build: {c:?}");
+                assert!(!(into_drop && (c.fx.starts_with("riser") || c.fx.starts_with("roll_build"))), "{c:?}");
+                cuts += c.fx.starts_with("bass_cut:1") as usize;
+            }
+        }
+        assert!(cuts > 10, "a wild set still kills the bass for the last beat now and then: {cuts}");
+    }
 
     #[test]
     fn catalog_ids_are_unique_and_parse() {
@@ -387,7 +452,7 @@ mod tests {
 
     #[test]
     fn director_builds_into_drops_and_keeps_transitions_clean() {
-        let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
+        let a = grooving(analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0))));
         // High chaos builds into drops on most seeds; builds and bass cuts always end on one.
         let runs: Vec<Vec<FxCue>> = (1..9).map(|seed| direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed))).collect();
         assert!(runs.iter().filter(|c| c.iter().any(|c| c.reason.starts_with("Build"))).count() >= 4, "high chaos should build into drops");
@@ -414,7 +479,7 @@ mod tests {
 
     #[test]
     fn builds_loop_longer_the_wilder_the_set() {
-        let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
+        let a = grooving(analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0))));
         let rolls = |chaos: f64| -> Vec<String> {
             (1..60)
                 .flat_map(|seed| direct(&a, Some("dnb"), 0, 110, chaos, &mut Rng::new(seed)))
@@ -428,6 +493,27 @@ mod tests {
         }
         assert!(rolls(0.35).iter().all(|x| x == "roll_build:1"));
         assert!(rolls(0.1).is_empty());
+        // A drumless breakdown into the drop is never rolled: it would stutter a pad.
+        let mut bare = a.clone();
+        for d in bare.drops.clone() {
+            for b in d.saturating_sub(8)..d {
+                bare.bar_drums[b as usize] = 0.1;
+            }
+        }
+        assert!((1..60)
+            .flat_map(|seed| direct(&bare, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed)))
+            .all(|c| !c.fx.starts_with("roll_build")));
+        // One lead per build: a roll or a sweep, never both; a riser under a roll only at the wild end.
+        for seed in 1..60 {
+            for chaos in [0.5, 0.9] {
+                let cues = direct(&a, Some("dnb"), 0, 110, chaos, &mut Rng::new(seed));
+                for r in cues.iter().filter(|c| c.fx.starts_with("roll_build")) {
+                    let with = |p: &str| cues.iter().any(|c| c.fx.starts_with(p) && c.reason == r.reason);
+                    assert!(!with("hp_sweep"), "sweep under a roll: {cues:?}");
+                    assert_eq!(with("riser"), chaos >= 0.75, "riser under a roll at chaos {chaos}");
+                }
+            }
+        }
         // A long roll brings its own high-pass: no second sweep on the same build.
         for seed in 1..60 {
             let cues = direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed));
@@ -439,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_calm_set_builds_with_the_filter_not_risers() {
-        let a = analyze_pcm(&synth(124.0, 0.3, &LAYOUT, 22_050, 1), Some((110.0, 130.0)));
+        let a = grooving(analyze_pcm(&synth(124.0, 0.3, &LAYOUT, 22_050, 1), Some((110.0, 130.0))));
         let calm: Vec<FxCue> = (1..60).flat_map(|seed| direct(&a, Some("house"), 0, 110, 0.15, &mut Rng::new(seed))).collect();
         assert!(
             !calm.iter().any(|c| c.fx.starts_with("riser") || c.fx.starts_with("roll_build")),

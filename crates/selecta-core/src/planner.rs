@@ -70,6 +70,11 @@ pub enum TransitionKind {
     /// The outgoing's last two bars roll up (1 to 1/16 beat) over the
     /// incoming's build, and the incoming drops. Nothing stops playing.
     RollIn,
+    /// Stems: the outgoing's singer finishes the line over the incoming.
+    /// The incoming's beat takes over on a downbeat while the outgoing's
+    /// vocal carries on alone for 4 or 8 bars and echoes out; the
+    /// incoming's own vocal waits until then. The reverse of a bootleg.
+    VocalOut,
 }
 
 impl TransitionKind {
@@ -92,6 +97,7 @@ impl TransitionKind {
             "chop_in" => Self::ChopIn,
             "melt" => Self::Melt,
             "roll_in" => Self::RollIn,
+            "vocal_out" => Self::VocalOut,
             _ => return None,
         })
     }
@@ -116,6 +122,7 @@ impl TransitionKind {
             Self::ChopIn => "chop_in",
             Self::Melt => "melt",
             Self::RollIn => "roll_in",
+            Self::VocalOut => "vocal_out",
         }
     }
     pub fn beatmatched(self) -> bool {
@@ -127,7 +134,7 @@ impl TransitionKind {
     }
     /// Needs vocal stems on both tracks.
     pub fn stems(self) -> bool {
-        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup)
+        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup | Self::VocalOut)
     }
 }
 
@@ -1101,6 +1108,22 @@ fn place_stem_move(
                 beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| near(x).total_cmp(&near(y)))?;
             Some((land - lead, od + lead, hooked(t(od, lead, od, od + lead, Some(od)))))
         }
+        TransitionKind::VocalOut => {
+            // The outgoing still sings on a phrase line, for the whole tail;
+            // the incoming comes in under it 8 bars before and takes over on
+            // one of its landings, its own vocal held until the line ends.
+            let tail = if rng.next_f64() < 0.5 { 8 } else { 4 };
+            let lead = 8u32;
+            let land = landings(a, lead).into_iter().next()?;
+            let first = prev_in + 8 + lead;
+            let s = (first..pa.bars.saturating_sub(tail + 1))
+                .filter(|b| b.saturating_sub(pa.start_bar) % 8 == 0 && vox(p.c, *b, b + tail) >= 0.45 && vox(p.c, b - 1, *b) >= 0.3)
+                .min_by(|x, y| near(x).total_cmp(&near(y)))?;
+            let mut tr = t(s - lead, lead + tail, s - lead, s, None);
+            tr.echo_div = Some(0.1875);
+            tr.vox_in_from = Some(s + tail);
+            Some((land - lead, s + tail, tr))
+        }
         TransitionKind::Mashup => {
             // Double drop where the incoming sings over the outgoing's beat.
             let idrop = a.drops.iter().cloned().find(|d| d.saturating_sub(a.start_bar) >= 8 && vox(w.c, *d, d + 16) >= 0.3)?;
@@ -1154,6 +1177,11 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         weights.push((TransitionKind::AcapellaBuild, w));
         weights.push((TransitionKind::Bootleg, 0.8 * w));
         weights.push((TransitionKind::Mashup, w));
+    }
+    if compat && stem_ok {
+        // Letting the singer finish over the next record is a stem move any
+        // set can use, calm or wild: it doesn't wait on a mashup prompt.
+        weights.push((TransitionKind::VocalOut, 1.2 + it.mashups));
     }
     if compat {
         // Situational moves aren't in the tables either: `place_move` finds
@@ -1479,6 +1507,8 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
         // Placed only where the moment is there: the outgoing's beat gone, or both grooving.
         K::Melt => 0.5,
         K::ChopIn | K::RollIn => 0.4,
+        // The outgoing's voice over the incoming's beat: placed only where it sings.
+        K::VocalOut => 0.45,
         // The incoming's voice over the outgoing's breakdown, its beat on the outgoing's way out.
         K::AcapellaBuild | K::Bootleg => {
             if falls || pa.breaks.contains(&moment) || moment >= pa.outro_bar || out_drop {
@@ -2086,7 +2116,15 @@ mod tests {
                 }
                 seen.insert(format!("{:?}", t.kind));
                 let swap = t.swap_at.expect("stem moves have a swap");
-                assert!(t.vox_out.is_some() || t.kind == TransitionKind::AcapellaBuild, "{:?}: only one vocal at a time", t.kind);
+                if t.kind == TransitionKind::VocalOut {
+                    // The outgoing sings the tail; the incoming's vocal waits for it to end.
+                    assert_eq!(t.vox_in_from, Some(t.from_bar + t.len), "{t:?}");
+                    assert_eq!(prev.out_bar, t.from_bar + t.len, "the outgoing stops when its line does");
+                    let c = lib.iter().find(|c| c.track.id == prev.id).unwrap();
+                    assert!(vox(c, swap, t.from_bar + t.len) >= 0.45, "the outgoing must be singing over the tail: {t:?}");
+                } else {
+                    assert!(t.vox_out.is_some() || t.kind == TransitionKind::AcapellaBuild, "{:?}: only one vocal at a time", t.kind);
+                }
                 assert!(t.enter_at <= swap && swap <= t.from_bar + t.len, "{t:?}");
                 assert!(
                     prev.out_bar >= t.from_bar + t.len.min(swap - t.from_bar),
@@ -2098,6 +2136,7 @@ mod tests {
             }
         }
         assert!(seen.len() >= 2, "expected several kinds of stem move over 40 seeds, saw {seen:?}");
+        assert!(seen.contains("VocalOut"), "the singer finishing over the next record should come up: {seen:?}");
     }
 
     #[test]

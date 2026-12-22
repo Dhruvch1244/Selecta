@@ -62,7 +62,7 @@ const CHOP_BARS = 8;
  * rhythm, or null when it has no vocal stem or no clear hook word. `beat` is
  * a beat of the rhythm, in buffer seconds.
  */
-async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number, seed: number): Promise<{ buffer: AudioBuffer; lufs: number; peakDb: number } | null> {
+async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number, seed: number): Promise<{ buffer: AudioBuffer; lufs: number; peakDb: number; kind: string } | null> {
   if (buffer.numberOfChannels < 4) return null;
   // Only the hook itself, plus the longest chop (a bar) from its last word.
   const sr = buffer.sampleRate;
@@ -73,7 +73,7 @@ async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: numb
   if (!got) return null;
   const out = ctx.createBuffer(got.channels.length, got.channels[0]!.length, sr);
   await writeChannels(out, got.channels);
-  return { buffer: out, lufs: got.lufs, peakDb: got.peakDb };
+  return { buffer: out, lufs: got.lufs, peakDb: got.peakDb, kind: got.kind };
 }
 
 interface Pending {
@@ -313,7 +313,10 @@ export class Conductor {
     const g = gridOf(track.analysis);
     const bars = swapAt - enterAt;
     const chop = await chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars, seedOf(t.id, loopFrom, swapAt));
-    if (chop) this.buildAudio.set(t, { bars, buffer: chop.buffer });
+    if (chop) {
+      console.info(`build vocal: ${t.title}: ${chop.kind}`);
+      this.buildAudio.set(t, { bars, buffer: chop.buffer });
+    }
   }
 
   private prepareLayers(t: SetTrack): void {
@@ -370,6 +373,7 @@ export class Conductor {
     const seed = seedOf(host.id, l.id, l.fromBar, l.srcBar);
     const style: ChopStyle = seed % 5 < 2 ? "call" : "bounce";
     const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS, seed) : null;
+    if (chop) console.info(`layer vocal: ${l.title} over ${host.title}: ${chop.kind} (${style})`);
     const buffer = vocal ? chop?.buffer : loopBuffer(this.engine.ctx, shifted, a, len);
     if (!buffer) return null;
     let gainDb = src.analysis.gainDb;
@@ -608,7 +612,7 @@ export class Conductor {
     const next = plan.tracks[index]!;
     const inn = out === this.engine.decks.A ? this.engine.decks.B : this.engine.decks.A;
     let trans = next.trans;
-    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in"].includes(trans.kind);
+    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in", "vocal_out"].includes(trans.kind);
     // A stem move needs stems on both decks (a stem can fail to load, or the
     // plan predates a re-scan): degrade to the plain move with the same timing.
     if (["acapella_build", "bootleg", "mashup"].includes(trans.kind) && (track.buffer.numberOfChannels < 4 || !out.hasStems)) {

@@ -98,6 +98,8 @@ const TRADES: [number, number][][] = [
 const CUT = 0.004;
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
+/** The outgoing's vocal over the incoming's beat in a vocal out: a touch back, so the new record leads. */
+const VOX_OVER = 0.8;
 
 /**
  * @param t        transition from the plan, in outgoing-track bars
@@ -242,6 +244,37 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
         if (b < total) cut(at(b), false);
       }
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves };
+    }
+    case "vocal_out": {
+      // The singer finishes the line over the next record. The incoming
+      // comes up without its bass under the outgoing's last phrase; on the
+      // swap its beat takes over (the outgoing's instrumental and bass go,
+      // hard, on the downbeat) and the outgoing's vocal carries on alone,
+      // a little back, until the line ends and it echoes out. The
+      // incoming's vocal waits (voxInFrom) so there's one singer.
+      const swap = barTime(t.swapAt ?? t.enterAt + 8);
+      const L = swap - tEnter;
+      m("in", "fader", tEnter, 0);
+      m("in", "fader", tEnter, 1, tEnter + Math.min(L * 0.5, 4 * barSec));
+      m("in", "low", tEnter, KILL_DB);
+      m("in", "high", tEnter, BLEND_HIGH_DB);
+      m("in", "high", swap - barSec, BLEND_HIGH_DB);
+      m("in", "high", swap - barSec, 0, swap);
+      m("in", "low", swap, 0);
+      m("out", "inst", swap - 0.004, 1);
+      m("out", "inst", swap - 0.004, 0, swap);
+      m("out", "vox", swap, 1);
+      m("out", "vox", swap, VOX_OVER, swap + beatSec);
+      m("out", "fader", tEnd - beatSec, 1);
+      m("out", "fader", tEnd - beatSec, 0, tEnd);
+      return {
+        kind: t.kind,
+        startIn: tEnter,
+        handoverAt: swap,
+        outEndsAt: tEnd + 0.05,
+        moves,
+        echo: { at: tEnd - 2 * beatSec, until: tEnd, delaySec: (t.echoDiv ?? 0.1875) * barSec },
+      };
     }
     case "melt": {
       // The outgoing's breakdown floats on top while the incoming comes up
