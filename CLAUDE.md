@@ -218,8 +218,10 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   so `on_backbeat` runs after them. "Told You" (175 read as 117) looks just like
   "Maina", which is right: don't loosen `undot_tempo` for it.
 - **Layers are events, not wallpaper:** a density of ~0.8 loops per track
-  turned a house set into riff-on-riff mud. `layers.rs` caps it at half the
-  tracks, keeps a motif off neighbouring tracks and at most 3 uses, and only
+  turned a house set into riff-on-riff mud, and 21 loops over 26 DnB songs
+  was heard as "random, not a proper set". `layers.rs` caps it at a third of
+  the tracks, never on neighbours, one at a time unless the prompt is about
+  mashups, only between confident keys that fit within a semitone, and only
   places loops in a track's solo bars. The exception is a double drop where
   nobody really sings (vocal presence < 0.6: stems pick up synth bleed in
   loud drops): a third track's sung hook loops over both drops
@@ -237,6 +239,24 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   in *seconds* (0.9-3.6 s): in beats, 175 BPM made it a 0.34 s syllable and
   the loops were blips nobody could make out; word chops and builds run
   half-time when a beat is under 0.4 s.
+- **A sung line keeps its place in the bar:** starting it on the one moved 7 of
+  10 lines in a real set by a quarter to half a beat, so every word fought the
+  drums ("vocal chops are bad"). `linePattern` takes the `phase` it was sung
+  at, repeats of its opening keep the offset, and `findPhrase` cuts at breaths,
+  not at whole beats. Word chops are one rhythm that comes back; octave-up
+  hits and three rhythms in 8 bars sounded random.
+- **One home tempo:** a one-genre set drops songs more than 7% off its tempo
+  (`home_tempo`), or plays them as one block when an asked length needs them.
+  The AI scattered 135-160 BPM songs through a DnB set (7 jumps in 26 songs).
+- **Echo adds up:** throws, a tail on every loop and echo outs together were
+  "too much". Loops end dry, `finish` keeps a ringing effect to one song in
+  four, and the deck echo's feedback is 0.42.
+- **The AI's notes are checked, not trusted:** `true_of` drops a note that names
+  a song not heard there or a tempo nobody plays at. A loop over a double drop
+  is stored on the outgoing track: say so in the prompt's rows.
+- **Isolated data dirs can't read the real stems:** the asset scope is the app's
+  own `stems/`. With `XDG_DATA_HOME` set, copy the stems in and rewrite
+  `tracks.vocals`, or every stem move and loop silently falls away.
 - **A set's length is measured after the script:** the track count is a guess
   from each song's expected play time, and moves cut songs shorter, so "20
   min" ran 16-18. `plan` recounts from the scripted seconds (up to 3 times,
@@ -260,13 +280,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   never persist the speeds (a saved CPU-only file kept a healthy GPU idle). A set's
   stems are separated in set order, and the model loads before a track is
   taken, or the library's first track jumps the set's queue.
-- **A triple drop is one bassline and a third lead:** a third track's drop
-  lands on a double drop (layer part `drop`, deck C) with its bass, kit and
-  singer cut: the double drop already has a bassline and two kits. It plays
-  8 bars, straight (a flipped drop doesn't read as that song). A voice over the
-  double drop outranks it unless the prompt asks for triples; wild sets stack
-  both on C and D. Layers over a transition start past the tile's end in the
-  set panel: draw them at its edge, or they're clamped away.
+- **A triple drop is one bassline and two leads:** a third track's lead joins a
+  double drop a phrase in (layer part `drop`, deck C) and takes the outgoing's
+  place: the outgoing's music and voice step out, its own bass, kit and singer
+  are cut, and it is never pitch-shifted. Three leads at once was noise. One
+  in a wild set, more only when asked for. Layers over a transition start past
+  the tile's end in the set panel: draw them at its edge, or they're clamped away.
 - **A pull-up moves the deck's line before it happens:** `rewind` re-anchors
   the deck's base line when it's scheduled (the conductor fires cues 1.2 s
   ahead), so until the rewind starts the deck reads its old line from

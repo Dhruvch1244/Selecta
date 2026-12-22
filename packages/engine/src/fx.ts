@@ -220,9 +220,9 @@ const F: Record<string, Impl> = {
     return true;
   },
   echo: (fx, o) => send(fx, o.deck, o.t0, o.t1, 6, 0.7, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.45)),
-  throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 6, 0.9, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.55)),
+  throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 4, 0.65, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.4)),
   reverb: (fx, o) => send(fx, o.deck, o.t0, o.t1, 7, o.param === "wash" ? 1 : 0.6, (i, k) => convolver(fx.ctx, i, k, o.param)),
-  rev_throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 7, 1.1, (i, k) => convolver(fx.ctx, i, k, o.param)),
+  rev_throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 7, 0.75, (i, k) => convolver(fx.ctx, i, k, o.param)),
 
   roll: (_fx, o) => loop(o.deck, o.t0, o.t1, frac(o.param)),
   stutter: (_fx, o) => loop(o.deck, o.t0, o.t1, frac(o.param) * 4, 0.55),

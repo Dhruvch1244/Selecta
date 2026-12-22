@@ -299,6 +299,12 @@ fn ask_json(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<serde_jso
 
 // ---------- intent ----------
 
+/// Whether the request says anything about how fast to mix.
+fn asks_for_pace(prompt: &str) -> bool {
+    let p = crate::planner::clean(prompt);
+    ["quick", "rapid", "fast", "short", "non stop", "nonstop", "mix", "every", "many", "seconds", "minute"].iter().any(|w| p.contains(w))
+}
+
 /// Fill in what the rules couldn't infer (vibe, title, genres for a vague
 /// prompt), never overriding what the prompt said explicitly.
 pub fn refine_intent(cfg: &AiConfig, it: &mut Intent) -> Result<(), String> {
@@ -306,7 +312,7 @@ pub fn refine_intent(cfg: &AiConfig, it: &mut Intent) -> Result<(), String> {
     let prompt = format!(
         "You are a DJ's assistant. Turn this request into JSON for planning a DJ set.\n\
          Allowed genre ids: {}.\n\
-         Return ONLY JSON: {{\"genres\": {{\"<id>\": 0..1}}, \"energy\": \"chill|normal|party|crazy\", \"title\": \"short catchy set name\", \"vibe\": \"one sentence\", \"rapid\": true if they want quick mixing (tunes cut short, drop to drop), \"mashups\": 0..1 how much they want vocals over other beats (mashups, bootlegs, acapellas), \"chaos\": 0..1 how wild the transitions and effects should be}}\n\
+         Return ONLY JSON: {{\"genres\": {{\"<id>\": 0..1}}, \"energy\": \"chill|normal|party|crazy\", \"title\": \"short catchy set name\", \"vibe\": \"one sentence\", \"rapid\": true ONLY if the request itself asks for quick mixing (many tunes, each cut short); \"crazy\" or \"double drops\" is not that, \"mashups\": 0..1 how much the request itself asks for vocals over other beats (mashups, bootlegs, acapellas); 0 if it doesn't mention them, \"chaos\": 0..1 how wild the transitions and effects should be}}\n\
          Request: {}",
         ids.join(", "),
         it.prompt
@@ -342,14 +348,16 @@ pub fn refine_intent(cfg: &AiConfig, it: &mut Intent) -> Result<(), String> {
     // Style knobs only *raise* what the rules read: an explicit "hedex style"
     // or "mashups" in the prompt already set them, and the AI never tones
     // down what was asked for.
-    if v["rapid"].as_bool() == Some(true) {
+    // And they only nudge: "crazy DnB set, double drops" was read as rapid
+    // mixing with a 0.95 mashup appetite, which buried the songs.
+    if v["rapid"].as_bool() == Some(true) && it.energy != Energy::Chill && asks_for_pace(&it.prompt) {
         it.rapid = true;
     }
     if let Some(m) = v["mashups"].as_f64() {
-        it.mashups = it.mashups.max(m.clamp(0.0, 1.0));
+        it.mashups = it.mashups.max(m.clamp(0.0, it.mashups + 0.2).min(1.0));
     }
     if let Some(c) = v["chaos"].as_f64() {
-        it.chaos = it.chaos.max(c.clamp(0.0, 1.0));
+        it.chaos = it.chaos.max(c.clamp(0.0, it.chaos + 0.2).min(1.0));
     }
     Ok(())
 }
@@ -419,7 +427,10 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          Parsed so far: genres={genres}; energy={energy:?}; rapid mixing={rapid}; mashup appetite={mash:.1}; about {mins:.0} minutes,\n\
          so about {need} tracks (fewer if tracks are long, more for rapid mixing).\n\n\
          YOU decide the exact running order: it will be played exactly as you list it. Use what you know about the actual\n\
-         songs (bangers vs ballads, sing-alongs, which drops hit hardest) and the measured facts below. Build a real arc.\n\n\
+         songs (bangers vs ballads, sing-alongs, which drops hit hardest) and the measured facts below. Build a real arc.\n\
+         Hold ONE home tempo: if the request names one club genre, pick songs within 7% of that genre's tempo (or exactly half\n\
+         or double) and nothing else, unless the request asks for tempo or genre changes. Neighbours should be in the same or a\n\
+         neighbouring Camelot key wherever the library allows. A shorter set that holds together beats a longer one that doesn't.\n\n\
          For every pick after the first, choose the transition INTO it from the previous pick:\n\
          - beatmatched (need BPMs within 10% of each other, or half/double): blend (long), bassswap, double_drop (both have drops),\n\
            filter, mashup (both drops at once, one vocal: both need vocals% > 20), bootleg (its vocal rides the previous beat for\n\
@@ -435,10 +446,10 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\
          part \"vocal\" (its sung hook, needs a 'hook') or \"riff\" (its drop's bassline/lead, the host's bass is swapped out;\n\
-         needs close BPM and key) or \"drop\" (a triple drop: over a double_drop pick, a third track's drop lands with both,\n\
-         its lead only; needs the same BPM and a close key). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
-         even one not in the set (a tool: e.g. one iconic bassline riding several drum & bass tracks). Repeating one signature\n\
-         loop over 2-3 picks, not neighbours, gives the set a motif. Suggest 0-6 layers that would make the set special.\n\n\
+         needs close BPM and key) or \"drop\" (a triple drop: over a double_drop pick, a third track's lead joins a\n\
+         phrase in; needs the same BPM and the same key; at most one a set unless the request asks for triple drops). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
+         even one not in the set (a tool: e.g. one iconic bassline riding several drum & bass tracks). A layer is an\n\
+         event: most songs should play as themselves. Suggest 0-3 layers, only where the voice and the host fit in key and mood.\n\n\
          Return ONLY JSON:\n\
          {{\"title\": \"catchy set name\", \"vibe\": \"one line\",\n\
           \"picks\": [{{\"n\": 12, \"score\": 9, \"role\": \"opener|builder|peak|closer\", \"move\": \"bootleg\"}}],\n\
@@ -517,6 +528,29 @@ fn sentence_cap(s: &str, max: usize) -> String {
     }
 }
 
+/// Whether a note can be true: about track `at`, it may name only the songs
+/// heard there (it, its neighbours, the loops over them), and nothing in it
+/// may quote a tempo no track plays at. The model mixed up which song a loop
+/// played over; a wrong note is worse than none.
+fn true_of(note: &str, plan: &crate::planner::SetPlan, at: Option<usize>) -> bool {
+    let words = |s: &str| format!(" {} ", s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    // "(feat. ...)" and " - ... Remix" aren't how anyone says a title.
+    let short = |t: &str| words(t.split(" (").next().unwrap_or(t).split(" - ").next().unwrap_or(t));
+    let text = words(note);
+    let nums: Vec<&str> = text.split_whitespace().collect();
+    let tempo_ok = nums
+        .windows(2)
+        .filter(|w| w[1].eq_ignore_ascii_case("bpm"))
+        .filter_map(|w| w[0].parse::<f64>().ok())
+        .all(|b| plan.tracks.iter().any(|t| (t.bpm * t.rate - b).abs() <= 1.5));
+    let Some(i) = at else { return tempo_ok };
+    let near = &plan.tracks[i.saturating_sub(1)..(i + 2).min(plan.tracks.len())];
+    let heard: Vec<String> =
+        near.iter().flat_map(|t| std::iter::once(short(&t.title)).chain(t.layers.iter().map(|l| short(&l.title)))).collect();
+    let all = plan.tracks.iter().flat_map(|t| std::iter::once(short(&t.title)).chain(t.layers.iter().map(|l| short(&l.title))));
+    tempo_ok && all.filter(|t| t.len() > 5 && text.contains(t.as_str())).all(|t| heard.contains(&t))
+}
+
 pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<LinerNotes, String> {
     let mmss = |s: f64| format!("{}:{:02}", (s / 60.0) as u32, (s % 60.0) as u32);
     let mut at = 0.0;
@@ -526,7 +560,7 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
         .enumerate()
         .map(|(i, t)| {
             let row = format!(
-                "{} | {} | {} - {} | {:.0} BPM{} | {} | in by {}{}",
+                "{} | {} | {} - {} | {:.0} BPM{} | {} | {}{}",
                 i + 1,
                 mmss(at),
                 t.artist,
@@ -534,21 +568,24 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
                 t.bpm * t.rate,
                 if t.key_shift != 0 { format!(" (key {:+} st)", t.key_shift) } else { String::new() },
                 t.camelot,
-                t.trans.kind_label(),
+                match i.checked_sub(1).map(|p| &plan.tracks[p].title) {
+                    Some(prev) => format!("{} out of {prev}", t.trans.kind_label()),
+                    None => "opens the set".into(),
+                },
                 if t.trans.loop_from.is_some() { " (looped vocal hook)" } else { "" },
             );
             let row = t.layers.iter().fold(row, |r, l| {
-                format!(
-                    "{r} | layer: {} - {} {} looped over it ({:?})",
-                    l.artist,
-                    l.title,
-                    match l.part {
-                        crate::layers::LayerPart::Vocal => "vocal hook",
-                        crate::layers::LayerPart::Riff => "riff, bass swapped",
-                        crate::layers::LayerPart::Drop => "triple drop",
-                    },
-                    l.kind
-                )
+                let what = match l.part {
+                    crate::layers::LayerPart::Vocal => "vocal line",
+                    crate::layers::LayerPart::Riff => "bassline",
+                    crate::layers::LayerPart::Drop => "lead (a triple drop)",
+                };
+                // A loop over a double drop is stored on the outgoing track, but what the room hears is both.
+                let over = match plan.tracks.get(i + 1).filter(|_| l.over_mix) {
+                    Some(n) => format!("while {} and {} play together", t.title, n.title),
+                    None => format!("over {}", t.title),
+                };
+                format!("{r} | also heard: {}'s {what}, {over}", l.title)
             });
             at += t.est_sec;
             row
@@ -557,10 +594,11 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
     let prompt = format!(
         "You are the DJ who will play this exact set for the request \"{}\". Write its liner notes.\n\
          Describe ONLY what is listed: these tracks, in this order, with these transitions. Do not invent tracks or moves.\n\
-         Write clean, final prose for a listener: no self-corrections, no ellipses, no internal reasoning, one idea per note.\n\
-         Return ONLY JSON: {{\"title\": \"catchy set name\", \"vibe\": \"one or two sentences on the journey\",\n\
-          \"moments\": [{{\"n\": <track number>, \"note\": \"what happens here and why it works\"}}]}} (3 to 6 moments).\n\n\
-         The set (n | starts at | track | tempo | key | transition into it | loops layered over it from other songs):\n{}",
+         Write for a listener, not a DJ: one short, plain sentence per note, about what they will hear. No key names, no BPM\n\
+         numbers, no semitones, no counting (\"the first\", \"the only\"), no claims about songs that aren't in that row.\n\
+         Return ONLY JSON: {{\"title\": \"catchy set name\", \"vibe\": \"one plain sentence on the journey\",\n\
+          \"moments\": [{{\"n\": <track number>, \"note\": \"one sentence\"}}]}} (3 to 5 moments).\n\n\
+         The set (n | starts at | track | tempo | key | how it comes in | what else is heard):\n{}",
         plan.prompt,
         rows.join("\n")
     );
@@ -568,14 +606,15 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
     let n = plan.tracks.len();
     Ok(LinerNotes {
         title: v["title"].as_str().map(|s| s.trim().trim_matches('"').to_string()).filter(|s| (3..48).contains(&s.len())),
-        vibe: v["vibe"].as_str().map(|s| sentence_cap(s, 400)),
+        vibe: v["vibe"].as_str().filter(|s| true_of(s, plan, None)).map(|s| sentence_cap(s, 240)),
         moments: v["moments"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|m| {
                 let i = (m["n"].as_u64()? as usize).checked_sub(1).filter(|i| *i < n)?;
-                Some((i, sentence_cap(m["note"].as_str()?, 420)))
+                let note = m["note"].as_str().filter(|s| true_of(s, plan, Some(i)))?;
+                Some((i, sentence_cap(note, 240)))
             })
             .take(6)
             .collect(),
@@ -741,6 +780,20 @@ pub(crate) mod tests {
         refine_intent(&cfg, &mut explicit).unwrap();
         assert_eq!(explicit.genres.keys().collect::<Vec<_>>(), vec!["dnb"], "explicit genre kept");
         assert_eq!(explicit.energy, Energy::Crazy, "explicit energy kept");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_wild_request_isnt_read_as_rapid_mashups() {
+        let cfg = fake_claude(r#"{"genres": {}, "energy": "crazy", "rapid": true, "mashups": 0.95, "chaos": 0.9}"#);
+        let mut it = crate::intent::parse("crazy dnb set, double drops", &[]);
+        let before = it.mashups;
+        refine_intent(&cfg, &mut it).unwrap();
+        assert!(!it.rapid, "nobody asked for short cuts");
+        assert!(it.mashups <= before + 0.2 + 1e-9);
+        let mut quick = crate::intent::parse("dnb, change tune every 30 seconds", &[]);
+        refine_intent(&cfg, &mut quick).unwrap();
+        assert!(quick.rapid);
     }
 
     #[test]

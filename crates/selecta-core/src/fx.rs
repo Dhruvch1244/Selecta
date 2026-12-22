@@ -237,6 +237,11 @@ fn builds_itself(a: &Analysis, bar: u32) -> bool {
     a.sections.iter().any(|s| s.kind == crate::analysis::SectionKind::Build && s.end + 1 >= bar && s.end <= bar && s.end >= s.start + 2)
 }
 
+/// Whether an effect leaves an echo or reverb tail.
+pub fn rings(fx: &str) -> bool {
+    ["throw:", "rev_throw:", "echo:", "reverb:"].iter().any(|p| fx.starts_with(p))
+}
+
 /// Below this chaos a set is calm: builds are filter sweeps, no risers.
 const CALM: f64 = 0.3;
 
@@ -367,13 +372,16 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         last_hit = false;
     }
 
-    // Throws into quieter sections (phrase end -> lower energy).
+    // Throws into quieter sections (phrase end -> lower energy): one a track
+    // at most, and `planner::finish` keeps them songs apart.
     for w in a.sections.windows(2) {
         let (cur, next) = (&w[0], &w[1]);
         let b = next.start as f64;
-        if next.energy < cur.energy - 0.12 && rng.next_f64() < 0.35 + 0.5 * chaos {
+        if next.energy < cur.energy - 0.12 && rng.next_f64() < 0.35 + 0.2 * chaos {
             let id = *rng.pick(throws_for(genre));
-            put(&mut cues, &mut taken, b - 0.25, id, format!("Throw into the breakdown at bar {b}"));
+            if put(&mut cues, &mut taken, b - 0.25, id, format!("Throw into the breakdown at bar {b}")) {
+                break;
+            }
         }
     }
 

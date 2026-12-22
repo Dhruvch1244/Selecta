@@ -102,6 +102,9 @@ async function runAutoplayIfAsked() {
     info(...args);
     if (typeof args[0] === "string" && args[0].includes("vocal: ")) log(args[0]);
   };
+  useSet.subscribe((s, p) => {
+    for (const [d, l] of Object.entries(s.layers)) if (l && p.layers[d as "C"] !== l) log(`layer on ${d}: ${l.layer.part} of ${l.layer.title}`);
+  });
   log(`title: ${plan.title} | vibe: ${plan.intent.vibe ?? ""}`);
   plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)}${t.ramp ? ` ride ->${t.ramp.rate.toFixed(3)} bars ${t.ramp.fromBar}-${t.ramp.toBar}` : ""}${t.trans.air ? ` air ${t.trans.air}` : ""} keyShift ${t.keyShift} in ${t.inBar}`));
   plan.tracks.forEach((t, i) =>
