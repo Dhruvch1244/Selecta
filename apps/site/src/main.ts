@@ -53,14 +53,14 @@ measure();
 new ResizeObserver(measure).observe(document.body);
 
 function readScroll() {
-  const mid = scrollY + viewH / 2;
-  let i = boxes.findIndex((s) => mid < s.top + s.height);
+  let i = boxes.findIndex((s) => scrollY < s.top + s.height - 0.5);
   if (i < 0) i = boxes.length - 1;
   const el = boxes[i]!;
   const next = boxes[i + 1];
-  // Travel to the next look over the last half-screen of this section.
-  const left = el.top + el.height - mid;
-  const go = next ? 1 - smooth(0, viewH * 0.62, left) : 0;
+  // Travel to the next look over the last screen of this section: from
+  // where it rests (its bottom at the screen's) to the next one's top.
+  // (Sections are one screen, so at rest the record is exactly its look.)
+  const go = next ? smooth(0, 1, (scrollY - (el.top + el.height - viewH)) / viewH) : 0;
   const within = clamp((scrollY - el.top) / Math.max(1, el.height - viewH));
   return { name: el.name, next: next?.name, go, within };
 }
@@ -138,14 +138,16 @@ function showSet(i: number) {
     e.style.cssText = `--s:${t.sec};--e:${(0.25 + t.energy * 0.7).toFixed(2)};--i:${k};--c:var(--${k % 2 ? "magenta" : "cyan"})`;
   });
   const list = add(box, "ol");
-  for (const t of s.tracks.slice(0, 5)) {
+  // A set shows its first three songs: the section fits one screen.
+  const SHOWN = 3;
+  for (const t of s.tracks.slice(0, SHOWN)) {
     const li = add(list, "li");
     const name = add(li, "div", `${t.title} `);
     add(name, "span", t.artist);
     add(li, "code", `${t.bpm} BPM`);
     add(li, "em", LABELS[t.move] ?? t.move);
   }
-  if (s.tracks.length > 5) add(list, "li", `and ${s.tracks.length - 5} more`);
+  if (s.tracks.length > SHOWN) add(list, "li", `and ${s.tracks.length - SHOWN} more`);
   booth.punch = 0.8;
 }
 SETS.forEach((s, i) => {
