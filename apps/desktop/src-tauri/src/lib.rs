@@ -52,6 +52,12 @@ struct Settings {
     /// The user's own Spotify app (developer.spotify.com). Empty: no Spotify.
     #[serde(default)]
     spotify_client_id: String,
+    /// The first-run setup has been finished or skipped.
+    #[serde(default)]
+    setup_done: bool,
+    /// Ask GitHub once a day whether a newer Selecta is out. Off until the user opts in.
+    #[serde(default)]
+    check_updates: bool,
 }
 
 /// The audio output the desktop is using, and how late it typically is.
@@ -509,6 +515,37 @@ async fn spotify_export(app: State<'_, App>, sp: State<'_, Account>, name: Strin
     .await
 }
 
+/// Model servers running on this machine (Ollama, LM Studio, llama.cpp...), with their models.
+#[tauri::command(async)]
+async fn local_ai_detect() -> Res<Vec<llm::LocalServer>> {
+    blocking(|| Ok(llm::detect_local())).await
+}
+
+/// The models a local (or user-given) server offers.
+#[tauri::command(async)]
+async fn local_ai_models(base_url: String) -> Res<Vec<String>> {
+    blocking(move || llm::local_models(&base_url, Duration::from_secs(3))).await
+}
+
+/// Whether a newer Selecta has been published (asked only when the user wants it).
+#[tauri::command(async)]
+async fn update_check(handle: tauri::AppHandle) -> Res<selecta_core::update::UpdateInfo> {
+    let current = handle.package_info().version.to_string();
+    blocking(move || selecta_core::update::check(&current)).await
+}
+
+/// Copy songs bought for a playlist from Downloads into the first music folder.
+#[tauri::command(async)]
+async fn downloads_pick_up(
+    handle: tauri::AppHandle,
+    app: State<'_, App>,
+    wanted: Vec<selecta_core::downloads::WantedSong>,
+) -> Res<Vec<selecta_core::downloads::PickedUp>> {
+    let downloads = handle.path().download_dir().map_err(err)?;
+    let music = app.settings.lock().unwrap().music_dirs.first().cloned().ok_or("Add a music folder first.")?;
+    blocking(move || selecta_core::downloads::pick_up(&downloads, std::path::Path::new(&music), &wanted)).await
+}
+
 /// Open one of our own links (a shop, Spotify) in the browser.
 #[tauri::command(async)]
 async fn open_link(url: String) -> Res<()> {
@@ -823,6 +860,8 @@ pub fn run() {
                     output_delay_ms: None,
                     lyrics_online: false,
                     spotify_client_id: String::new(),
+                    setup_done: false,
+                    check_updates: false,
                 });
             allow_dirs(app.handle(), &settings.music_dirs);
             let lib = Arc::new(Library::open(&data.join("library.db")).map_err(|e| e.to_string())?);
@@ -882,7 +921,11 @@ pub fn run() {
             spotify_playlists,
             spotify_import,
             spotify_export,
-            open_link
+            open_link,
+            local_ai_detect,
+            local_ai_models,
+            update_check,
+            downloads_pick_up
         ])
         .run(tauri::generate_context!())
         .expect("error while running Selecta");

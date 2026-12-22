@@ -2,7 +2,7 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LyricLine, PlaylistExport, PlaylistImport, ScanReport, SetPlan, SetSummary, SetTrack, SpotifyPlaylist, SpotifyStatus, StemsStatus, TrackSummary } from "@selecta/protocol";
+import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LocalServer, LyricLine, PickedUp, PlaylistExport, PlaylistImport, ScanReport, SetPlan, SetSummary, SetTrack, SpotifyPlaylist, SpotifyStatus, StemsStatus, TrackSummary, UpdateInfo, WantedSong } from "@selecta/protocol";
 import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
@@ -18,6 +18,10 @@ export interface Settings {
   lyricsOnline: boolean;
   /** The user's own Spotify app (developer.spotify.com); empty = Spotify is off. */
   spotifyClientId: string;
+  /** The first-run setup was finished or skipped. */
+  setupDone: boolean;
+  /** Ask GitHub once a day whether a newer Selecta is out (opt-in). */
+  checkUpdates: boolean;
 }
 
 /** The desktop's audio output and its typical extra delay (Bluetooth buffers 100-300 ms). */
@@ -77,6 +81,13 @@ export const api = {
   set: (id: string) => call<SetPlan>("set_get", { id }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),
   aiStatus: () => call<AiStatus>("ai_status"),
+  /** Model servers running on this machine (Ollama, LM Studio, llama.cpp...). */
+  localAiDetect: () => call<LocalServer[]>("local_ai_detect"),
+  localAiModels: (baseUrl: string) => call<string[]>("local_ai_models", { baseUrl }),
+  /** Whether a newer Selecta is published (one request to GitHub). */
+  updateCheck: () => call<UpdateInfo>("update_check"),
+  /** Copy songs bought for a playlist from Downloads into the first music folder. */
+  pickUpDownloads: (wanted: WantedSong[]) => call<PickedUp[]>("downloads_pick_up", { wanted }),
   /** Synced lyrics (cached, or from lrclib.net if the user allowed it); null when none. */
   lyrics: (id: string) => call<LyricLine[] | null>("track_lyrics", { id }),
   cuesGet: (id: string) => call<HotCue[]>("cues_get", { id }),

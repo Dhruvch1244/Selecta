@@ -240,6 +240,13 @@ impl Local {
     }
 }
 
+/// Whether a file tagged `artist` / `title` is the song `want_artist` /
+/// `want_title` (same rules as matching a playlist to the library).
+pub fn same_song(artist: &str, title: &str, want_artist: &str, want_title: &str) -> bool {
+    let artists = want_artist.split([',', '&']).map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect();
+    Local::new(artist, title, 0.0).is(&Song { uri: String::new(), artists, title: want_title.into(), duration: 0.0, url: None })
+}
+
 /// The library's file for each song. Of several files the one that's ready
 /// wins (analysed, with stems), then the closest length.
 pub fn match_songs(songs: &[Song], library: &[TrackSummary]) -> Vec<Option<String>> {
@@ -307,6 +314,10 @@ pub fn may_open(url: &str) -> bool {
         "https://www.amazon.com/",
         "https://open.spotify.com/",
         "https://developer.spotify.com/",
+        // Selecta's own releases, and where to get a local model server.
+        "https://github.com/Dhruvch1244/Selecta/releases",
+        "https://ollama.com/",
+        "https://lmstudio.ai/",
     ]
     .iter()
     .any(|p| url.starts_with(p))

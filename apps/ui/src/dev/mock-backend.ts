@@ -27,7 +27,7 @@ async function installRealLibrary(): Promise<boolean> {
   const tracks: TrackSummary[] = lib.map((t) => ({ id: t.id, path: t.path, artist: t.artist, title: t.title, album: t.album, genreTag: t.genreTag, duration: t.duration, analyzed: true, bpm: t.analysis.bpm, key: t.analysis.key, camelot: t.analysis.camelot, mood: t.mood, error: null, stems: !!t.vocals }));
   const planList = Object.entries(plans).map(([prompt, p], i) => ({ ...p, id: `real${i}`, prompt }));
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "" }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", baseUrl: "", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "", setupDone: !new URLSearchParams(location.search).has("setup"), checkUpdates: false }),
     ai_status: () => ({ available: false, provider: "off", model: "", detail: "AI off (real-library mock)" }),
     library_tracks: () => tracks,
     library_scan: () => ({ found: tracks.length, added: 0, updated: 0, removed: 0 }),
@@ -154,7 +154,7 @@ export async function installMockBackend(): Promise<void> {
     }
   }
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "" }),
+    settings_get: () => ({ musicDirs: ["/__fixtures__"], ai: { provider: "claude", model: "sonnet", baseUrl: "", binary: "claude", curate: true, tagLibrary: true }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "", setupDone: !new URLSearchParams(location.search).has("setup"), checkUpdates: false }),
     stems_status: () => ({ installed: true, installing: false, device: "cuda", detail: "", done: 0, total: 0 }),
     stems_install: () => null,
     audio_output: () => ({ name: "mock", description: "Mock speakers", bluetooth: false, codec: null, suggestedDelayMs: 0 }),
@@ -165,6 +165,10 @@ export async function installMockBackend(): Promise<void> {
       return t?.stems ? stemOf(t) : null;
     },
     ai_status: () => ({ available: true, provider: "claude", model: "sonnet", detail: "Using your Claude CLI (sonnet). (mock)" }),
+    local_ai_detect: () => [{ name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", models: ["gemma3:12b", "llama3.1:8b", "qwen3:14b"] }],
+    local_ai_models: () => ["gemma3:12b", "llama3.1:8b", "qwen3:14b"],
+    update_check: () => ({ current: "0.2.0", latest: "0.3.0", url: "https://github.com/Dhruvch1244/Selecta/releases/tag/v0.3.0", newer: true, notes: "" }),
+    downloads_pick_up: () => [],
     ai_test: () => "sonnet answered in 3.2s: \"drop the bass\" (mock)",
     library_tag: () => 0,
     "plugin:event|listen": () => 1,

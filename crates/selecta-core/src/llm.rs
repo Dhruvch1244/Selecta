@@ -1,4 +1,6 @@
-//! The AI layer: the user's own signed-in Claude Code CLI, run non-interactively.
+//! The AI layer: the user's own signed-in Claude Code CLI, run non-interactively,
+//! or a model server on the user's own machine (Ollama, LM Studio, llama.cpp,
+//! Jan, vLLM, KoboldCpp: anything with an OpenAI-style API).
 //!
 //! `claude -p` reads the prompt on stdin and prints the reply. It runs in an
 //! empty temp directory (so no project CLAUDE.md or files leak into the
@@ -25,10 +27,14 @@ use crate::planner::Candidate;
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct AiConfig {
-    /// "claude" or "off".
+    /// "claude", "local" or "off".
     pub provider: String,
-    /// Model alias passed to `claude --model`: sonnet | haiku | opus.
+    /// Model alias passed to `claude --model` (sonnet | haiku | opus), or the
+    /// local server's model name (`qwen3:14b`).
     pub model: String,
+    /// A local server's OpenAI-style API root (`http://127.0.0.1:11434/v1`).
+    #[serde(default)]
+    pub base_url: String,
     /// Executable to run; "claude" resolves on PATH. Tests point this at a fake.
     pub binary: String,
     pub curate: bool,
@@ -37,7 +43,14 @@ pub struct AiConfig {
 
 impl Default for AiConfig {
     fn default() -> Self {
-        AiConfig { provider: "claude".into(), model: "opus".into(), binary: "claude".into(), curate: true, tag_library: true }
+        AiConfig {
+            provider: "claude".into(),
+            model: "opus".into(),
+            base_url: String::new(),
+            binary: "claude".into(),
+            curate: true,
+            tag_library: true,
+        }
     }
 }
 
@@ -61,6 +74,15 @@ fn on_path(bin: &str) -> bool {
 }
 
 pub fn status(cfg: &AiConfig) -> AiStatus {
+    if cfg.provider == "local" {
+        let (available, detail) = match local_models(&cfg.base_url, Duration::from_millis(800)) {
+            Ok(models) if models.contains(&cfg.model) => (true, format!("Using {} on this computer.", cfg.model)),
+            Ok(models) if cfg.model.is_empty() => (false, format!("Pick a model ({} installed).", models.len())),
+            Ok(_) => (false, format!("{} isn't installed on the local server.", cfg.model)),
+            Err(e) => (false, format!("The local server didn't answer ({e}). Is it running?")),
+        };
+        return AiStatus { available, provider: cfg.provider.clone(), model: cfg.model.clone(), detail };
+    }
     let available = cfg.provider == "claude" && on_path(&cfg.binary);
     let detail = if cfg.provider != "claude" {
         "AI is off; sets are planned by rules only.".into()
@@ -74,6 +96,9 @@ pub fn status(cfg: &AiConfig) -> AiStatus {
 
 /// One prompt in, the model's text out.
 pub fn ask(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<String, String> {
+    if cfg.provider == "local" {
+        return ask_local(cfg, prompt, timeout);
+    }
     if cfg.provider != "claude" {
         return Err("AI is off".into());
     }
@@ -112,6 +137,102 @@ pub fn ask(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<String, St
         return Err(err.lines().last().unwrap_or("claude exited with an error").chars().take(300).collect());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+// ---------- local models ----------
+
+/// Model servers that run on the user's own machine, where they listen by default.
+pub const LOCAL_SERVERS: &[(&str, &str)] = &[
+    ("Ollama", "http://127.0.0.1:11434/v1"),
+    ("LM Studio", "http://127.0.0.1:1234/v1"),
+    ("llama.cpp", "http://127.0.0.1:8080/v1"),
+    ("Jan", "http://127.0.0.1:1337/v1"),
+    ("vLLM", "http://127.0.0.1:8000/v1"),
+    ("KoboldCpp", "http://127.0.0.1:5001/v1"),
+];
+
+/// A local server that answered, with the models it has.
+#[derive(Serialize, TS, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocalServer {
+    pub name: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).user_agent("Selecta (DJ app)").build().into()
+}
+
+fn root(base_url: &str) -> &str {
+    base_url.trim().trim_end_matches('/')
+}
+
+/// The models a server offers (`GET /models`).
+pub fn local_models(base_url: &str, timeout: Duration) -> Result<Vec<String>, String> {
+    if root(base_url).is_empty() {
+        return Err("no address".into());
+    }
+    let mut res = agent(timeout).get(format!("{}/models", root(base_url))).call().map_err(|e| e.to_string())?;
+    if res.status().as_u16() != 200 {
+        return Err(format!("it answered {}", res.status().as_u16()));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&res.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut models: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect();
+    models.sort();
+    Ok(models)
+}
+
+/// Which local servers are running, probed at once (each has a short timeout).
+/// Only this machine is asked: nothing leaves it.
+pub fn detect_local() -> Vec<LocalServer> {
+    let probes: Vec<_> = LOCAL_SERVERS
+        .iter()
+        .map(|(name, url)| {
+            let (name, url) = (name.to_string(), url.to_string());
+            std::thread::spawn(move || {
+                local_models(&url, Duration::from_millis(700)).ok().map(|models| LocalServer { name, base_url: url, models })
+            })
+        })
+        .collect();
+    probes.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+}
+
+/// One prompt to a local model. Ollama is asked through its own API: its
+/// OpenAI one keeps the default context window, and a set's library list
+/// doesn't fit in it (the model then answers about the end of it only).
+fn ask_local(cfg: &AiConfig, prompt: &str, timeout: Duration) -> Result<String, String> {
+    if cfg.model.is_empty() {
+        return Err("no local model picked".into());
+    }
+    let base = root(&cfg.base_url);
+    let ollama = base.contains(":11434");
+    let msgs = serde_json::json!([{ "role": "user", "content": prompt }]);
+    let (url, body) = if ollama {
+        let api = base.trim_end_matches("/v1");
+        (
+            format!("{api}/api/chat"),
+            serde_json::json!({ "model": cfg.model, "messages": msgs, "stream": false, "options": { "num_ctx": 16384, "temperature": 0.4 } }),
+        )
+    } else {
+        (
+            format!("{base}/chat/completions"),
+            serde_json::json!({ "model": cfg.model, "messages": msgs, "stream": false, "temperature": 0.4 }),
+        )
+    };
+    let mut res = agent(timeout).post(&url).header("content-type", "application/json").send(body.to_string()).map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if status != 200 {
+        return Err(format!("the local model answered {status}: {}", text.chars().take(200).collect::<String>()));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let reply = if ollama { v["message"]["content"].as_str() } else { v["choices"][0]["message"]["content"].as_str() };
+    let reply = reply.ok_or("the local model's answer had no text")?;
+    // Reasoning models think out loud first: keep only what comes after.
+    Ok(reply.rsplit("</think>").next().unwrap_or(reply).to_string())
 }
 
 /// The first JSON object or array in a reply, tolerating code fences and chatter.

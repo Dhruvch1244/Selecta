@@ -10,6 +10,9 @@ import { useRecording } from "@/lib/recording";
 import { useSet } from "@/lib/set-store";
 import { cn } from "@/lib/utils";
 import { SettingsDialog } from "./settings-dialog";
+import { SetupDialog } from "./setup-dialog";
+import { useDailyUpdateCheck } from "./updates";
+import { api } from "@/lib/api";
 
 /**
  * Top bar, FL-style: app menu, master tempo/time/key LCDs for whichever deck
@@ -27,6 +30,8 @@ export function Toolbar() {
   const autoHide = useLayout((s) => s.autoHideLibrary);
   const ai = useApp((s) => s.settings?.ai);
   const readMaster = React.useCallback(() => peekEngine()?.master ?? null, []);
+  const update = useDailyUpdateCheck();
+  const aiLabel = ai?.provider === "claude" ? ai.model : ai?.provider === "local" ? ai.model.split(":")[0]!.slice(0, 10) || "local" : "off";
 
   React.useEffect(
     () =>
@@ -59,6 +64,7 @@ export function Toolbar() {
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-2 shadow-ambient [contain:layout_paint] will-change-transform">
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SetupDialog />
       <DropdownMenu>
         <DropdownMenuTrigger className="flex h-8 items-center gap-2 rounded-sm px-2 outline-none hover:bg-muted focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Selecta menu" })}>
           <Logo />
@@ -97,10 +103,20 @@ export function Toolbar() {
           <Meter label="Master" read={readMaster} className="w-2" />
         </div>
         <button type="button" onClick={() => setSettingsOpen(true)} className="text-left" aria-label="AI settings">
-          <Lcd label="AI" width="w-20" hint={ai?.provider === "claude" ? `Claude CLI (${ai.model}). Click for settings` : "Off: rules only. Click for settings"}>
-            {ai?.provider === "claude" ? ai.model : "off"}
+          <Lcd label="AI" width="w-20" hint={ai?.provider === "claude" ? `Claude CLI (${ai.model}). Click for settings` : ai?.provider === "local" ? `Local model (${ai.model}). Click for settings` : "Off: rules only. Click for settings"}>
+            {aiLabel}
           </Lcd>
         </button>
+        {update && (
+          <button
+            type="button"
+            className="h-8 rounded-sm border border-[var(--cyan)] px-2 font-display text-[11px] uppercase tracking-wider text-[var(--cyan)] hover:bg-muted"
+            onClick={() => void api.openLink(update.url)}
+            {...hintProps({ label: `Selecta ${update.latest} is out`, value: "Open the release page to download it" })}
+          >
+            Update
+          </button>
+        )}
         <button
           type="button"
           className="h-8 rounded-sm border border-border bg-secondary px-2 font-display text-[11px] uppercase tracking-wider text-muted-foreground hover:text-foreground"

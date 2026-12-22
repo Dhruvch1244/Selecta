@@ -5,6 +5,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/dsgn/input";
 import { api } from "@/lib/api";
 import { useSet } from "@/lib/set-store";
+import { useApp } from "@/lib/store";
+import { hintProps } from "@/lib/hint";
 
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -33,6 +35,8 @@ function Body({ close }: { close: () => void }) {
   const [lists, setLists] = React.useState<SpotifyPlaylist[] | null>(null);
   const [picked, setPicked] = React.useState<SpotifyPlaylist | null>(null);
   const [got, setGot] = React.useState<PlaylistImport | null>(null);
+  const [picking, setPicking] = React.useState(false);
+  const [pickedUp, setPickedUp] = React.useState("");
   const [filter, setFilter] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
 
@@ -135,6 +139,34 @@ function Body({ close }: { close: () => void }) {
                 </li>
               ))}
             </ul>
+          )}
+          {missing.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={picking}
+                onClick={async () => {
+                  setPicking(true);
+                  try {
+                    const got = await api.pickUpDownloads(missing.map((t) => ({ artist: t.artist, title: t.title })));
+                    setPickedUp(got.length ? `Copied ${got.length} song${got.length === 1 ? "" : "s"} into your music folder.` : "None of these are in Downloads yet.");
+                    if (got.length) {
+                      await useApp.getState().scan();
+                      await pick(picked);
+                    }
+                  } catch (e) {
+                    setError(text(e));
+                  } finally {
+                    setPicking(false);
+                  }
+                }}
+                {...hintProps({ label: "Pick up from Downloads", value: "After buying songs, copy the files from Downloads into your music folder" })}
+              >
+                {picking ? "Looking…" : "Pick up from Downloads"}
+              </Button>
+              {pickedUp && <span role="status" className="text-[11px] text-muted-foreground">{pickedUp}</span>}
+            </div>
           )}
         </>
       )}

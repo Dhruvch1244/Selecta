@@ -6,6 +6,7 @@
 pub mod analysis;
 pub mod compose;
 pub mod decode;
+pub mod downloads;
 pub mod fx;
 pub mod genres;
 pub mod intent;
@@ -18,6 +19,7 @@ pub mod planner;
 pub mod record;
 pub mod spotify;
 pub mod stems;
+pub mod update;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
