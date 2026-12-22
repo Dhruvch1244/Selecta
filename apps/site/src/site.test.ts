@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { type Booth, MOVES, Performer } from "./moves";
-import { BAR, BARS, COLS, compose, LEN, RATE } from "./music";
+import { CRATES, compose } from "./crates";
+import { BAR, BARS, COLS, LEN, RATE } from "./music";
 import { Transport } from "./transport";
 
 describe("the record", () => {
-  const songs = compose();
   it("turns once per bar at 33⅓ rpm", () => expect(BAR / RATE).toBeCloseTo(60 / (100 / 3), 6));
-  it("has sound in every stem and a groove for it, and loops without a click", () => {
-    for (const { stems, env } of songs)
+  it.each(CRATES.map((c, i) => [c.name, i] as const))("%s: sound in every stem and a groove for it, and loops without a click", (_name, i) => {
+    for (const { stems, env } of compose(i))
       stems.forEach((s, c) => {
         const peak = s.l.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
         expect(peak).toBeGreaterThan(0.1);

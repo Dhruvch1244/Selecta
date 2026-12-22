@@ -25,14 +25,18 @@ export class Transport {
   private heard: { pos: number; rate: number; t: number } | null = null;
   private sent = "";
   songs: [Song, Song] | null = null;
+  /** Synthesises the songs when the sound is first turned on (set by the page). */
+  load: (() => Promise<[Song, Song]>) | null = null;
 
   /** Must be called from a click: browsers only start audio for one. */
   async setSound(on: boolean): Promise<void> {
     if (on && !this.ctx) {
-      if (!this.songs) return;
+      // The context is made and resumed inside the click; the songs may take a moment.
       const ctx = new AudioContext({ latencyHint: "interactive" });
       this.ctx = ctx;
-      await ctx.audioWorklet.addModule(workletUrl);
+      void ctx.resume();
+      const [songs] = await Promise.all([this.songs ?? this.load?.() ?? Promise.reject(new Error("no songs")), ctx.audioWorklet.addModule(workletUrl)]);
+      this.songs ??= songs;
       const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, outputChannelCount: [2] });
       this.node = node;
       node.port.onmessage = (e) => (this.heard = e.data);
@@ -55,6 +59,8 @@ export class Transport {
     }
     const { ctx, master } = this;
     if (!ctx || !master) return;
+    // The crate changed while the sound was off: its songs are made now.
+    if (on && !this.songs && this.load) this.setSongs(await this.load());
     this.sound = on;
     if (on) await ctx.resume();
     master.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.04);
@@ -62,6 +68,12 @@ export class Transport {
       this.heard = null;
       setTimeout(() => !this.sound && void ctx.suspend(), 250);
     }
+  }
+
+  /** Another crate: the decks keep their place, the new songs fade in under the needle. */
+  setSongs(songs: [Song, Song]) {
+    this.songs = songs;
+    this.node?.port.postMessage({ stems: songs.flatMap((s) => s.stems) });
   }
 
   setRate(rate: number, slew = 0.002) {

@@ -137,6 +137,13 @@ footer a:hover { color: var(--ink); }
 .play:hover { border-color: var(--accent); }
 .play i { width: 11px; height: 13px; background: var(--accent); clip-path: polygon(0 0, 100% 50%, 0 100%); }
 .play[aria-pressed="true"] i { clip-path: polygon(0 0, 35% 0, 35% 100%, 65% 100%, 65% 0, 100% 0, 100% 100%, 0 100%); }
+.play[aria-busy="true"] i, .crates button[aria-busy="true"] { animation: pulse 0.7s ease-in-out infinite alternate; }
+@keyframes pulse { to { opacity: 0.35; } }
+/* The crate: the same record in another style. */
+.crates { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.crates button { flex: none; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 4px; background: transparent; color: var(--ink-soft); font: 600 13px/1 var(--font-sans); cursor: pointer; transition: color 0.2s, border-color 0.2s, background 0.2s; }
+.crates button:hover { color: var(--ink); border-color: var(--ink-faint); }
+.crates button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #160d02; }
 .read { display: flex; align-items: baseline; gap: 9px; }
 .read span { font-size: 13px; color: var(--ink-faint); }
 .read b { font: 400 17px var(--font-mono); color: var(--cyan); font-variant-numeric: tabular-nums; }
@@ -164,10 +171,17 @@ footer a:hover { color: var(--ink); }
   .set li { grid-template-columns: 1fr auto; }
   .set li code { display: none; }
   .fade div { width: 74px; }
-  .read:first-of-type { display: none; }
+  .tempo { display: none; }
+  section.hero { padding-bottom: calc(var(--booth) + 3vh); }
   .copy.full { max-width: 100%; }
 }
 @media (max-width: 480px) {
+  /* The booth keeps what a thumb uses: sound and the crate. */
+  .booth { gap: 10px; }
+  .play { min-width: 0; padding: 10px 12px; }
+  .play span, .read, .fade { display: none; }
+  .crates { flex: 1; }
+  .crates button { flex: 1; padding: 10px 6px; }
   dl { grid-template-columns: 1fr; }
   .faders { grid-template-columns: repeat(2, 1fr); }
   .row .btn { flex: 1; }

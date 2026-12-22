@@ -3,6 +3,7 @@ import "@fontsource/space-mono/latin-400.css";
 import "@fontsource/space-mono/latin-700.css";
 import "@fontsource-variable/hanken-grotesk/index.css";
 import "./style.css";
+import { CRATE_LIST as CRATES } from "./crate-list";
 import { type Booth, MOVES, Performer } from "./moves";
 import type { Song } from "./music";
 import type { Look, Scene } from "./scene";
@@ -40,19 +41,31 @@ const DIM: Record<string, number> = { app: 1, ask: innerWidth <= 760 ? 0.8 : 0.3
 const sections = [...document.querySelectorAll<HTMLElement>("[data-scene]")];
 let here = "hero";
 
+// Where each section is, measured when the layout changes, not every frame:
+// reading offsetTop after the last frame's style writes forced a layout per frame.
+let boxes: { top: number; height: number; name: string }[] = [];
+let viewH = innerHeight;
+const measure = () => {
+  viewH = innerHeight;
+  boxes = sections.map((el) => ({ top: el.offsetTop, height: el.offsetHeight, name: el.dataset.scene! }));
+};
+measure();
+new ResizeObserver(measure).observe(document.body);
+
 function readScroll() {
-  const mid = scrollY + innerHeight / 2;
-  let i = sections.findIndex((s) => mid < s.offsetTop + s.offsetHeight);
-  if (i < 0) i = sections.length - 1;
-  const el = sections[i]!;
-  const next = sections[i + 1];
+  const mid = scrollY + viewH / 2;
+  let i = boxes.findIndex((s) => mid < s.top + s.height);
+  if (i < 0) i = boxes.length - 1;
+  const el = boxes[i]!;
+  const next = boxes[i + 1];
   // Travel to the next look over the last half-screen of this section.
-  const left = el.offsetTop + el.offsetHeight - mid;
-  const go = next ? 1 - smooth(0, innerHeight * 0.62, left) : 0;
-  const within = clamp((scrollY - el.offsetTop) / Math.max(1, el.offsetHeight - innerHeight));
-  return { name: el.dataset.scene!, next: next?.dataset.scene, go, within };
+  const left = el.top + el.height - mid;
+  const go = next ? 1 - smooth(0, viewH * 0.62, left) : 0;
+  const within = clamp((scrollY - el.top) / Math.max(1, el.height - viewH));
+  return { name: el.name, next: next?.name, go, within };
 }
 
+let shownDim = "";
 function direct(s: ReturnType<typeof readScroll>, look: Look) {
   const a = LOOKS[s.name]!;
   const b = s.next ? LOOKS[s.next]! : a;
@@ -70,7 +83,8 @@ function direct(s: ReturnType<typeof readScroll>, look: Look) {
     look.cam[1] -= f * 2.1;
     look.cam[2] -= f * 4.2;
   }
-  $(".scrim").style.setProperty("--dim", mix(DIM[s.name] ?? 0, DIM[s.next ?? s.name] ?? 0, s.go).toFixed(3));
+  const dim = mix(DIM[s.name] ?? 0, DIM[s.next ?? s.name] ?? 0, s.go).toFixed(3);
+  if (dim !== shownDim) $(".scrim").style.setProperty("--dim", (shownDim = dim));
 }
 
 /** What plays where: deck B's lateness, who's on air, which stems. */
@@ -178,22 +192,107 @@ addEventListener("keydown", (e) => {
 });
 
 const soundButtons = document.querySelectorAll<HTMLButtonElement>("[data-sound]");
+const showSound = (state: "on" | "off" | "loading") => {
+  const main = $<HTMLButtonElement>(".booth .play");
+  main.setAttribute("aria-pressed", String(state === "on"));
+  main.setAttribute("aria-busy", String(state === "loading"));
+  main.querySelector("span")!.textContent = { on: "Sound on", off: "Sound off", loading: "Loading" }[state];
+  $(".hero [data-sound]").textContent = state === "on" ? "Stop the record" : state === "loading" ? "Pressing the record…" : "Play this record";
+};
 async function toggleSound() {
+  const turningOn = !transport.sound;
+  if (turningOn && !transport.songs) showSound("loading");
   try {
-    await transport.setSound(!transport.sound);
+    await transport.setSound(turningOn);
   } catch {
     transport.sound = false;
   }
-  const on = transport.sound;
-  const main = $<HTMLButtonElement>(".booth .play");
-  main.setAttribute("aria-pressed", String(on));
-  main.querySelector("span")!.textContent = on ? "Sound on" : "Sound off";
-  $(".hero [data-sound]").textContent = on ? "Stop the record" : "Play this record";
+  showSound(transport.sound ? "on" : "off");
 }
-soundButtons.forEach((b) => {
-  b.disabled = true;
-  b.onclick = () => void toggleSound();
+soundButtons.forEach((b) => (b.onclick = () => void toggleSound()));
+
+// ---------- crates: the same record in other styles ----------
+
+// Each crate's grooves are worked out at build time (vite.config.ts): the
+// picture needs no synthesis. The audio is made only once the sound is on.
+const GROOVES: (() => Promise<{ default: [string, string] }>)[] = [
+  () => import("virtual:grooves/0"),
+  () => import("virtual:grooves/1"),
+  () => import("virtual:grooves/2"),
+  () => import("virtual:grooves/3"),
+];
+const unpack = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const groovesOf = async (c: number) => (await GROOVES[c]!()).default.map(unpack) as [Uint8Array, Uint8Array];
+let crate = 0;
+let asked = 0;
+
+/**
+ * One crate's songs, synthesised in a worker (about a second on a desktop).
+ * Asking for another crate stops the one still being made: two at once
+ * on a phone took twice as long for the one that was wanted.
+ */
+let making: { worker: Worker; no: (e: Error) => void } | null = null;
+function synth(c: number): Promise<[Song, Song]> {
+  if (making) {
+    making.worker.terminate();
+    making.no(new Error("another crate was picked"));
+  }
+  return new Promise((ok, no) => {
+    const worker = new Worker(new URL("./synth.worker.ts", import.meta.url), { type: "module" });
+    const done = () => {
+      worker.terminate();
+      if (making?.worker === worker) making = null;
+    };
+    making = { worker, no };
+    worker.onmessage = (e: MessageEvent<[Song, Song]>) => {
+      done();
+      ok(e.data);
+    };
+    worker.onerror = (e) => {
+      done();
+      no(new Error(e.message));
+    };
+    worker.postMessage(c);
+  });
+}
+transport.load = () => synth(crate);
+
+const crateButtons = CRATES.map((c, i) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = c.name;
+  b.title = `${c.titles[0]} / ${c.titles[1]}`;
+  b.setAttribute("aria-pressed", String(i === 0));
+  b.onclick = () => void pickCrate(i);
+  $("#crates").append(b);
+  return b;
 });
+let sceneRef: Scene | null = null;
+async function pickCrate(i: number) {
+  if (i === crate) return;
+  crate = i;
+  const ticket = ++asked;
+  crateButtons.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i)));
+  performer.stop(booth);
+  booth.punch = 1;
+  const grooves = await groovesOf(i);
+  if (ticket !== asked) return;
+  sceneRef?.setGrooves(grooves);
+  // Without sound only the picture changes; the songs are made when the sound comes on.
+  if (!transport.sound) {
+    transport.songs = null;
+    return;
+  }
+  crateButtons[i]!.setAttribute("aria-busy", "true");
+  try {
+    const songs = await synth(i);
+    if (ticket === asked) transport.setSongs(songs);
+  } catch {
+    // Replaced by a newer pick (or the worker failed: the old crate plays on).
+  } finally {
+    crateButtons[i]!.removeAttribute("aria-busy");
+  }
+}
 
 // Link straight to the newest installers; the release page is the fallback.
 const os = /android|iphone|ipad/i.test(navigator.userAgent) ? "" : /win/i.test(navigator.userAgent) ? "exe" : /mac/i.test(navigator.userAgent) ? "dmg" : /linux|x11/i.test(navigator.userAgent) ? "AppImage" : "";
@@ -261,32 +360,26 @@ function scratching(canvas: HTMLCanvasElement, scene: Scene) {
 
 // ---------- go ----------
 
-const compose = new Promise<[Song, Song]>((ok, no) => {
-  const w = new Worker(new URL("./synth.worker.ts", import.meta.url), { type: "module" });
-  w.onmessage = (e: MessageEvent<[Song, Song]>) => {
-    ok(e.data);
-    w.terminate();
-  };
-  w.onerror = no;
-});
-
+const cross = $("#cross");
 async function start() {
-  const [songs, { Scene }] = await Promise.all([compose, import("./scene"), document.fonts.load("20px 'Bebas Neue'"), document.fonts.load("20px 'Space Mono'")]);
-  transport.songs = songs;
-  soundButtons.forEach((b) => (b.disabled = false));
+  const [grooves, { Scene }] = await Promise.all([groovesOf(crate), import("./scene"), document.fonts.load("20px 'Bebas Neue'"), document.fonts.load("20px 'Space Mono'")]);
   let scene: Scene | null = null;
   try {
-    scene = new Scene($<HTMLCanvasElement>("#stage"), songs, calm.matches);
+    scene = new Scene($<HTMLCanvasElement>("#stage"), grooves, calm.matches);
+    sceneRef = scene;
     scratching($<HTMLCanvasElement>("#stage"), scene);
   } catch {
     // No WebGL: the page, the pads and the sound all work without the picture.
     document.documentElement.classList.add("still");
   }
-  addEventListener("resize", () => scene?.resize());
+  let crossW = cross.parentElement!.clientWidth;
+  addEventListener("resize", () => {
+    scene?.resize();
+    crossW = cross.parentElement!.clientWidth;
+  });
   addEventListener("pointermove", (e) => e.pointerType === "mouse" && scene?.pointer(e.clientX, e.clientY), { passive: true });
 
   const bar = $("#bar");
-  const cross = $("#cross");
   const late = $("#late");
   const lateText = late.querySelector("b")!;
   const tilt = $(".tilt");
@@ -295,6 +388,7 @@ async function start() {
   let fade = 0;
   let shownMelt = 0;
   let xf = 0;
+  let shownX = "";
   const from = last;
   const frame = (now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -313,7 +407,8 @@ async function start() {
     text(bar, `${Math.floor(transport.pos) + 1}.${Math.floor((transport.pos % 1) * 4) + 1}`);
     const to = booth.deck[1] / Math.max(0.01, booth.deck[0] + booth.deck[1]);
     xf += (to - xf) * (1 - Math.exp(-dt * 12));
-    cross.style.transform = `translateX(${(xf * (cross.parentElement!.clientWidth || 0)).toFixed(1)}px)`;
+    const x = `translateX(${(xf * crossW).toFixed(1)}px)`;
+    if (x !== shownX) cross.style.transform = shownX = x;
     const ms = Math.round(transport.offset * 450);
     text(lateText, ms ? `${ms} ms late` : "Locked");
     late.classList.toggle("locked", !ms);
