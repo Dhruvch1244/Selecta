@@ -103,11 +103,16 @@ function post<T>(job: Body, transfer: Float32Array[]): Promise<T> | null {
 }
 
 /** Measure a decoded track and combine it with its vocal stem, off the main thread. */
-export async function prepareTrack(full: AudioBuffer, vocals: AudioBuffer | null): Promise<PrepareOut> {
-  const read = async () => ({ sampleRate: full.sampleRate, full: await readChannels(full, 0, full.length, 2), vocals: vocals ? await readChannels(vocals, 0, vocals.length, 2) : null });
+export async function prepareTrack(full: AudioBuffer, vocals: AudioBuffer | null, drums: AudioBuffer | null = null): Promise<PrepareOut> {
+  const read = async () => ({
+    sampleRate: full.sampleRate,
+    full: await readChannels(full, 0, full.length, 2),
+    vocals: vocals ? await readChannels(vocals, 0, vocals.length, 2) : null,
+    drums: vocals && drums ? await readChannels(drums, 0, drums.length, 2) : null,
+  });
   const input = await read();
   try {
-    const p = post<PrepareOut>({ op: "prepare", in: input }, [...input.full, ...(input.vocals ?? [])]);
+    const p = post<PrepareOut>({ op: "prepare", in: input }, [...input.full, ...(input.vocals ?? []), ...(input.drums ?? [])]);
     if (p) return await p;
   } catch (e) {
     console.warn("preparing on the main thread:", e);

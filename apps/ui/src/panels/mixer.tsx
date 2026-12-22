@@ -1,5 +1,5 @@
 import * as React from "react";
-import { type AnyDeckId, EQ_KILL_DB, type Band, type Stem, type XfAssign, type XfCurve } from "@selecta/engine";
+import { type AnyDeckId, EQ_KILL_DB, type Band, type XfAssign, type XfCurve } from "@selecta/engine";
 import { Crossfader, Fader } from "@/components/studio/fader";
 import { Knob } from "@/components/studio/knob";
 import { Lcd } from "@/components/studio/lcd";
@@ -124,33 +124,47 @@ function useLiveMix(deck: ReturnType<typeof getEngine>["all"][AnyDeckId]) {
 }
 
 /**
- * Stem kills, as on stem-capable DJ mixers: mute the vocal or the
- * instrumental of this deck. They read the engine's real gains each frame,
- * so they also light up when a set's mashup moves automate them.
+ * Stem kills, as on stem-capable DJ mixers: mute the vocal, the
+ * instrumental or (with a drum stem) the drums of this deck. They read the
+ * engine's real gains each frame, so they also light up when a set's
+ * mashup and drum-swap moves automate them.
  */
 function StemKills({ id, color }: { id: AnyDeckId; color: string }) {
   const deck = getEngine().all[id];
-  const [st, setSt] = React.useState({ has: false, vox: 1, inst: 1 });
+  const [st, setSt] = React.useState({ has: false, hasDrums: false, vox: 1, inst: 1, drums: 1 });
   React.useEffect(
     () =>
       onFrame(() => {
-        const next = { has: deck.hasStems, vox: deck.stemLevel("vox"), inst: deck.stemLevel("inst") };
-        setSt((p) => (p.has === next.has && Math.abs(p.vox - next.vox) < 0.02 && Math.abs(p.inst - next.inst) < 0.02 ? p : next));
+        const next = { has: deck.hasStems, hasDrums: deck.hasDrums, vox: deck.stemLevel("vox"), inst: deck.stemLevel("inst"), drums: deck.stemLevel("drums") };
+        setSt((p) =>
+          p.has === next.has && p.hasDrums === next.hasDrums && Math.abs(p.vox - next.vox) < 0.02 && Math.abs(p.inst - next.inst) < 0.02 && Math.abs(p.drums - next.drums) < 0.02
+            ? p
+            : next,
+        );
       }),
     [deck],
   );
-  const btn = (stem: Stem, label: string) => {
+  const NAME = { vox: "vocals", inst: "instrumental", drums: "drums" } as const;
+  const TITLE = { vox: "Vocal stem", inst: "Instrumental stem", drums: "Drum stem" } as const;
+  const btn = (stem: "vox" | "inst" | "drums", label: string) => {
     const on = st[stem] > 0.5;
+    const has = stem === "drums" ? st.hasDrums : st.has;
     return (
       <button
         type="button"
         aria-pressed={!on}
-        aria-label={`Deck ${id} ${stem === "vox" ? "vocals" : "instrumental"} ${on ? "on" : "muted"}`}
-        disabled={!st.has}
+        aria-label={`Deck ${id} ${NAME[stem]} ${on ? "on" : "muted"}`}
+        disabled={!has}
         onClick={() => deck.setStem(stem, on ? 0 : 1)}
         {...hintProps({
-          label: stem === "vox" ? "Vocal stem" : "Instrumental stem",
-          value: !st.has ? "No stems for this track yet (Settings → Stems)" : on ? "Click to mute it" : "Muted: click to bring it back",
+          label: TITLE[stem],
+          value: !has
+            ? stem === "drums" && st.has
+              ? "No drum stem for this track yet: it's being separated in the background"
+              : "No stems for this track yet (Settings → Stems)"
+            : on
+              ? "Click to mute it"
+              : "Muted: click to bring it back",
         })}
         className={cn(
           "h-5 flex-1 rounded-[2px] border font-mono text-[9px] tracking-wider transition-colors duration-100 disabled:opacity-30",
@@ -166,6 +180,7 @@ function StemKills({ id, color }: { id: AnyDeckId; color: string }) {
     <div className="flex w-full gap-0.5 px-1" role="group" aria-label={`Deck ${id} stems`}>
       {btn("vox", "VOX")}
       {btn("inst", "INS")}
+      {btn("drums", "DRM")}
     </div>
   );
 }

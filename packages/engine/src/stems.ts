@@ -3,6 +3,10 @@
 //
 //     instrumental = original - vocals
 //
+// and with a drum stem too, from 6 channels: 0-1 the music, 2-3 the vocals,
+// 4-5 the drums, where music = original - vocals - drums. With the kick in
+// its own pair, the music's low end is the bassline alone.
+//
 // so with both stems up the deck outputs the untouched original, bit for
 // bit, and every playback trick (loops, slip, backspin) keeps working on a
 // single source node. Only the vocal stem is stored; this file derives the
@@ -73,8 +77,52 @@ export function alignLag(full: Float32Array, voc: Float32Array, maxLag = 4096): 
   return fine;
 }
 
-/** The 4 stem-deck channels (instrumental L/R, vocals L/R): pure, so it's unit-tested. */
-export function buildStemChannels(full: Float32Array[], voc: Float32Array[]): { channels: Float32Array[]; lag: number } {
+/** A stem lined up with the original: `stem` shifted by its own lag, L/R. */
+function aligned(full: Float32Array[], stem: Float32Array[]): { l: Float32Array; r: Float32Array; lag: number } {
+  const fl = full[0]!;
+  const fr = full[1] ?? fl;
+  const sl = stem[0]!;
+  const sr = stem[1] ?? sl;
+  const n = fl.length;
+  const monoFull = new Float32Array(n);
+  const monoStem = new Float32Array(sl.length);
+  for (let i = 0; i < n; i++) monoFull[i] = 0.5 * ((fl[i] ?? 0) + (fr[i] ?? 0));
+  for (let i = 0; i < sl.length; i++) monoStem[i] = 0.5 * ((sl[i] ?? 0) + (sr[i] ?? 0));
+  const lag = alignLag(monoFull, monoStem);
+  const l = new Float32Array(n);
+  const r = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const j = i - lag;
+    if (j >= 0 && j < sl.length) {
+      l[i] = sl[j] ?? 0;
+      r[i] = sr[j] ?? 0;
+    }
+  }
+  return { l, r, lag };
+}
+
+/**
+ * The stem-deck channels: music L/R, vocals L/R and, with a drum stem,
+ * drums L/R (music = original minus the others). Pure, so it's unit-tested.
+ */
+export function buildStemChannels(full: Float32Array[], voc: Float32Array[], drums?: Float32Array[] | null): { channels: Float32Array[]; lag: number } {
+  if (drums) {
+    const v = aligned(full, voc);
+    const d = aligned(full, drums);
+    const fl = full[0]!;
+    const fr = full[1] ?? fl;
+    const ml = new Float32Array(fl.length);
+    const mr = new Float32Array(fl.length);
+    for (let i = 0; i < fl.length; i++) {
+      ml[i] = (fl[i] ?? 0) - v.l[i]! - d.l[i]!;
+      mr[i] = (fr[i] ?? 0) - v.r[i]! - d.r[i]!;
+    }
+    return { channels: [ml, mr, v.l, v.r, d.l, d.r], lag: v.lag };
+  }
+  return buildVocalChannels(full, voc);
+}
+
+function buildVocalChannels(full: Float32Array[], voc: Float32Array[]): { channels: Float32Array[]; lag: number } {
   const fl = full[0]!;
   const fr = full[1] ?? fl;
   const vl0 = voc[0]!;

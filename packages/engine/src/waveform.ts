@@ -22,6 +22,8 @@ function* waveformSteps(channels: Float32Array[], sampleRate: number, fps: numbe
   // Stem buffers (see stems.ts) carry instrumental + vocals; the display shows their sum, the track.
   const c = channels[2];
   const d = channels[3] ?? c;
+  const e = channels[4];
+  const f = channels[5] ?? e;
   const per = Math.max(1, Math.floor(sampleRate / fps));
   const n = Math.floor(a.length / per);
   const peak = new Float32Array(n);
@@ -38,6 +40,7 @@ function* waveformSteps(channels: Float32Array[], sampleRate: number, fps: numbe
     for (let k = 0; k < per; k++, j++) {
       let x = 0.5 * ((a[j] ?? 0) + (b[j] ?? 0));
       if (c && d) x += 0.5 * ((c[j] ?? 0) + (d[j] ?? 0));
+      if (e && f) x += 0.5 * ((e[j] ?? 0) + (f[j] ?? 0));
       lp += kL * (x - lp);
       lp2 += kH * (x - lp2);
       const h = x - lp2;
@@ -64,7 +67,7 @@ export function computeWaveform(channels: Float32Array[], sampleRate: number, fp
 }
 
 const cache = new WeakMap<AudioBuffer, Waveform | Promise<Waveform>>();
-const chans = (buf: AudioBuffer) => Array.from({ length: Math.min(4, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
+const chans = (buf: AudioBuffer) => Array.from({ length: Math.min(6, buf.numberOfChannels) }, (_, i) => buf.getChannelData(i));
 
 /** Use an already computed waveform for `buf` (the audio worker's, or the one it had before a pitch shift). */
 export function setWaveform(buf: AudioBuffer, w: Waveform): void {

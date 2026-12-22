@@ -6,7 +6,8 @@
 import type { Transition, TransitionKind } from "@selecta/protocol";
 import { seedOf } from "./rng";
 
-export type Target = "fader" | "low" | "mid" | "high" | "hp" | "lp" | "vox" | "inst";
+/** `music` and `drums` are the instrumental's two parts, on tracks with a drum stem. */
+export type Target = "fader" | "low" | "mid" | "high" | "hp" | "lp" | "vox" | "inst" | "music" | "drums";
 export type Side = "out" | "in";
 
 export interface Move {
@@ -175,6 +176,36 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("out", "fader", tEnd - fadeLen, 1);
       m("out", "fader", tEnd - fadeLen, 0, tEnd);
       return { kind: t.kind, startIn: tEnter, handoverAt: swap, outEndsAt: tEnd, moves };
+    }
+    case "drum_swap": {
+      // One kit and one bassline at a time. The incoming comes in as its
+      // drums' top end alone (hats, percussion: its kick waits) under the
+      // outgoing's whole record; halfway the kits swap on a downbeat, so the
+      // outgoing's bassline and vocal ride the incoming's drums; on the
+      // incoming's drop its bass and music land and the outgoing's go.
+      const swap = barTime(t.swapAt ?? t.fromBar + t.len);
+      // Halfway, on an even bar.
+      const kit = barTime(t.enterAt + Math.max(2, 2 * Math.floor(t.len / 4)));
+      m("in", "fader", tEnter, 0);
+      m("in", "fader", tEnter, 1, tEnter + Math.min((kit - tEnter) * 0.6, 4 * barSec));
+      m("in", "music", tEnter, 0);
+      m("in", "vox", tEnter, 0);
+      m("in", "low", tEnter, KILL_DB);
+      // Its hats sit back until they're the only ones (as in a blend).
+      m("in", "high", tEnter, BLEND_HIGH_DB);
+      // The kits swap: the outgoing's drums out, the incoming's kick and hats in.
+      m("out", "drums", kit - CUT, 1);
+      m("out", "drums", kit - CUT, 0, kit);
+      m("in", "low", kit, 0);
+      m("in", "high", kit, 0);
+      // The drop: the incoming's bass and music, the outgoing's bass out.
+      m("in", "music", swap, 1);
+      m("out", "low", swap, KILL_DB);
+      if (t.voxInFrom === null || t.voxInFrom === undefined) m("in", "vox", swap, 1);
+      const fadeLen = Math.min((tEnd - swap) * 0.6, 4 * barSec);
+      m("out", "fader", Math.max(swap, tEnd - fadeLen), 1);
+      m("out", "fader", Math.max(swap, tEnd - fadeLen), 0, Math.max(swap + 0.01, tEnd));
+      return { kind: t.kind, startIn: tEnter, handoverAt: swap, outEndsAt: Math.max(swap + 0.05, tEnd), moves };
     }
     case "acapella_build":
     case "bootleg": {

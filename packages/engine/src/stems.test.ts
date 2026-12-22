@@ -43,4 +43,24 @@ describe("stem alignment", () => {
     expect(resid).toBeLessThan(1e-6); // full mix untouched
     expect(leak).toBeLessThan(1e-6); // no vocal left in the instrumental
   });
+
+  it("music + vocals + drums is exactly the original, each stem on its own delay", () => {
+    const n = 48000 * 2;
+    const voc = sig(n, 3, 17);
+    const drums = sig(n, 11, 47);
+    const bass = sig(n, 5, 2);
+    // The two stems come from different decodes: each can be off by its own delay.
+    const full = bass.map((b, i) => b + (voc[i - 1024] ?? 0) + (drums[i - 2112] ?? 0));
+    const { channels } = buildStemChannels([full, full], [voc, voc], [drums, drums]);
+    expect(channels).toHaveLength(6);
+    const [ml, , vl, , dl] = channels;
+    let resid = 0;
+    let leak = 0;
+    for (let i = 0; i < n; i++) {
+      resid = Math.max(resid, Math.abs(ml![i]! + vl![i]! + dl![i]! - full[i]!));
+      leak = Math.max(leak, Math.abs(ml![i]! - bass[i]!));
+    }
+    expect(resid).toBeLessThan(1e-6); // full mix untouched
+    expect(leak).toBeLessThan(1e-6); // the music is the bass alone: no vocal, no kick
+  });
 });

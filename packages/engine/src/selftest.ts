@@ -260,6 +260,28 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   };
   const [both, noVox, noInst] = [await stem(), await stem("vox"), await stem("inst")];
   const stemOk = Math.abs(both - 0.75) < 0.02 && Math.abs(noVox - 0.5) < 0.02 && Math.abs(noInst - 0.25) < 0.02;
+  // With a drum stem: 6 channels (music 0.4, vocals 0.25, drums 0.2, all in
+  // phase); each part's kill removes exactly that part, and "inst" both.
+  const six = async (kill?: "music" | "drums" | "inst") => {
+    const ctx = new OfflineAudioContext(2, SR, SR);
+    const b = ctx.createBuffer(6, SR, SR);
+    for (let c = 0; c < 6; c++) {
+      const d = b.getChannelData(c);
+      for (let i = 0; i < SR; i++) d[i] = [0.4, 0.25, 0.2][c >> 1]! * Math.sin((2 * Math.PI * 440 * i) / SR);
+    }
+    const deck = new Deck(ctx, "A", ctx.destination);
+    deck.load({ id: "s6", artist: "", title: "", buffer: b, analysis: fakeAnalysis(1) });
+    if (kill) deck.automate([{ side: "in", target: kill, at: 0, value: 0 }]);
+    deck.play(0, 0);
+    return rms(await ctx.startRendering()) * Math.SQRT2;
+  };
+  const [all6, noMusic, noDrums, noInst6] = [await six(), await six("music"), await six("drums"), await six("inst")];
+  add(
+    "6-channel stems: all / no music / no drums / no instrumental",
+    all6,
+    Math.abs(all6 - 0.85) < 0.02 && Math.abs(noMusic - 0.45) < 0.02 && Math.abs(noDrums - 0.65) < 0.02 && Math.abs(noInst6 - 0.25) < 0.02,
+    `0.85, 0.45 (${noMusic.toFixed(2)}), 0.65 (${noDrums.toFixed(2)}), 0.25 (${noInst6.toFixed(2)})`,
+  );
   // Loops: a track whose level ramps up over time, looped for 1 beat (0.5 s):
   // the output must repeat exactly, beat after beat, and stay at the level of
   // the looped beat instead of carrying on up the ramp.

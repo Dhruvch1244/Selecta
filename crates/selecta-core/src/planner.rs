@@ -75,6 +75,10 @@ pub enum TransitionKind {
     /// vocal carries on alone for 4 or 8 bars and echoes out; the
     /// incoming's own vocal waits until then. The reverse of a bootleg.
     VocalOut,
+    /// Stems with drums: the incoming's drums take over under the outgoing's
+    /// bassline and vocal halfway through, then its bass and music land on
+    /// its drop. One kit, one bassline at a time.
+    DrumSwap,
 }
 
 impl TransitionKind {
@@ -98,6 +102,7 @@ impl TransitionKind {
             "melt" => Self::Melt,
             "roll_in" => Self::RollIn,
             "vocal_out" => Self::VocalOut,
+            "drum_swap" => Self::DrumSwap,
             _ => return None,
         })
     }
@@ -123,6 +128,7 @@ impl TransitionKind {
             Self::Melt => "melt",
             Self::RollIn => "roll_in",
             Self::VocalOut => "vocal_out",
+            Self::DrumSwap => "drum_swap",
         }
     }
     pub fn beatmatched(self) -> bool {
@@ -134,7 +140,7 @@ impl TransitionKind {
     }
     /// Needs vocal stems on both tracks.
     pub fn stems(self) -> bool {
-        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup | Self::VocalOut)
+        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup | Self::VocalOut | Self::DrumSwap)
     }
 }
 
@@ -1224,6 +1230,9 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         // Letting the singer finish over the next record is a stem move any
         // set can use, calm or wild: it doesn't wait on a mashup prompt.
         weights.push((TransitionKind::VocalOut, 1.2 + it.mashups));
+        // Drums first, then the bass on the drop: a bass swap with one more
+        // step, and more of one the wilder the set.
+        weights.push((TransitionKind::DrumSwap, 1.5 + 1.5 * chaos));
     }
     if compat {
         // Situational moves aren't in the tables either: `place_move` finds
@@ -1383,7 +1392,8 @@ fn place_move(
     };
     // Seconds from where the outgoing came in to bar `d`, against how long it was meant to play.
     let target = |d: u32| (p.secs(prev_in, d, prev_rate) - p.est_play).abs();
-    if kind.stems() {
+    // (A drum swap needs stems but is placed like a bass swap, below.)
+    if kind.stems() && kind != TransitionKind::DrumSwap {
         return place_stem_move(kind, p, w, prev_in, prev_rate, rng).map(|(in_bar, out_bar, trans)| Placed { in_bar, out_bar, trans });
     }
     match kind {
@@ -1451,7 +1461,7 @@ fn place_move(
             }
             Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
         }
-        TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter => {
+        TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter | TransitionKind::DrumSwap => {
             let mut ov = match kind {
                 TransitionKind::Blend if matches!(w.genre.map(|g| g.id), Some("techno" | "house" | "trance")) => 32,
                 TransitionKind::Filter => 8,
@@ -1484,7 +1494,21 @@ fn place_move(
                 None => a.start_bar,
             };
             // A bass swap on the landing is the drop itself; blends cross over midway.
-            let swap = if kind == TransitionKind::BassSwap && land.is_some() { ob } else { from + len / 2 };
+            let swap =
+                if matches!(kind, TransitionKind::BassSwap | TransitionKind::DrumSwap) && land.is_some() { ob } else { from + len / 2 };
+            if kind == TransitionKind::DrumSwap {
+                // After the kits swap, the outgoing's bassline rides the
+                // incoming's drums: both have to be there. (One placed over
+                // the outgoing's build, bass gone, into the incoming's intro,
+                // light kit, left a 6 dB hole with no kick for 20 s.)
+                let kit = from + (len / 2).max(2);
+                let to = swap.max(kit + 1);
+                let rolling = curve(&pa.bar_bass, kit, to) >= 0.5 && curve(&pa.bar_drums, from, kit) >= 0.6;
+                let kit_in = curve(&a.bar_drums, in_bar + (kit - from), in_bar + (to - from)) >= 0.6;
+                if !rolling || !kit_in {
+                    return None;
+                }
+            }
             Some(Placed { in_bar, out_bar: ob, trans: blank(from, len, from, Some(swap)) })
         }
         _ => {
@@ -2187,6 +2211,12 @@ mod tests {
                     assert_eq!(prev.out_bar, t.from_bar + t.len, "the outgoing stops when its line does");
                     let c = lib.iter().find(|c| c.track.id == prev.id).unwrap();
                     assert!(vox(c, swap, t.from_bar + t.len) >= 0.45, "the outgoing must be singing over the tail: {t:?}");
+                } else if t.kind == TransitionKind::DrumSwap {
+                    // Placed like a bass swap: the bass changes hands on the incoming's drop
+                    // (its vocal waits for that in the engine's schedule).
+                    let a = &lib.iter().find(|c| c.track.id == w[1].id).unwrap().analysis;
+                    let landed = w[1].in_bar + (swap - t.enter_at);
+                    assert!(a.drops.contains(&landed) || swap == t.from_bar + t.len / 2, "{t:?}: swap at the incoming's bar {landed}");
                 } else {
                     assert!(t.vox_out.is_some() || t.kind == TransitionKind::AcapellaBuild, "{:?}: only one vocal at a time", t.kind);
                 }
@@ -2202,6 +2232,7 @@ mod tests {
         }
         assert!(seen.len() >= 2, "expected several kinds of stem move over 40 seeds, saw {seen:?}");
         assert!(seen.contains("VocalOut"), "the singer finishing over the next record should come up: {seen:?}");
+        assert!(seen.contains("DrumSwap"), "drum swaps should come up: {seen:?}");
     }
 
     #[test]

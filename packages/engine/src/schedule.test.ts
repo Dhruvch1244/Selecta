@@ -45,6 +45,23 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("drum swap: one kit at a time, the kits swap halfway on a downbeat, the bass on the drop", () => {
+    const s = scheduleTransition(tr({ kind: "drum_swap", fromBar: 48, len: 16, enterAt: 48, swapAt: 64 }), barTime, barSec);
+    const at = (side: "in" | "out", target: string) => s.moves.filter((m) => m.side === side && m.target === target).sort((a, b) => a.at - b.at);
+    // The incoming starts as drums only, kick held back.
+    expect(at("in", "music")[0]).toMatchObject({ at: barTime(48), value: 0 });
+    expect(at("in", "low")[0]).toMatchObject({ at: barTime(48), value: KILL_DB });
+    // Bar 56: the outgoing's drums go as the incoming's kick comes in.
+    expect(at("out", "drums").at(-1)).toMatchObject({ value: 0, until: barTime(56) });
+    expect(at("in", "low").find((m) => m.value === 0)!.at).toBe(barTime(56));
+    // Bar 64, the drop: its bass and music in, the outgoing's bass out.
+    expect(at("in", "music").at(-1)).toMatchObject({ at: barTime(64), value: 1 });
+    expect(at("out", "low").at(-1)).toMatchObject({ at: barTime(64), value: KILL_DB });
+    expect(s.handoverAt).toBe(barTime(64));
+    // Nothing of the outgoing's kit is left after the swap.
+    expect(at("out", "drums").every((m) => (m.until ?? m.at) <= barTime(56) + 1e-9)).toBe(true);
+  });
+
   it("echo out: echo runs in the bar before the cut, incoming lands on the downbeat", () => {
     const s = scheduleTransition(tr({ kind: "echo_out", fromBar: 63, len: 1, enterAt: 64, echoDiv: 0.25 }), barTime, barSec);
     expect(s.echo).toEqual({ at: barTime(63), until: barTime(64), delaySec: 0.25 * barSec });

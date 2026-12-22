@@ -427,7 +427,8 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
            trade (both have drops: they swap 2 bars, 1 bar, then beats; keys may clash), chop_in (its groove stabbed in closer and\n\
            closer: grooves without big drops), melt (it rises out of the previous track's breakdown; keys must fit),\n\
            roll_in (the previous track rolls up over its build), vocal_out (the previous track's singer finishes the line over\n\
-           this one's beat for 4-8 bars: the previous one needs vocals% at its end; keys must fit).\n\
+           this one's beat for 4-8 bars: the previous one needs vocals% at its end; keys must fit), drum_swap (its drums take\n\
+           over under the previous track's bass and vocal, then its bass lands on its drop: both need vocals% (stems)).\n\
          - any tempo: echo_out, slam, backspin, tape_stop, rewind, loop_roll (use the turntable ones sparingly).\n\
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\

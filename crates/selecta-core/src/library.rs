@@ -334,6 +334,17 @@ impl Library {
         rows.collect::<std::result::Result<_, _>>().map_err(Into::into)
     }
 
+    /// Tracks whose stems are current (vocals at least), as (id, path).
+    pub fn separated(&self) -> Result<Vec<(String, PathBuf)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT id, path FROM tracks WHERE vocals IS NOT NULL AND stems_mtime >= mtime
+             ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, PathBuf::from(r.get::<_, String>(1)?))))?;
+        rows.collect::<std::result::Result<_, _>>().map_err(Into::into)
+    }
+
     pub fn save_stems(&self, id: &str, vocals: &Path, env: &[f32]) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE tracks SET vocals=?1, vocal_env=?2, stems_mtime=mtime, stems_error=NULL WHERE id=?3",

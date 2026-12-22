@@ -281,7 +281,7 @@ async fn library_scan(app: State<'_, App>) -> Res<ScanReport> {
             queue_tagging(&lib, &jobs, &ai, &tagging);
         }
         if want_stems {
-            if let Ok(todo) = lib.needs_stems() {
+            if let Ok(todo) = stem_work(&lib, &stem_paths) {
                 stem_queue.push(todo, false);
                 drain_stems(&lib, &jobs, &stem_queue, &stem_paths);
             }
@@ -615,6 +615,14 @@ async fn ai_test(app: State<'_, App>) -> Res<String> {
     .await
 }
 
+/// Tracks to separate: those with no stems, then those separated before
+/// drum stems were kept (their vocals keep working meanwhile).
+fn stem_work(lib: &Library, paths: &StemPaths) -> selecta_core::Result<Vec<(String, PathBuf)>> {
+    let mut todo = lib.needs_stems()?;
+    todo.extend(lib.separated()?.into_iter().filter(|(id, _)| !paths.drums_file(id).exists()));
+    Ok(todo)
+}
+
 /// Run the stem worker until the queue is empty. One worker for the whole
 /// app (it owns the GPU); a second call while it runs is a no-op, and the
 /// running loop picks up whatever was queued meanwhile.
@@ -626,10 +634,13 @@ fn drain_stems(lib: &Arc<Library>, jobs: &Arc<Scheduler>, q: &Arc<StemQueue>, pa
     jobs.submit("stems-worker", "stems", Priority::Idle, move |cancel| {
         let mut sep: Option<Separator> = None;
         loop {
-            while let Some((id, path)) = q.pop() {
+            while !q.is_empty() {
                 if cancel.is_cancelled() {
                     break;
                 }
+                // Load the model before taking a track: a set asking for its
+                // stems while it loads (~15 s) then goes first, instead of the
+                // library track that happened to be at the front at start-up.
                 if sep.is_none() {
                     match Separator::spawn(&paths) {
                         Ok(s) => {
@@ -643,8 +654,9 @@ fn drain_stems(lib: &Arc<Library>, jobs: &Arc<Scheduler>, q: &Arc<StemQueue>, pa
                         }
                     }
                 }
+                let Some((id, path)) = q.pop() else { break };
                 let out = paths.vocals_file(&id);
-                let res = sep.as_mut().unwrap().vocals(&id, &path, &out);
+                let res = sep.as_mut().unwrap().vocals(&id, &path, &out, &paths.drums_file(&id));
                 if let Some(s) = &sep {
                     *q.device.lock().unwrap() = Some(s.device.clone());
                 }
@@ -695,7 +707,7 @@ async fn stems_install(app: State<'_, App>) -> Res<()> {
         }
         q.installing.store(false, Ordering::SeqCst);
         if res.is_ok() && enabled {
-            if let Ok(todo) = lib.needs_stems() {
+            if let Ok(todo) = stem_work(&lib, &paths) {
                 q.push(todo, false);
                 drain_stems(&lib, &jobs, &q, &paths);
             }
@@ -712,10 +724,27 @@ async fn stems_prioritise(app: State<'_, App>, ids: Vec<String>) -> Res<()> {
     }
     let (lib, jobs, q, paths) = (app.lib.clone(), app.jobs.clone(), app.stems.clone(), app.stem_paths.clone());
     blocking(move || {
-        let todo: Vec<_> = lib.needs_stems().map_err(err)?.into_iter().filter(|(id, _)| ids.contains(id)).collect();
+        // In the set's order: its first tracks are needed first (library
+        // order queued a set's third track before its opener).
+        let mut todo: Vec<_> = stem_work(&lib, &paths).map_err(err)?.into_iter().filter(|(id, _)| ids.contains(id)).collect();
+        todo.sort_by_key(|(id, _)| ids.iter().position(|x| x == id));
         q.push(todo, true);
         drain_stems(&lib, &jobs, &q, &paths);
         Ok(())
+    })
+    .await
+}
+
+/// Path of a track's drum stem, if separated (tracks separated before drum
+/// stems were kept have none until the background pass reaches them).
+#[tauri::command(async)]
+async fn track_drums(app: State<'_, App>, id: String) -> Res<Option<String>> {
+    let (lib, paths) = (app.lib.clone(), app.stem_paths.clone());
+    blocking(move || {
+        // Only next to a current vocal stem: a stale drum file from an older edit of the song doesn't count.
+        let current = lib.vocals_path(&id).map_err(err)?.is_some();
+        let p = paths.drums_file(&id);
+        Ok((current && p.exists()).then(|| p.to_string_lossy().to_string()))
     })
     .await
 }
@@ -909,6 +938,7 @@ pub fn run() {
             stems_install,
             stems_prioritise,
             track_vocals,
+            track_drums,
             record_start,
             record_chunk,
             record_stop,

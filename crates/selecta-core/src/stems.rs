@@ -1,9 +1,12 @@
-//! Stem separation: the vocal stem of every track, made in the background.
+//! Stem separation: the vocal and drum stems of every track, made in the background.
 //!
-//! Why vocals only: mashups, acapella builds and bootlegs all come down to
-//! "this vocal over that beat". The engine derives the instrumental as
-//! (original - vocals) when it loads a track, so the full mix is always the
-//! untouched original and one ~4 MB Ogg per track is all the disk it costs.
+//! Why these two: mashups, acapella builds and bootlegs all come down to
+//! "this vocal over that beat", and drum swaps to "these drums under that
+//! song". The engine derives the rest as (original - vocals - drums) when it
+//! loads a track, so the full mix is always the untouched original. With the
+//! kick in its own stem, the rest's low end is the bassline alone. Two ~4 MB
+//! Oggs per track. Tracks separated before drums were kept (vocals only) are
+//! separated again in the background, after the ones with no stems at all.
 //!
 //! Why a Python worker: the best open separator (Demucs, htdemucs) is a
 //! PyTorch model with no maintained Rust/ONNX port that matches its quality.
@@ -68,6 +71,10 @@ impl StemPaths {
     }
     pub fn vocals_file(&self, id: &str) -> PathBuf {
         self.out.join(format!("{id}.v{STEMS_VERSION}.vocals.ogg"))
+    }
+    /// The drum stem; a track has one when this file exists.
+    pub fn drums_file(&self, id: &str) -> PathBuf {
+        self.out.join(format!("{id}.v{STEMS_VERSION}.drums.ogg"))
     }
 }
 
@@ -166,9 +173,10 @@ impl Separator {
         Ok(Separator { child, stdin, stdout, device: r.device.unwrap_or_else(|| "cpu".into()) })
     }
 
-    /// Separate one file; returns the vocal envelope (dB, 10 frames/s).
-    pub fn vocals(&mut self, id: &str, path: &Path, out: &Path) -> Result<Vec<f32>, String> {
-        let job = serde_json::json!({"id": id, "path": path, "out": out});
+    /// Separate one file into a vocal stem (`out`) and a drum stem (`drums`);
+    /// returns the vocal envelope (dB, 10 frames/s).
+    pub fn vocals(&mut self, id: &str, path: &Path, out: &Path, drums: &Path) -> Result<Vec<f32>, String> {
+        let job = serde_json::json!({"id": id, "path": path, "out": out, "drums": drums});
         writeln!(self.stdin, "{job}").map_err(|e| format!("stem worker exited: {e}"))?;
         self.stdin.flush().map_err(|e| e.to_string())?;
         let mut line = String::new();
