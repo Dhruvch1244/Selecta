@@ -165,6 +165,23 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     else bad.push(`${f.id}(fired=${res.fired} finite=${res.finite} peak=${res.peak.toFixed(2)} after=${res.afterDb.toFixed(1)}dB)`);
   }
   add(`effects render cleanly (${catalog.length})`, ok, ok === catalog.length, `all ${catalog.length}${bad.length ? `; failing: ${bad.join(", ")}` : ""}`);
+  // A pull-up: scheduled ahead, the deck still reads its old line until the
+  // rewind starts, then plays on from 8 bars back, on the grid.
+  {
+    const ctx = new OfflineAudioContext(2, SR, SR);
+    const deck = new Deck(ctx, "A", ctx.destination);
+    deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, 60), analysis: fakeAnalysis(60) });
+    deck.play(0, 20); // 120 BPM from t=0: bar 10, 2 s a bar
+    const fired = fire({ ctx, master: ctx.destination }, "rewind:8", { deck, at: 2, beats: 4 });
+    const err = Math.max(
+      Math.abs(deck.position(1) - 21), // before the rewind: the old line
+      Math.abs(deck.timeOfBar(10.75) - 1.5), // a bar not reached yet: old line
+      Math.abs(deck.position(4) - 6), // after it: bar 3 (8 back from bar 11)
+      Math.abs(deck.position(5) - 7),
+      Math.abs(deck.timeOfBar(4) - 6), // a passed bar comes round again after the jump
+    );
+    add("pull-up keeps its line (s off)", err, fired && err < 1e-6, "< 1 µs, rewind fired");
+  }
   // Scheduled ahead (as the conductor does, ~1 s), no deck effect may touch
   // the track before its window opens.
   {

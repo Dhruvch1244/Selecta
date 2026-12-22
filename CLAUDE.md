@@ -256,6 +256,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   double drop outranks it unless the prompt asks for triples; wild sets stack
   both on C and D. Layers over a transition start past the tile's end in the
   set panel: draw them at its edge, or they're clamped away.
+- **A pull-up moves the deck's line before it happens:** `rewind` re-anchors
+  the deck's base line when it's scheduled (the conductor fires cues 1.2 s
+  ahead), so until the rewind starts the deck reads its old line from
+  `before` (position, `timeOfBar`, `setRate`). The whirr takes 60% of the bar
+  and its slow tail is faded: unfaded, the "breath" before the drop came back
+  was a rumble 10 dB under the drop. A replayed drop counts in `est_sec`, and
+  layers keep out of the pulled bars.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

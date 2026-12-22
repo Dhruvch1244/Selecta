@@ -680,13 +680,108 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng
         }
         tracks[i].energy = (seq[i].energy * 1000.0).round() / 1000.0;
     }
+    pull_ups(tracks, seq, intent, rng);
     let mut total = 0.0;
     for i in 0..tracks.len() {
         let end_bar = tracks.get(i + 1).map(|n| n.trans.enter_at).unwrap_or(tracks[i].out_bar);
-        tracks[i].est_sec = (seq[i].secs(tracks[i].in_bar, end_bar, tracks[i].rate) * 10.0).round() / 10.0;
+        // A pull-up plays its drop twice, plus a bar of rewind.
+        let again: f64 = tracks[i]
+            .fx
+            .iter()
+            .filter_map(pull_up_of)
+            .map(|(at, back)| seq[i].secs(back, at, tracks[i].rate) + seq[i].secs(at, at + 1, tracks[i].rate))
+            .sum();
+        tracks[i].est_sec = ((seq[i].secs(tracks[i].in_bar, end_bar, tracks[i].rate) + again) * 10.0).round() / 10.0;
         total += tracks[i].est_sec;
     }
     total
+}
+
+pub const PULL_UP: &str = "Pull up!";
+const PULL_UP_BARS: u32 = 8;
+
+/// (bar it rewinds at, bar it plays again from) of a pull-up cue.
+pub fn pull_up_of(c: &crate::fx::FxCue) -> Option<(u32, u32)> {
+    (c.fx == "rewind:8" && c.reason.starts_with(PULL_UP)).then(|| (c.bar as u32, (c.bar as u32).saturating_sub(PULL_UP_BARS)))
+}
+
+/// Pull-ups: the drop goes off, the DJ wheels it back and drops it again.
+/// What the crowd asks for in jungle, DnB, dubstep, grime and dancehall; a
+/// treat, so at most one a set unless the prompt asks for them, and only on
+/// the set's biggest drops: 8 bars of the drop, a bar of rewind, the drop
+/// again from the top. Never in a calm set.
+fn pull_ups(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng) {
+    let n = tracks.len();
+    let p = intent.prompt.to_lowercase();
+    let asked = ["pull up", "pull-up", "pullup", "reload", "wheel up", "rewind"].iter().any(|w| p.contains(w));
+    let culture = |g: Option<&str>| matches!(g, Some("dnb" | "dubstep" | "desi_hiphop" | "hiphop" | "trap"));
+    let max = if asked {
+        (n / 3).max(2)
+    } else if intent.smooth {
+        0
+    } else if intent.turntablism {
+        (n / 5).max(1)
+    } else if intent.chaos < 0.55 || intent.rapid {
+        // (A quick mix keeps moving: replaying a drop doubles a tune's time.)
+        0
+    } else {
+        usize::from(intent.chaos >= 0.7)
+    };
+    if max == 0 {
+        return;
+    }
+    // (track, drop, score) for every track whose drop is big and clear of moves and loops.
+    let mut opts: Vec<(usize, u32, f64)> = vec![];
+    for i in 0..n {
+        // (The opener's crowd isn't warm yet.)
+        if i == 0 || !asked && !intent.turntablism && !culture(tracks[i].genre.as_deref()) {
+            continue;
+        }
+        let a = seq[i].a();
+        let (lo, hi) = crate::layers::solo_range(tracks, i);
+        let mean = |v: &[f32], x: u32, y: u32| {
+            let r = &v[(x as usize).min(v.len())..(y as usize).min(v.len())];
+            r.iter().sum::<f32>() as f64 / r.len().max(1) as f64
+        };
+        let best = a
+            .drops
+            .iter()
+            .copied()
+            // The pulled bars, the rewind bar, and a bar either side, all clear.
+            .filter(|&d| d > lo && d + PULL_UP_BARS + 2 <= hi && a.bpm_over(d.saturating_sub(1), d + PULL_UP_BARS + 1).is_some())
+            .map(|d| {
+                let e = mean(&a.bar_energy, d, d + PULL_UP_BARS);
+                let full = mean(&a.bar_bass, d, d + PULL_UP_BARS).min(mean(&a.bar_drums, d, d + PULL_UP_BARS));
+                (d, e + full)
+            })
+            .filter(|(_, s)| *s >= 1.3)
+            .max_by(|x, y| x.1.total_cmp(&y.1));
+        if let Some((d, s)) = best {
+            // Later in the set is better: the crowd is warm.
+            let warm = 0.3 * (i as f64 / n as f64);
+            opts.push((i, d, s + warm + rng.gauss(0.1)));
+        }
+    }
+    opts.sort_by(|x, y| y.2.total_cmp(&x.2));
+    let mut chosen: Vec<usize> = vec![];
+    for (i, d, _) in opts {
+        // Not on neighbours: a pull-up is an event.
+        if chosen.len() >= max || chosen.iter().any(|c| c.abs_diff(i) < 3) {
+            continue;
+        }
+        chosen.push(i);
+        let at = d + PULL_UP_BARS;
+        let t = &mut tracks[i];
+        // Nothing else rides the pulled bars' end or the rewind bar.
+        t.fx.retain(|c| c.bar + c.beats / 4.0 <= at as f64 - 0.5 || c.bar >= (at + 1) as f64);
+        t.fx.push(crate::fx::FxCue {
+            bar: at as f64,
+            fx: "rewind:8".into(),
+            beats: 4.0,
+            reason: format!("{PULL_UP} The drop goes off: wheel it back and drop it again"),
+        });
+        t.fx.sort_by(|x, y| x.bar.total_cmp(&y.bar));
+    }
 }
 
 /// Re-script a set from a track that is already locked in (playing or
@@ -2554,6 +2649,45 @@ mod tests {
             }
         }
         assert!(dd > 0, "no double drops planned");
+    }
+
+    #[test]
+    fn pull_ups_replay_a_big_drop_in_its_own_bars() {
+        let lib = dnb_keyed();
+        let it = intent::parse("dnb pull ups 20 min", &[]);
+        let mut seen = 0;
+        for seed in 0..6 {
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            let mut pulled: Vec<usize> = vec![];
+            for (i, t) in p.tracks.iter().enumerate() {
+                for (at, back) in t.fx.iter().filter_map(pull_up_of) {
+                    let c = lib.iter().find(|c| c.track.id == t.id).unwrap();
+                    assert!(c.analysis.drops.contains(&back), "it plays again from a drop");
+                    assert_eq!(at, back + 8, "after 8 bars of it");
+                    let (lo, hi) = crate::layers::solo_range(&p.tracks, i);
+                    assert!(back > lo && at + 2 <= hi, "inside the track's own bars: {back}-{at} of {lo}-{hi}");
+                    assert!(t.layers.iter().all(|l| l.to_bar <= back || l.from_bar > at), "no loop over the pulled bars");
+                    assert!(t
+                        .fx
+                        .iter()
+                        .all(|c| pull_up_of(c).is_some() || c.bar + c.beats / 4.0 <= at as f64 - 0.5 || c.bar >= (at + 1) as f64));
+                    // Its seconds count: the drop again plus a bar of rewind.
+                    let end = p.tracks.get(i + 1).map(|n| n.trans.enter_at).unwrap_or(t.out_bar);
+                    let plain = c.analysis.secs(t.in_bar, end) / t.rate;
+                    assert!(t.est_sec > plain + c.analysis.secs(back, at + 1) / t.rate - 0.2, "pull-up time not counted");
+                    pulled.push(i);
+                    seen += 1;
+                }
+            }
+            assert!(pulled.windows(2).all(|w| w[1] - w[0] >= 3), "pull-ups on neighbours: {pulled:?}");
+            assert!(!pulled.contains(&0), "the opener isn't pulled up");
+        }
+        assert!(seen > 0, "asked for pull-ups, got none");
+        for prompt in ["chill liquid dnb 20 min", "smooth dnb 20 min"] {
+            let calm = intent::parse(prompt, &[]);
+            let p = plan(&calm, &lib, &Options { seed: 1, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            assert!(p.tracks.iter().flat_map(|t| &t.fx).all(|c| pull_up_of(c).is_none()), "{prompt} got a pull-up");
+        }
     }
 
     #[test]
