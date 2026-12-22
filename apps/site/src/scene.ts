@@ -3,7 +3,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { BARS, COLS, type Song } from "./music";
+import { BARS, COLS } from "./music";
 
 /**
  * One object, start to end: a record with sixteen grooves, one per bar (deck
@@ -179,24 +179,31 @@ export class Scene {
   private beats: THREE.Group[] = [];
   private dust: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   private slow = 0;
-  private dpr = Math.min(1.75, devicePixelRatio || 1);
+  private fast = 0;
+  /** Phones have 3x screens and a fraction of the GPU: they start lower. */
+  private top = Math.min(innerWidth < 760 ? 1.5 : 1.75, devicePixelRatio || 1);
+  private dpr = this.top;
+  private glow = true;
   private eye = new THREE.Vector2();
   private ray = new THREE.Raycaster();
 
-  constructor(canvas: HTMLCanvasElement, songs: [Song, Song], private calm: boolean) {
+  private env: THREE.DataTexture[];
+
+  constructor(canvas: HTMLCanvasElement, envelopes: [Uint8Array, Uint8Array], private calm: boolean) {
     const small = innerWidth < 760;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
     this.renderer.setClearColor("#09070e");
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.scene.fog = new THREE.FogExp2("#09070e", 0.022);
 
-    const env = songs.map((s) => {
-      const t = new THREE.DataTexture(s.env, COLS, BARS, THREE.RGBAFormat);
+    const env = envelopes.map((g) => {
+      const t = new THREE.DataTexture(new Uint8Array(g), COLS, BARS, THREE.RGBAFormat);
       t.wrapS = THREE.RepeatWrapping;
       t.magFilter = t.minFilter = THREE.LinearFilter;
       t.needsUpdate = true;
       return t;
     });
+    this.env = env;
     this.mat = new THREE.ShaderMaterial({
       vertexShader: vertex,
       fragmentShader: fragment,
@@ -272,6 +279,14 @@ export class Scene {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.resize();
+  }
+
+  /** Another crate's grooves. */
+  setGrooves(envelopes: [Uint8Array, Uint8Array]) {
+    envelopes.forEach((g, i) => {
+      (this.env[i]!.image.data as Uint8Array).set(g);
+      this.env[i]!.needsUpdate = true;
+    });
   }
 
   resize() {
@@ -353,14 +368,37 @@ export class Scene {
     const [w, h] = [innerWidth, innerHeight];
     this.camera.setViewOffset(w, h, -k.shift[0] * w, -k.shift[1] * h, w, h);
     this.bloom.strength = 0.42 + (this.calm ? 0 : s.punch * 0.35);
-    this.composer.render(s.dt);
+    if (this.glow) this.composer.render(s.dt);
+    else this.renderer.render(this.scene, this.camera);
+    this.adapt(s.dt);
+  }
 
-    // Weak GPUs get fewer pixels, not fewer frames.
-    this.slow = s.dt > 0.024 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    if (this.slow > 40 && this.dpr > 0.8) {
-      this.dpr = Math.max(0.8, this.dpr * 0.8);
+  /**
+   * Weak GPUs get fewer pixels, not fewer frames: resolution steps down
+   * while frames run long, and the bloom goes last (it is most of the GPU
+   * time; a throttled GPU still read ~10 fps at the lowest resolution with
+   * it on). A GPU that turns out fast enough gets them back.
+   */
+  private adapt(dt: number) {
+    if (dt > 0.1) return; // a hidden tab or a stall, not the GPU
+    this.slow = dt > 0.024 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
+    this.fast = dt < 0.0185 ? this.fast + 1 : 0;
+    if (this.slow > 30) {
       this.slow = 0;
-      this.resize();
+      this.fast = 0;
+      if (this.dpr > 0.65) {
+        // Never back up to a resolution that was too slow: no see-saw.
+        this.top = Math.min(this.top, this.dpr * 0.99);
+        this.dpr = Math.max(0.65, this.dpr * 0.8);
+        this.resize();
+      } else this.glow = false;
+    } else if (this.fast > 240) {
+      this.fast = 0;
+      if (!this.glow) this.glow = true;
+      else if (this.dpr < this.top) {
+        this.dpr = Math.min(this.top, this.dpr * 1.15);
+        this.resize();
+      }
     }
   }
 }

@@ -23,14 +23,14 @@ export interface Song {
   env: Uint8Array<ArrayBuffer>;
 }
 
-const TAU = Math.PI * 2;
-const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
-const S16 = BEAT / 4;
+export const TAU = Math.PI * 2;
+export const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+export const S16 = BEAT / 4;
 
-const blank = (): Stem => ({ l: new Float32Array(LEN), r: new Float32Array(LEN) });
+export const blank = (): Stem => ({ l: new Float32Array(LEN), r: new Float32Array(LEN) });
 
 /** Mixes `len` samples of `f` in at `at`; tails run round the loop's end. */
-function put(s: Stem, at: number, len: number, gain: number, pan: number, f: (i: number, t: number) => number) {
+export function put(s: Stem, at: number, len: number, gain: number, pan: number, f: (i: number, t: number) => number) {
   const gl = gain * Math.cos(((pan + 1) * Math.PI) / 4);
   const gr = gain * Math.sin(((pan + 1) * Math.PI) / 4);
   const a = Math.round(at);
@@ -43,7 +43,7 @@ function put(s: Stem, at: number, len: number, gain: number, pan: number, f: (i:
 }
 
 /** Seeded, so every visitor's record has the same grooves. */
-function noise(seed: number) {
+export function noise(seed: number) {
   let x = seed | 1;
   return () => {
     x ^= x << 13;
@@ -54,39 +54,45 @@ function noise(seed: number) {
 }
 
 /** State-variable filter; `step` takes the cutoff per sample. */
-function svf(q: number) {
-  let lo = 0;
-  let band = 0;
+export function svf(q: number) {
+  // One result object, reused: a fresh one per sample was most of the
+  // synthesis time (millions of allocations before the page could start).
+  const out = { lo: 0, band: 0, high: 0 };
+  let lastCut = -1;
+  let f = 0;
   return (x: number, cut: number) => {
-    const f = Math.min(1.2, 2 * Math.sin((Math.PI * cut) / RATE));
-    lo += f * band;
-    const high = x - lo - q * band;
-    band += f * high;
-    return { lo, band, high };
+    if (cut !== lastCut) {
+      lastCut = cut;
+      f = Math.min(1.2, 2 * Math.sin((Math.PI * cut) / RATE));
+    }
+    out.lo += f * out.band;
+    out.high = x - out.lo - q * out.band;
+    out.band += f * out.high;
+    return out;
   };
 }
 
-const saw = (p: number) => 2 * (p - Math.floor(p)) - 1;
+export const saw = (p: number) => 2 * (p - Math.floor(p)) - 1;
 
-const kick = (s: Stem, at: number, g: number) => {
+export const kick = (s: Stem, at: number, g: number) => {
   let ph = 0;
   put(s, at, 15000, g, 0, (_, t) => {
     ph += (46 + 150 * Math.exp(-t * 38)) / RATE;
     return Math.tanh(1.7 * Math.sin(TAU * ph) * Math.exp(-t * 8.5) + 0.5 * Math.exp(-t * 700));
   });
 };
-function hat(s: Stem, at: number, g: number, decay: number, pan: number, n: () => number) {
+export function hat(s: Stem, at: number, g: number, decay: number, pan: number, n: () => number) {
   const f = svf(0.7);
   put(s, at, Math.min(16000, (RATE * 5) / decay), g, pan, (_, t) => f(n(), 8200).high * Math.exp(-t * decay));
 }
-function clap(s: Stem, at: number, g: number, n: () => number) {
+export function clap(s: Stem, at: number, g: number, n: () => number) {
   const f = svf(0.5);
   put(s, at, 12000, g, 0, (_, t) => f(n(), 1700).band * (Math.exp(-t * 16) * 0.8 + (t < 0.03 ? Math.exp(-((t * 1000) % 10) / 3) : 0)));
 }
 
 /** A sung-ish vowel: a buzzing voice through three formants. */
-const VOWELS: Record<string, [number, number, number]> = { a: [800, 1150, 2900], o: [450, 800, 2830], e: [400, 1700, 2600], i: [300, 2200, 3000] };
-function sing(s: Stem, at: number, len: number, midi: number, v: string, g: number, pan = 0) {
+export const VOWELS: Record<string, [number, number, number]> = { a: [800, 1150, 2900], o: [450, 800, 2830], e: [400, 1700, 2600], i: [300, 2200, 3000] };
+export function sing(s: Stem, at: number, len: number, midi: number, v: string, g: number, pan = 0) {
   const fs = VOWELS[v]!;
   const bank = fs.map(() => svf(0.09));
   let ph = 0;
@@ -100,7 +106,7 @@ function sing(s: Stem, at: number, len: number, midi: number, v: string, g: numb
 }
 
 /** Ping-pong echo, run twice round so the loop's start carries its own tail. */
-function echo(s: Stem, time: number, fb: number, wet: number) {
+export function echo(s: Stem, time: number, fb: number, wet: number) {
   const d = Math.round(time);
   const el = new Float32Array(LEN);
   const er = new Float32Array(LEN);
@@ -117,7 +123,7 @@ function echo(s: Stem, time: number, fb: number, wet: number) {
 }
 
 /** Ducks a stem under the four-to-the-floor kick. */
-function pump(s: Stem, depth: number) {
+export function pump(s: Stem, depth: number) {
   for (let i = 0; i < LEN; i++) {
     const x = Math.min(1, (i % BEAT) / (BEAT * 0.55));
     const g = 1 - depth * (1 - x) ** 2;
@@ -127,16 +133,16 @@ function pump(s: Stem, depth: number) {
 }
 
 // F minor, two bars a chord: Fm9, Dbmaj7, Abmaj7, Eb.
-const CHORDS = [
+export const CHORDS = [
   [53, 56, 60, 63, 67],
   [49, 56, 60, 63, 65],
   [51, 56, 60, 63, 67],
   [51, 55, 58, 63, 65],
 ];
-const ROOTS = [29, 25, 32, 27];
+export const ROOTS = [29, 25, 32, 27];
 
-/** Deck A: warm rolling house. */
-function songA(): Stem[] {
+/** House, deck A: warm and rolling. */
+export function houseA(): Stem[] {
   const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
   const n = noise(77);
   for (let b = 0; b < BARS * 4; b++) {
@@ -180,8 +186,8 @@ function songA(): Stem[] {
   return [drums, bass, music, vocals];
 }
 
-/** Deck B: darker, a reese and a running arpeggio in the same key. */
-function songB(): Stem[] {
+/** House, deck B: darker, a reese and a running arpeggio in the same key. */
+export function houseB(): Stem[] {
   const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
   const n = noise(4242);
   for (let b = 0; b < BARS * 4; b++) {
@@ -242,8 +248,4 @@ export function envelope(stems: Stem[]): Uint8Array<ArrayBuffer> {
     for (let k = 0; k < cols; k++) out[k * 4 + c] = Math.round(255 * Math.min(1, pk[k]! / top));
   });
   return out;
-}
-
-export function compose(): [Song, Song] {
-  return [songA(), songB()].map((stems) => ({ stems, env: envelope(stems) })) as [Song, Song];
 }

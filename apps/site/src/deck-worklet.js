@@ -22,6 +22,7 @@ class Decks extends AudioWorkletProcessor {
       if (m.stems) {
         this.stems = m.stems;
         this.len = m.stems[0].l.length;
+        this.dip = 0; // a new crate fades in instead of clicking
       }
       if (m.rate !== undefined) {
         this.goal = m.rate;
