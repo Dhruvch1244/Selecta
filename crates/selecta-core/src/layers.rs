@@ -37,6 +37,10 @@ pub enum LayerPart {
     Vocal,
     /// The source's drop, vocals removed; the host's bass is swapped out.
     Riff,
+    /// A third track's drop landing on a double drop (a triple drop): its
+    /// synths and lead only. Its bass, drums and vocal are cut, because the
+    /// double drop already has a bassline and its kits.
+    Drop,
 }
 
 impl LayerPart {
@@ -44,6 +48,7 @@ impl LayerPart {
         match s {
             "vocal" | "vocals" | "hook" | "acapella" => Some(Self::Vocal),
             "riff" | "bass" | "bassline" | "instrumental" | "beat" => Some(Self::Riff),
+            "drop" | "triple" | "triple_drop" => Some(Self::Drop),
             _ => None,
         }
     }
@@ -109,6 +114,26 @@ pub fn material(c: &Candidate, part: LayerPart) -> Option<(u32, u32)> {
                     && c.vocals.as_ref().is_none_or(|_| vox(c, *d, *d + 8) < 0.3)
             })
             .map(|d| (d, 8)),
+        // 8 bars of a full drop: bass and drums both rolling (the lead that
+        // goes with them is what lands), on a steady grid, not sung over.
+        LayerPart::Drop => a
+            .drops
+            .iter()
+            .copied()
+            .find(|d| {
+                let (lo, hi) = (*d, *d + 8);
+                let mean = |v: &[f32]| {
+                    let r = &v[(lo as usize).min(v.len())..(hi as usize).min(v.len())];
+                    r.iter().sum::<f32>() / r.len().max(1) as f32
+                };
+                hi + 4 < a.bars
+                    && a.bpm_over(lo, hi).is_some()
+                    && mean(&a.bar_energy) >= 0.65
+                    && mean(&a.bar_bass) >= 0.7
+                    && mean(&a.bar_drums) >= 0.7
+                    && c.vocals.as_ref().is_none_or(|_| vox(c, lo, hi) < 0.3)
+            })
+            .map(|d| (d, 8)),
     }
 }
 
@@ -118,7 +143,7 @@ pub fn fit_tempo(src_bpm: f64, host_bpm: f64, part: LayerPart) -> Option<(f64, f
     let (ratios, win): (&[f64], f64) = match part {
         LayerPart::Vocal => (&[1.0, 2.0, 0.5], 0.12),
         // Drums and bass smear when stretched far, and don't sit half-time.
-        LayerPart::Riff => (&[1.0], 0.08),
+        LayerPart::Riff | LayerPart::Drop => (&[1.0], 0.08),
     };
     ratios
         .iter()
@@ -135,7 +160,7 @@ pub fn fit_key(src: &Candidate, host: &SetTrack, host_conf: f64, part: LayerPart
     if !confident {
         return (part == LayerPart::Vocal).then_some((0, 0.5));
     }
-    let need = if part == LayerPart::Riff { 0.85 } else { 0.7 };
+    let need = if part == LayerPart::Vocal { 0.7 } else { 0.85 };
     (-2..=2)
         .map(|ks| (ks, camelot_score(&shift_camelot(&src.analysis.camelot, ks), &hk) - 0.06 * (ks as f64).abs()))
         .filter(|(ks, s)| *s + 0.06 * (*ks as f64).abs() >= need)
@@ -282,7 +307,7 @@ pub fn place(
                     let free = match (part, h.vocals.is_some()) {
                         (LayerPart::Vocal, true) => 1.0 - (1.6 * vox(h, b, b + len)).min(1.0),
                         (LayerPart::Vocal, false) => 0.45,
-                        (LayerPart::Riff, _) => 1.0,
+                        (LayerPart::Riff | LayerPart::Drop, _) => 1.0,
                     };
                     let late = if kind == LayerKind::Tease { (b + len) as f64 / hi as f64 } else { 0.5 };
                     energy * if part == LayerPart::Riff { 1.4 } else { 0.8 } + free + 0.6 * late
@@ -311,7 +336,7 @@ pub fn place(
                 let voice = match part {
                     LayerPart::Vocal => 0.35,
                     LayerPart::Riff if want_riff => 0.0,
-                    LayerPart::Riff => -0.2,
+                    LayerPart::Riff | LayerPart::Drop => -0.2,
                 };
                 let score =
                     wscore + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + ai_bonus + asked + voice + rng.gauss(0.08);
@@ -324,7 +349,11 @@ pub fn place(
     // are a wall of bass; a sung hook on a third deck on top of both is what
     // a DJ like Hedex does to make it a moment. Only where neither drop is
     // really sung (then that vocal carries it, see the planner's vocal lead), in key with both tracks.
+    // A triple drop: a third track's drop lands with both, its lead over
+    // the double drop's bass. For wild sets, or when asked for.
+    let want_triple = intent.chaos >= 0.6 || said(&["triple"]);
     let mut dd_hosts: Vec<usize> = vec![];
+    let mut triple_hosts: Vec<usize> = vec![];
     for i in 0..n - 1 {
         let nt = &tracks[i + 1];
         let Some(drop) = nt.trans.swap_at.filter(|_| nt.trans.kind == TransitionKind::DoubleDrop) else { continue };
@@ -333,13 +362,44 @@ pub fn place(
             continue;
         }
         let inc = |x: u32| (nt.in_bar + x).saturating_sub(nt.trans.enter_at);
+        // Over the mix: the host has finished any tempo ride by now.
+        let host_bpm = hosts[i].analysis.bpm_at(drop) * tracks[i].exit_rate();
+        let in_key = shift_camelot(&nt.camelot, nt.key_shift);
+        for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
+            let ai = ai_wants(&s.track.id, &hosts[i].track.id, LayerPart::Drop)
+                || ai_wants(&s.track.id, &hosts[i + 1].track.id, LayerPart::Drop);
+            if !want_triple && !ai {
+                break;
+            }
+            let kind = match set_at {
+                Some(j) if *j < i => LayerKind::Callback,
+                Some(j) if *j >= i + 2 => LayerKind::Tease,
+                Some(_) => continue,
+                None => LayerKind::Tool,
+            };
+            let Some(loop_at) = material(s, LayerPart::Drop) else { continue };
+            let Some((ratio, rate)) = fit_tempo(s.analysis.bpm_at(loop_at.0), host_bpm, LayerPart::Drop) else { continue };
+            // A lead over two tracks: in key with both, and the keys known.
+            let Some((shift, key)) = fit_key(s, &tracks[i], hosts[i].analysis.key_conf, LayerPart::Drop) else { continue };
+            if hosts[i + 1].analysis.key_conf < 0.6 || camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.85 {
+                continue;
+            }
+            let bonus = if kind == LayerKind::Callback { 0.3 } else { 0.5 * fit.min(1.0) - 0.1 };
+            let asked = if said(&["triple"]) || ai { 2.0 } else { 0.0 };
+            // Below a voice unless asked for: a double drop needs a voice more
+            // than a third lead (a wild set stacks both, on C and D).
+            let score = 2.4 + (intent.chaos - 0.6) + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + asked + rng.gauss(0.08);
+            // It lands with both and leaves after one phrase: an impact, not a third record.
+            let to = (drop + 8).min(tracks[i].out_bar);
+            opts.push(Opt { host: i, src: si, part: LayerPart::Drop, kind, from: drop, to, ratio, shift, loop_at, score, over_mix: true });
+            if !triple_hosts.contains(&i) {
+                triple_hosts.push(i);
+            }
+        }
         // (The stem picks up some synth bleed in a loud drop: below ~0.6 nobody really sings.)
         if vox(hosts[i], drop, to).max(vox(hosts[i + 1], inc(drop), inc(to))) >= 0.6 {
             continue;
         }
-        // Over the mix: the host has finished any tempo ride by now.
-        let host_bpm = hosts[i].analysis.bpm_at(drop) * tracks[i].exit_rate();
-        let in_key = shift_camelot(&nt.camelot, nt.key_shift);
 
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
             // Any third track: one that played, one still to come (a tease), or a tool.
@@ -372,10 +432,13 @@ pub fn place(
     // constant riff-on-riff mud; a loop should be an event.
     let dens = (0.15 + 0.25 * intent.chaos + 0.15 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
     let ai_count = ai.iter().map(|l| l.over.len()).sum::<usize>();
-    let target = ((n as f64 * dens).round() as usize).min(n / 2).max(ai_count.min(n - 1)) + dd_hosts.len();
     // Vocal and riff from different sources may stack over one host (a
     // 3-4 deck mashup: host drums, one track's bass, another's voice).
     let stack = intent.chaos >= 0.75 || intent.mashups >= 0.7;
+    // Over a double drop: a voice, a third drop, or (stacking) both on C and D.
+    let over = dd_hosts.iter().chain(&triple_hosts).collect::<std::collections::BTreeSet<_>>().len()
+        + if stack { dd_hosts.iter().filter(|h| triple_hosts.contains(h)).count() } else { 0 };
+    let target = ((n as f64 * dens).round() as usize).min(n / 2).max(ai_count.min(n - 1)) + over;
     let mut chosen: Vec<Opt> = vec![];
     while chosen.len() < target {
         // Re-scored every round: a source already layered gets a bonus (the
@@ -424,8 +487,10 @@ pub fn place(
         let what = match o.part {
             LayerPart::Vocal => "vocal chops",
             LayerPart::Riff => "riff",
+            LayerPart::Drop => "drop",
         };
         let reason = match kind {
+            _ if o.part == LayerPart::Drop => format!("triple drop: {}'s drop lands with both", s.track.title),
             _ if o.over_mix => format!("{}'s {what} over the double drop", s.track.title),
             LayerKind::Callback => format!("{}'s {what} comes back over this one", s.track.title),
             LayerKind::Tease => format!("teases {}'s {what} before it drops", s.track.title),

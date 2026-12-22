@@ -433,7 +433,8 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\
          part \"vocal\" (its sung hook, needs a 'hook') or \"riff\" (its drop's bassline/lead, the host's bass is swapped out;\n\
-         needs close BPM and key). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
+         needs close BPM and key) or \"drop\" (a triple drop: over a double_drop pick, a third track's drop lands with both,\n\
+         its lead only; needs the same BPM and a close key). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
          even one not in the set (a tool: e.g. one iconic bassline riding several drum & bass tracks). Repeating one signature\n\
          loop over 2-3 picks, not neighbours, gives the set a motif. Suggest 0-6 layers that would make the set special.\n\n\
          Return ONLY JSON:\n\
@@ -539,7 +540,11 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
                     "{r} | layer: {} - {} {} looped over it ({:?})",
                     l.artist,
                     l.title,
-                    if l.part == crate::layers::LayerPart::Vocal { "vocal hook" } else { "riff, bass swapped" },
+                    match l.part {
+                        crate::layers::LayerPart::Vocal => "vocal hook",
+                        crate::layers::LayerPart::Riff => "riff, bass swapped",
+                        crate::layers::LayerPart::Drop => "triple drop",
+                    },
                     l.kind
                 )
             });
