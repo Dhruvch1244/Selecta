@@ -71,9 +71,9 @@ async function runSelfTestIfAsked() {
 /** `SELECTA_AUTOPLAY="prompt"` (or `"set:<saved set id>"`): rescan, plan by rules, play for N minutes, log events, exit. */
 async function runAutoplayIfAsked() {
   const { invoke } = await import("@tauri-apps/api/core");
-  const cfg = await invoke<[string, number, boolean, boolean] | null>("autoplay_config").catch(() => null);
+  const cfg = await invoke<[string, number, boolean, boolean, [string, string]] | null>("autoplay_config").catch(() => null);
   if (!cfg) return;
-  const [prompt, minutes, withAi, record] = cfg;
+  const [prompt, minutes, withAi, record, [from, presses]] = cfg;
   const log = (line: string) => void invoke("self_test_log", { line: `[${(performance.now() / 1000).toFixed(1)}s] ${line}` }).catch(() => {});
   const { useApp, getEngine } = await import("@/lib/store");
   const { useSet } = await import("@/lib/set-store");
@@ -91,6 +91,9 @@ async function runAutoplayIfAsked() {
   // "set:<id>" replays a saved set exactly (what the user heard), else plan the prompt.
   if (prompt.startsWith("set:")) await useSet.getState().open(prompt.slice(4));
   else await useSet.getState().build(prompt, withAi ? {} : { noAi: true });
+  const whole = useSet.getState().plan;
+  const start = whole && from ? whole.tracks.findIndex((t) => t.trans.kind === from) - 1 : 0;
+  if (whole && start > 0) useSet.setState({ plan: { ...whole, tracks: whole.tracks.slice(start) } });
   const plan = useSet.getState().plan;
   if (!plan) return void invoke("self_test_report", { lines: [], ok: false });
   // The conductor says what each vocal layer became (the song's line or chops): log it too.
@@ -105,6 +108,13 @@ async function runAutoplayIfAsked() {
     t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
   );
   plan.notes.forEach((n) => log(`note: ${n}`));
+  for (const [, name, value, at] of presses.matchAll(/(\w+)(?::([\d.]+))?@([\d.]+)/g)) {
+    setTimeout(() => {
+      const act = useSet.getState()[name as "dropNow" | "steer"] as ((v?: number) => unknown) | undefined;
+      log(`press: ${name} ${value ?? ""}`);
+      void Promise.resolve(act?.(value ? Number(value) : undefined)).then(() => log(`next: ${useSet.getState().plan?.tracks.map((t) => t.trans.kind).join(" ")}`));
+    }, Number(at) * 1000);
+  }
   const t0 = performance.now();
   const { useRecording } = await import("@/lib/recording");
   if (record) await useRecording.getState().start(plan.title);

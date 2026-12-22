@@ -4,22 +4,24 @@ import { inTauri } from "@/lib/api";
 import { onFrame } from "@/lib/frame";
 import { startNowPlaying } from "@/lib/now-playing";
 import { getEngine, useApp } from "@/lib/store";
-import { Browser } from "@/panels/browser";
-import { cueTriggers, DECK_KEYS, DeckLane } from "@/panels/deck-lane";
+import { cueTriggers, DECK_KEYS } from "@/lib/decks";
+import { DeckPod } from "@/panels/deck-pod";
+import { Dock } from "@/panels/dock";
 import { DECK_IDS } from "@selecta/engine";
 import { Mixer } from "@/panels/mixer";
 import { SetPanel } from "@/panels/set-panel";
-import { FxPad } from "@/panels/fx-pad";
+import { Theatre } from "@/panels/theatre";
+import { cn } from "@/lib/utils";
 import { useSet } from "@/lib/set-store";
 import { useLayout } from "@/lib/layout";
-import { hintProps } from "@/lib/hint";
 import { StageView } from "@/panels/stage";
 import { Toolbar } from "@/panels/toolbar";
 
 /**
- * One workspace, no pages (FL principle): browser left, deck lanes centre,
- * mixer right, every panel visible at once. Keyboard-first: each deck's
- * transport has a key, shown in the hint bar when you point at it.
+ * One workspace, no pages, laid out as a booth: the set along the top, every
+ * deck's waveform on one time axis, then deck, mixer, deck, and the library or
+ * the effects in a dock underneath. Keyboard-first: every control's key shows
+ * in the hint bar when you point at it.
  */
 export function App() {
   React.useEffect(() => {
@@ -45,9 +47,21 @@ export function App() {
 
   React.useEffect(() => {
     // One keyboard column per deck: play on the top row, cue below, sync below that.
-    const keys: Record<string, () => void> = {
+    const keys: Record<string, () => unknown> = {
       n: () => useSet.getState().skip(),
-      l: () => useLayout.getState().toggleLibrary(),
+      g: () => useSet.getState().playing && useSet.getState().dropNow(),
+      h: () => useSet.getState().playing && useSet.getState().pullUp(),
+      j: () => useSet.getState().playing && useSet.getState().stay(),
+      l: () => useLayout.getState().toggleDock("library"),
+      k: () => useLayout.getState().toggleDock("fx"),
+      "?": () => useLayout.getState().toggleKeys(),
+      "+": () => useLayout.getState().zoomBy(-1),
+      "=": () => useLayout.getState().zoomBy(-1),
+      "-": () => useLayout.getState().zoomBy(1),
+      "/": () => {
+        if (useLayout.getState().dock !== "library") useLayout.getState().toggleDock("library");
+        requestAnimationFrame(() => document.getElementById("library-search")?.focus());
+      },
       p: () => useLayout.getState().toggleStage(),
     };
     for (const id of DECK_IDS) {
@@ -75,41 +89,30 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const libraryOpen = useLayout((s) => s.libraryOpen);
+  const dock = useLayout((s) => s.dock);
   const stageOpen = useLayout((s) => s.stageOpen);
   return (
     <div className="flex h-full flex-col">
       {stageOpen && <StageView onClose={() => useLayout.getState().toggleStage()} />}
       <Toolbar />
-      <HintBar />
-      <main className={`grid min-h-0 flex-1 gap-1.5 p-1.5 ${libraryOpen ? "grid-cols-[minmax(240px,300px)_1fr_auto]" : "grid-cols-[1.75rem_1fr_auto]"}`}>
-        {libraryOpen ? (
-          <Browser />
-        ) : (
-          <button
-            type="button"
-            onClick={() => useLayout.getState().toggleLibrary()}
-            className="flex items-center justify-center rounded-sm border border-border bg-[var(--glass)] text-muted-foreground hover:text-foreground"
-            {...hintProps({ label: "Show the library", keys: "L" })}
-          >
-            <span className="font-display text-[11px] uppercase tracking-[0.25em] [writing-mode:vertical-rl]">Library ▸</span>
-          </button>
+      <main
+        className={cn(
+          "grid min-h-0 flex-1 gap-1.5 px-1.5",
+          dock ? "grid-rows-[auto_minmax(150px,1.35fr)_19.5rem_minmax(130px,1fr)]" : "grid-rows-[auto_minmax(110px,1fr)_19.5rem_auto] [@media(max-height:760px)]:grid-rows-[auto_minmax(110px,1fr)_18rem_auto]",
+          // A short window can't hold it all: an open dock takes the console's place.
+          dock && "[@media(max-height:840px)]:grid-rows-[auto_minmax(150px,1fr)_minmax(200px,1.2fr)]",
         )}
-        {/* A and B carry the set, full width so their beat grids line up; C and D side by side below. */}
-        <div className="grid min-h-0 grid-rows-[auto_minmax(130px,1.1fr)_minmax(130px,1.1fr)_minmax(180px,1fr)_auto] [@media(max-height:1080px)]:grid-rows-[auto_minmax(130px,1fr)_minmax(130px,1fr)_122px_auto] gap-1.5">
-          <SetPanel />
-          <DeckLane id="A" />
-          <DeckLane id="B" />
-          <div className="grid min-h-0 grid-cols-2 gap-1.5">
-            <DeckLane id="C" />
-            <DeckLane id="D" />
-          </div>
-          <div className="min-w-0 [@media(max-height:780px)]:hidden">
-            <FxPad />
-          </div>
+      >
+        <SetPanel />
+        <Theatre />
+        <div className={cn("grid min-h-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-1.5", dock && "[@media(max-height:840px)]:hidden")}>
+          <DeckPod side="left" />
+          <Mixer />
+          <DeckPod side="right" />
         </div>
-        <Mixer />
+        <Dock />
       </main>
+      <HintBar />
     </div>
   );
 }

@@ -34,6 +34,14 @@ interface SetState {
   play: () => Promise<void>;
   stop: () => void;
   skip: () => void;
+  /** The next bar rolls up and lands on a drop: this song's next one, else the next song's. */
+  dropNow: () => void;
+  /** The last drop again, from its build. */
+  pullUp: () => void;
+  /** Keep this song on for longer. */
+  stay: () => void;
+  /** Re-script the moves still to come at another chaos; the songs stay. */
+  steer: (chaos: number) => Promise<void>;
 }
 
 let conductor: Conductor | null = null;
@@ -115,7 +123,9 @@ export const useSet = create<SetState>((set, get) => {
       try {
         let plan = await api.planSet(prompt, seeded);
         curated = true;
-        if (get().draft && get().playing && conductor?.plan) plan = (await spliceIntoPlaying(plan)) ?? conductor.plan;
+        // While a set plays, a new plan takes over from the next track: the
+        // draft's curated version, or a change of direction typed mid-set.
+        if (get().playing && conductor?.plan) plan = (await spliceIntoPlaying(plan, get().draft ? "Claude's curation took over" : "New direction")) ?? conductor.plan;
         set({ plan, draft: false, index: get().playing ? get().index : 0 });
         // Separate this set's stems first, so its mashup moves have their vocals in time.
         void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
@@ -169,16 +179,44 @@ export const useSet = create<SetState>((set, get) => {
         else if (r === "busy") status("Already on the way to the next track.");
       });
     },
+    dropNow: () => {
+      if (!conductor) return;
+      // The next song may still be decoding: say so rather than seem deaf.
+      const slow = setTimeout(() => useApp.getState().setStatus("Getting the next song's drop ready…"), 400);
+      void conductor.dropNow().then((r) => (clearTimeout(slow), useApp.getState().setStatus({ drop: "Rolling into the drop.", next: "The next song's drop slams in on the bar.", busy: "A move is already on its way.", none: "No drop left to go to." }[r])));
+    },
+    pullUp: () => {
+      const r = conductor?.pullUp();
+      if (r) useApp.getState().setStatus({ ok: "Pull up! The last drop comes round again.", busy: "A move is already on its way.", none: "No drop to go back to yet." }[r]);
+    },
+    stay: () => {
+      const r = conductor?.stay();
+      // The countdown reads the conductor's plan; the timeline shows this copy.
+      if (r) useApp.getState().setStatus({ ok: "Staying on this one for longer.", busy: "The next move is already on its way.", none: "The next move already comes at this song's end: there's nothing more of it to play." }[r]);
+    },
+    steer: async (chaos) => {
+      const c = conductor;
+      if (!c?.plan || !get().playing || get().planning) return;
+      set({ planning: true });
+      try {
+        const plan = await spliceIntoPlaying({ ...c.plan, intent: { ...c.plan.intent, chaos } }, `Chaos ${Math.round(chaos * 100)}%`);
+        if (plan) set({ plan });
+        else useApp.getState().setStatus("Too late for the next move; try again after it.");
+      } finally {
+        set({ planning: false });
+      }
+    },
   };
 });
 
 /**
- * The curated plan arrived while the draft is playing: keep everything up to
- * the next (already loading) track, re-script the curator's order after it,
+ * A new plan while one is playing (the curated one, or a change of
+ * direction): keep everything up to the next (already loading) track,
+ * re-script the new order after it,
  * and hand the result to the conductor. Returns the plan now playing, or
  * null if the conductor moved on in the meantime (the draft keeps playing).
  */
-async function spliceIntoPlaying(final: SetPlan): Promise<SetPlan | null> {
+async function spliceIntoPlaying(final: SetPlan, what: string): Promise<SetPlan | null> {
   const c = conductor;
   if (!c?.plan) return null;
   const k = Math.min(c.index + 1, c.plan.tracks.length - 1);
@@ -190,7 +228,7 @@ async function spliceIntoPlaying(final: SetPlan): Promise<SetPlan | null> {
     const merged: SetPlan = { ...final, tracks: [...locked.slice(0, k), ...tail] };
     merged.estTotalSec = merged.tracks.reduce((s, t) => s + t.estSec, 0);
     if (!c.adopt(structuredClone(merged), k)) return null;
-    useApp.getState().setStatus(`Claude's curation took over after “${locked[k]!.title}”.`);
+    useApp.getState().setStatus(`${what}, from after “${locked[k]!.title}”.`);
     return merged;
   } catch (e) {
     console.warn("couldn't splice the curated plan in:", e);

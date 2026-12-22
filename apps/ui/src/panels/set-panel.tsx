@@ -4,7 +4,7 @@ import { Button } from "@/components/dsgn/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/dsgn/dropdown-menu";
 import { Input } from "@/components/dsgn/input";
 import { Knob } from "@/components/studio/knob";
-import { Panel } from "@/components/studio/panel";
+import { MOVE_LABEL } from "@/lib/decks";
 import { onFrame } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
 import { getConductor, useSet } from "@/lib/set-store";
@@ -31,43 +31,20 @@ const STYLES: [StyleKey, string, string][] = [
   ["turntablism", "Scratchy", "Rewinds, backspins, brakes and loop rolls"],
 ];
 
-const KIND_LABEL: Record<string, string> = {
-  start: "",
-  blend: "BLEND",
-  bassswap: "BASS SWAP",
-  double_drop: "DOUBLE DROP",
-  filter: "FILTER",
-  echo_out: "ECHO OUT",
-  slam: "SLAM",
-  backspin: "BACKSPIN",
-  tape_stop: "TAPE STOP",
-  rewind: "REWIND",
-  loop_roll: "LOOP ROLL",
-  acapella_build: "ACAPELLA",
-  bootleg: "BOOTLEG",
-  mashup: "MASHUP",
-  trade: "TRADE",
-  chop_in: "CHOP IN",
-  melt: "MELT",
-  roll_in: "ROLL IN",
-  vocal_out: "VOCAL OUT",
-  drum_swap: "DRUM SWAP",
-  switch_up: "SWITCH UP",
-};
 /** Stem moves get the accent: they're the moments a set is remembered for. */
 const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out", "drum_swap"]);
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 /**
- * The set: FL's Playlist idea applied to a DJ set. Describe it in the
- * composer; the plan appears as clips on one timeline, sized by play time and
- * coloured by the deck they'll play on, with each transition marked where
- * clips meet.
+ * The set: say what you want, then steer it. Idle, the strip is a composer.
+ * Playing, the same box changes the set's direction from the next song on, and
+ * beside it are the things you'd shout at a DJ: drop it, pull it up, stay on
+ * this one, next. The arc below is the whole night, as tall as each song's energy.
  */
 export function SetPanel() {
   const { plan, planning, playing, index, error, recent, progress, draft, source } = useSet();
-  const { build, play, stop, skip, open, refreshRecent } = useSet.getState();
+  const { build, play, stop, open, refreshRecent } = useSet.getState();
   const [prompt, setPrompt] = React.useState("");
   const [minutes, setMinutes] = React.useState(0);
   const [chaos, setChaos] = React.useState(-0.05);
@@ -84,39 +61,17 @@ export function SetPanel() {
     ...(chaos >= 0 ? { chaos } : {}),
     ...Object.fromEntries(Object.entries(style).filter(([, on]) => on)),
   });
-  const submit = (reroll = false) => void build(prompt || (source ? "" : (plan?.prompt ?? "")), opts(), reroll);
+  const submit = (reroll = false) => {
+    const mid = useSet.getState().playing;
+    void build(prompt || (source || mid ? "" : (plan?.prompt ?? "")), opts(), reroll).then(() => mid && !useSet.getState().error && setPrompt(""));
+  };
 
   return (
-    <Panel
-      title="Set"
-      tools={
-        <>
-        <SpotifyDialog open={spotifyOpen} onOpenChange={setSpotifyOpen} />
-        <button type="button" onClick={() => setSpotifyOpen(true)} className="rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Spotify", value: "Build a set from one of your playlists, or save this set as one" })}>
-          Spotify
-        </button>
-        <DropdownMenu onOpenChange={(o) => o && void refreshRecent()}>
-          <DropdownMenuTrigger className="rounded-sm px-1.5 text-[11px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" {...hintProps({ label: "Recent sets" })}>
-            Recent ▾
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
-            <DropdownMenuLabel>Recent sets</DropdownMenuLabel>
-            {recent.length === 0 && <DropdownMenuItem disabled>No sets yet</DropdownMenuItem>}
-            {recent.map((s) => (
-              <DropdownMenuItem key={s.id} onSelect={() => void open(s.id)}>
-                <span className="truncate">{s.title}</span>
-                <span className="ml-auto pl-3 font-mono text-[10px] text-muted-foreground">{s.tracks} trk</span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        </>
-      }
-      bodyClassName="flex flex-col gap-1.5 p-1.5"
-    >
+    <section aria-label="Set" className="flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-2 [contain:layout_paint] will-change-transform">
+      <SpotifyDialog open={spotifyOpen} onOpenChange={setSpotifyOpen} />
       <div className="flex items-center gap-2">
         <form
-          className="flex min-w-0 flex-1 gap-1"
+          className="flex min-w-0 flex-1 gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             submit();
@@ -125,138 +80,158 @@ export function SetPanel() {
           <Input
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe the set: crazy DnB, friends over for Bollywood, Seedhe Maut takeover…"
-            aria-label="Describe the set"
-            className="h-8 text-[13px]"
-            {...hintProps({ label: "Describe the set", value: "Genre, artists, mood, length", keys: "Enter" })}
+            placeholder={playing ? "Change direction: harder, more Bollywood, back to dnb…" : "What's the night? Crazy DnB, friends over for Bollywood, Seedhe Maut takeover…"}
+            aria-label={playing ? "Change the set's direction" : "Describe the set"}
+            className="h-9 text-[14px]"
+            {...hintProps(playing ? { label: "Change direction", value: "The songs after the next one are picked again for this", keys: "Enter" } : { label: "Describe the set", value: "Genre, artists, mood, length", keys: "Enter" })}
           />
-          <Button type="submit" size="xs" variant="accent" className="h-8 px-4" disabled={planning} {...hintProps({ label: "Build the set", keys: "Enter" })}>
-            {planning ? "Building…" : "Build"}
+          <Button type="submit" size="xs" variant={playing ? "secondary" : plan && !prompt ? "secondary" : "accent"} className="h-9 px-4 text-[13px]" disabled={planning || (playing && !prompt.trim())}>
+            {planning ? "Building…" : playing ? "Steer" : "Build"}
           </Button>
         </form>
-        <Knob caption="Length" size="sm" label="Set length" min={0} max={120} defaultValue={0} value={minutes} onChange={setMinutes} format={(v) => (v < 2.5 ? "auto (from prompt)" : `${Math.round(v)} min`)} />
-        <Knob caption="Chaos" size="sm" label="Chaos" min={-0.05} max={1} defaultValue={-0.05} value={chaos} onChange={setChaos} format={(v) => (v < 0 ? "auto (from prompt)" : `${Math.round(v * 100)}%: ${v > 0.7 ? "slams and double drops" : v > 0.35 ? "mixed" : "smooth blends"}`)} />
+        {playing ? (
+          <LiveControls onStop={stop} planned={plan?.intent.chaos ?? 0.5} />
+        ) : (
+          <>
+            {plan && (
+              <Button size="xs" variant="accent" className="h-9 px-5 text-[13px]" onClick={() => void play()} {...hintProps({ label: "Play the set", value: "Takes over both main decks" })}>
+                Play set
+              </Button>
+            )}
+            <Knob caption="Length" size="sm" label="Set length" min={0} max={120} defaultValue={0} value={minutes} onChange={setMinutes} format={(v) => (v < 2.5 ? "auto (from prompt)" : `${Math.round(v)} min`)} />
+            <Knob caption="Chaos" size="sm" label="Chaos" min={-0.05} max={1} defaultValue={-0.05} value={chaos} onChange={setChaos} format={(v) => (v < 0 ? "auto (from prompt)" : `${Math.round(v * 100)}%: ${v > 0.7 ? "slams and double drops" : v > 0.35 ? "mixed" : "smooth blends"}`)} />
+          </>
+        )}
       </div>
-      {source && (
-        <div className="flex items-center gap-1.5 self-start rounded-sm border border-accent/50 px-2 py-0.5 text-[11px]">
-          <span className="text-muted-foreground">Only from</span>
-          <span className="max-w-64 truncate text-foreground">{source.name}</span>
-          <span className="font-mono text-[10px] text-muted-foreground">{source.ids.length} trk</span>
-          <button type="button" onClick={() => useSet.setState({ source: null })} aria-label="Use the whole library again" className="px-1 text-muted-foreground hover:text-foreground" {...hintProps({ label: "Use the whole library again" })}>
-            ✕
-          </button>
+
+      {/* Styles, presets and past sets are for building one: while a set plays the room goes to the decks. */}
+      {!playing && (
+        <div className="flex flex-wrap items-center gap-1">
+          {STYLES.map(([key, label, hint]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={style[key]}
+              onClick={() => setStyle((s) => ({ ...s, [key]: !s[key], ...(key === "smooth" && !s.smooth ? { rapid: false, turntablism: false } : {}), ...((key === "rapid" || key === "turntablism") && !s[key] ? { smooth: false } : {}) }))}
+              className={cn("h-6 rounded-full border px-3 text-[12px] font-medium", style[key] ? "border-accent bg-accent text-accent-foreground" : "border-border bg-secondary text-foreground hover:border-[var(--ink-faint)]")}
+              {...hintProps({ label, value: `${hint}${style[key] ? " · on" : " · off: the prompt decides"}` })}
+            >
+              {label}
+            </button>
+          ))}
+          <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
+          {CHIPS.map(([label, p]) => (
+            <button key={label} type="button" onClick={() => setPrompt(p)} className="h-6 rounded-full px-2 text-[12px] text-muted-foreground hover:bg-secondary hover:text-foreground" {...hintProps({ label: "Use this prompt", value: p })}>
+              {label}
+            </button>
+          ))}
+          <div className="ml-auto flex items-center gap-1">
+            {source && (
+              <span className="flex items-center gap-1.5 rounded-full border border-accent px-2.5 text-[12px]">
+                <span className="max-w-64 truncate text-foreground">Only from {source.name}</span>
+                <button type="button" onClick={() => useSet.setState({ source: null })} aria-label="Use the whole library again" className="text-muted-foreground hover:text-foreground" {...hintProps({ label: "Use the whole library again" })}>
+                  ✕
+                </button>
+              </span>
+            )}
+            <button type="button" onClick={() => setSpotifyOpen(true)} className="h-6 rounded-md px-2 text-[12px] text-muted-foreground hover:bg-secondary hover:text-foreground" {...hintProps({ label: "Spotify", value: "Build a set from one of your playlists, or save this set as one" })}>
+              Spotify
+            </button>
+            <DropdownMenu onOpenChange={(o) => o && void refreshRecent()}>
+              <DropdownMenuTrigger className="h-6 rounded-md px-2 text-[12px] text-muted-foreground hover:bg-secondary hover:text-foreground" {...hintProps({ label: "Recent sets" })}>
+                Recent sets ▾
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                <DropdownMenuLabel>Recent sets</DropdownMenuLabel>
+                {recent.length === 0 && <DropdownMenuItem disabled>No sets yet</DropdownMenuItem>}
+                {recent.map((s) => (
+                  <DropdownMenuItem key={s.id} onSelect={() => void open(s.id)}>
+                    <span className="truncate">{s.title}</span>
+                    <span className="ml-auto pl-3 text-[11px] text-muted-foreground">{s.tracks} songs</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       )}
-      {/* While a set plays the room goes to the decks: styles and presets are for building one. */}
-      <div className={cn("flex flex-wrap items-center gap-1", playing && "hidden")} role="group" aria-label="Set style">
-        <span className="font-display text-[10px] uppercase tracking-wider text-[var(--ink-faint)]">Style</span>
-        {STYLES.map(([key, label, hint]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={style[key]}
-            onClick={() => setStyle((s) => ({ ...s, [key]: !s[key], ...(key === "smooth" && !s.smooth ? { rapid: false, turntablism: false } : {}), ...((key === "rapid" || key === "turntablism") && !s[key] ? { smooth: false } : {}) }))}
-            className={cn(
-              "rounded-sm border px-2 py-0.5 font-display text-[11px] uppercase tracking-wider",
-              style[key] ? "border-accent bg-accent text-accent-foreground" : "border-border bg-secondary text-muted-foreground hover:text-foreground",
-            )}
-            {...hintProps({ label, value: `${hint}${style[key] ? " · on" : " · off: the prompt decides"}` })}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className={cn("flex flex-wrap gap-1", playing && "hidden")}>
-        {CHIPS.map(([label, p]) => (
-          <button key={label} type="button" onClick={() => setPrompt(p)} className="rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-muted-foreground hover:border-accent hover:text-foreground" {...hintProps({ label: "Use this prompt", value: p })}>
-            {label}
-          </button>
-        ))}
-      </div>
 
-      {error && <p role="alert" className="text-[11px] text-destructive">{error}</p>}
-      {planning && (
-        <p role="status" className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
-          <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden />
-          {progress.at(-1) ?? "Starting…"}
-        </p>
-      )}
+      {error && <p role="alert" className="text-[12px] text-destructive">{error}</p>}
+      {planning && <p role="status" className="truncate text-[12px] text-muted-foreground">{progress.at(-1) ?? "Starting…"}</p>}
 
-      {plan ? (
+      {plan && (
         <>
-          <div className="flex items-center gap-2">
-            <span className="font-display text-[15px] font-semibold tracking-wide">{plan.title}</span>
-            {plan.curated && (
-              <span className="rounded-sm border border-accent/50 px-1.5 font-display text-[10px] uppercase tracking-wider text-accent" {...hintProps({ label: "Curated by Claude", value: "Tracks scored, vetoed and ordered from real song knowledge" })}>
-                AI curated
-              </span>
-            )}
-            {draft && (
-              <span
-                className="animate-pulse rounded-sm border border-border px-1.5 font-display text-[10px] uppercase tracking-wider text-muted-foreground"
-                {...hintProps({ label: "Instant draft", value: "Planned by the rules in a moment. Press Play now: Claude's curated order takes over from the next track when it's ready." })}
-              >
-                Draft · AI curating
-              </span>
-            )}
-            {plan.intent.rapid && (
-              <span className="rounded-sm border border-[var(--magenta)]/50 px-1.5 font-display text-[10px] uppercase tracking-wider text-[var(--magenta)]" {...hintProps({ label: "Rapid fire", value: "Quick mixing: ~40 bars a tune, drop to drop, lots of double drops" })}>
-                Rapid
-              </span>
-            )}
-            <span className="font-mono text-[11px] text-muted-foreground">
-              {plan.tracks.length} tracks · {fmt(plan.estTotalSec)} · {plan.intent.energy} · chaos {Math.round(plan.intent.chaos * 100)}%
-            </span>
-            <div className="ml-auto flex gap-1">
-              {playing ? (
-                <>
-                  <Button size="xs" variant="secondary" onClick={skip} {...hintProps({ label: "Next track", value: "Echo out on the next bar", keys: "N" })}>
-                    Next
-                  </Button>
-                  <Button size="xs" variant="secondary" onClick={stop} {...hintProps({ label: "Stop the set" })}>
-                    Stop
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button size="xs" variant="ghost" onClick={() => submit(true)} disabled={planning} {...hintProps({ label: "Re-roll", value: "Same prompt, different choices" })}>
-                    Re-roll
-                  </Button>
-                  <Button size="xs" variant="accent" onClick={() => void play()} {...hintProps({ label: "Play the set", value: "Takes over both decks" })}>
-                    Play set
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-          {plan.intent.vibe && <p className="truncate text-[11px] italic text-muted-foreground">{plan.intent.vibe}</p>}
           <Timeline tracks={plan.tracks} current={playing ? index : -1} />
-          <Notes notes={plan.notes} />
+          <div className="flex min-w-0 items-baseline gap-3 px-0.5 text-[12px] text-muted-foreground">
+            <span className="shrink-0 text-[13px] font-semibold text-foreground">{plan.title}</span>
+            <span className="shrink-0 tabular-nums">
+              {plan.tracks.length} songs, {fmt(plan.estTotalSec)}
+              {plan.curated && !draft ? ", picked by the AI" : ""}
+            </span>
+            {draft && (
+              <span className="shrink-0 text-accent" {...hintProps({ label: "Instant draft", value: "Planned by the rules in a moment. Press Play now: Claude's curated order takes over from the next track when it's ready." })}>
+                Draft: the AI is still picking
+              </span>
+            )}
+            {!playing && plan.intent.vibe && <span className="shrink truncate italic">{plan.intent.vibe}</span>}
+            <Notes notes={plan.notes} />
+            {!playing && (
+              <button type="button" onClick={() => submit(true)} disabled={planning} className="ml-auto shrink-0 text-foreground underline-offset-4 hover:underline disabled:opacity-50" {...hintProps({ label: "Shuffle the choices", value: "Same prompt, different songs and moves" })}>
+                Try another version
+              </button>
+            )}
+          </div>
         </>
-      ) : (
-        <p className="py-3 text-center text-[11px] text-[var(--ink-faint)]">Describe a set and press Build. Selecta picks and orders tracks from your library by genre, key, tempo and an energy arc, then performs the transitions.</p>
       )}
-    </Panel>
+    </section>
   );
 }
 
-function Notes({ notes }: { notes: string[] }) {
-  const ideas = notes.filter((n) => n.startsWith("DJ idea · ")).map((n) => n.slice("DJ idea · ".length));
-  const other = notes.filter((n) => !n.startsWith("DJ idea · "));
-  if (!ideas.length && !other.length) return null;
+const live = "h-9 rounded-md border border-border bg-secondary px-3 text-[13px] font-semibold text-foreground hover:border-[var(--ink-faint)] active:translate-y-px";
+
+/** What you'd shout at the DJ. Each lands on the next bar. */
+function LiveControls({ onStop, planned }: { onStop: () => void; planned: number }) {
+  const { dropNow, pullUp, stay, skip, steer } = useSet.getState();
+  const [chaos, setChaos] = React.useState(planned);
+  React.useEffect(() => setChaos(planned), [planned]);
+  // Re-script once the knob rests, not at every step of a drag.
+  const wait = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => void (wait.current && clearTimeout(wait.current)), []);
   return (
-    <div className="flex flex-col gap-0.5 text-[11px]">
-      {other.length > 0 && <p className="truncate text-[var(--warm)]">{other.join(" ")}</p>}
-      {ideas.length > 0 && (
-        <ul className="flex flex-wrap gap-x-3 gap-y-0.5 text-muted-foreground" aria-label="DJ ideas from the curator">
-          {ideas.map((i) => (
-            <li key={i} className="truncate" {...hintProps({ label: "DJ idea", value: i })}>
-              <span className="text-accent">✦</span> {i}
-            </li>
-          ))}
-        </ul>
-      )}
+    <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Live controls">
+      <button type="button" onClick={dropNow} className={cn(live, "border-transparent bg-accent text-accent-foreground")} {...hintProps({ label: "Drop now", value: "The next bar rolls up and lands on the drop", keys: "G" })}>Drop now</button>
+      <button type="button" onClick={pullUp} className={live} {...hintProps({ label: "Pull up", value: "Rewind: the last drop comes round again", keys: "H" })}>Pull up</button>
+      <button type="button" onClick={stay} className={live} {...hintProps({ label: "Stay on this one", value: "The next move waits 16 more bars", keys: "J" })}>Stay</button>
+      <button type="button" onClick={skip} className={live} {...hintProps({ label: "Next song", value: "Echo out on the next bar", keys: "N" })}>Next</button>
+      <Knob
+        className="mx-1"
+        caption="Chaos"
+        size="sm"
+        label="Chaos from here on"
+        min={0}
+        max={1}
+        defaultValue={planned}
+        value={chaos}
+        onChange={(v) => {
+          setChaos(v);
+          if (wait.current) clearTimeout(wait.current);
+          wait.current = setTimeout(() => void steer(v), 700);
+        }}
+        format={(v) => `${Math.round(v * 100)}%: the moves still to come are planned again`}
+      />
+      <button type="button" onClick={onStop} className={live} {...hintProps({ label: "Stop the set" })}>Stop</button>
     </div>
+  );
+}
+
+/** The curator's ideas and the planner's warnings: one line here, whole in the hint bar. */
+function Notes({ notes }: { notes: string[] }) {
+  if (!notes.length) return null;
+  const all = notes.map((n) => n.replace(/^DJ idea · /, "")).join(" ");
+  return (
+    <span className="min-w-0 flex-1 truncate" {...hintProps({ label: "Notes", value: all })}>
+      {all}
+    </span>
   );
 }
 
@@ -265,7 +240,6 @@ const switches = (t: SetTrack) => switchesTempo({ beat: 60 / t.bpm, change: t.ch
 function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) {
   const total = tracks.reduce((s, t) => s + Math.max(20, t.estSec), 0);
   const head = React.useRef<HTMLDivElement>(null);
-  const clips = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(
     () =>
@@ -291,36 +265,25 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
   );
 
   return (
-    <div ref={clips} className="relative flex h-14 shrink-0 gap-px overflow-hidden rounded-sm bg-muted p-px" role="list" aria-label="Set timeline">
+    <div className="relative flex h-[4.25rem] shrink-0 items-end gap-px overflow-hidden rounded-md bg-muted" role="list" aria-label="Set timeline">
       {tracks.map((t, i) => {
         const deck = i % 2 === 0 ? "var(--cyan)" : "var(--magenta)";
+        const on = i === current;
+        const past = i < current;
         return (
           <div
             key={`${t.id}-${i}`}
             role="listitem"
-            className={cn("relative flex min-w-0 flex-col justify-between overflow-hidden rounded-[2px] px-1.5 py-1", i === current ? "ring-1 ring-accent" : "")}
-            style={{ flex: `${Math.max(20, t.estSec)} 1 0`, background: `color-mix(in srgb, ${deck} ${i === current ? 32 : 18}%, var(--card))`, borderTop: `2px solid ${deck}` }}
+            aria-current={on || undefined}
+            className="relative h-full min-w-0 overflow-hidden"
+            style={{ flex: `${Math.max(20, t.estSec)} 1 0`, opacity: past ? 0.45 : 1 }}
             {...hintProps({
               label: `${i + 1}. ${t.artist} – ${t.title}`,
-              value: `${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · bars ${t.inBar}–${t.outBar} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${t.trans.kind.replace("_", " ")}` : ""}${t.fx.length ? ` · ${t.fx.length} FX: ${t.fx.map((f) => f.fx.split(":")[0]).join(", ")}` : ""}${(t.layers ?? []).map((l) => ` · ⟲ bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
+              value: `${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${(MOVE_LABEL[t.trans.kind] ?? t.trans.kind).toLowerCase()}` : ""}${t.fx.length ? ` · ${t.fx.length} effects` : ""}${(t.layers ?? []).map((l) => ` · loop over bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
             })}
           >
-            <span className="truncate text-[11px] font-medium text-foreground">{t.title}</span>
-            <span className="flex items-center gap-1 truncate font-mono text-[9.5px] text-muted-foreground">
-              {(t.bpm * t.rate).toFixed(0)}{t.change && switches(t) ? `→${((60 / t.change.beat) * t.rate).toFixed(0)}` : ""} · {t.camelot}
-              {t.keyShift ? <span className="text-accent"> {t.keyShift > 0 ? "+" : ""}{t.keyShift}st</span> : null}
-              {t.layers?.length ? <span className="text-[var(--violet)]">⟲{t.layers.length}</span> : null}
-              {t.trans.kind !== "start" && (
-                <span
-                  className={cn(
-                    "truncate rounded-[2px] px-1 font-display text-[9px] tracking-wider",
-                    STEM_KINDS.has(t.trans.kind) ? "bg-accent text-accent-foreground" : "bg-background/60 text-foreground",
-                  )}
-                >
-                  {KIND_LABEL[t.trans.kind]}
-                </span>
-              )}
-            </span>
+            {/* The arc: each song stands as tall as its energy. */}
+            <span aria-hidden className="absolute inset-x-0 bottom-0" style={{ height: `${46 + 54 * t.energy}%`, background: `color-mix(in srgb, ${deck} ${on ? 46 : 20}%, var(--card))`, borderTop: `2px solid ${deck}` }} />
             {(t.layers ?? []).map((l, k) => {
               // Where the loop rides this track, along the clip.
               const span = Math.max(1, (tracks[i + 1]?.trans.enterAt ?? t.outBar) - t.inBar);
@@ -329,16 +292,12 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
               const w0 = Math.min(0.5, Math.max(0.1, (l.toBar - l.fromBar) / span));
               const x = l.overMix ? 1 - w0 : Math.min(1, Math.max(0, (l.fromBar - t.inBar) / span));
               const w = l.overMix ? w0 : Math.min(1 - x, (l.toBar - l.fromBar) / span);
-              return (
-                <span
-                  key={k}
-                  aria-hidden
-                  className="absolute h-1 rounded-[1px]"
-                  style={{ left: `${x * 100}%`, width: `${w * 100}%`, top: k ? 5 : 0, background: { vocal: "var(--violet)", riff: "var(--warm)", drop: "var(--magenta)" }[l.part] }}
-                />
-              );
+              return <span key={k} aria-hidden className="absolute bottom-0 h-1" style={{ left: `${x * 100}%`, width: `${w * 100}%`, marginBottom: k ? 5 : 0, background: { vocal: "var(--violet)", riff: "var(--warm)", drop: "var(--ink)" }[l.part] }} />;
             })}
-            <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5" style={{ background: `linear-gradient(90deg, transparent, ${deck} ${t.energy * 100}%, transparent ${t.energy * 100}%)` }} />
+            <span className="absolute inset-x-1.5 bottom-1.5 block leading-tight">
+              {t.trans.kind !== "start" && <span className={cn("block truncate text-[10px]", STEM_KINDS.has(t.trans.kind) || t.trans.kind === "switch_up" ? "text-accent" : "text-muted-foreground")}>{MOVE_LABEL[t.trans.kind]}</span>}
+              <span className="block truncate text-[11.5px] font-semibold text-foreground">{t.title}</span>
+            </span>
           </div>
         );
       })}

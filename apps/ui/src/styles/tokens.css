@@ -1,14 +1,14 @@
 /*
- * "Studio" voice: FL Studio's design principles applied through the dsgn
- * token system. Values only: the names are dsgn's (raw -> semantic ->
- * Tailwind @theme), so every registry component reskins with zero source
- * edits. See docs/DESIGN.md for the principles behind each value.
+ * "Night booth": the dark of a club booth, where the only light is the music.
+ * Values only: the names are dsgn's (raw -> semantic -> Tailwind @theme), so
+ * every registry component reskins with zero source edits. Same plum-black,
+ * amber, cyan and magenta as the landing page. See docs/DESIGN.md.
  *
- * Colour roles that matter in a DAW, mapped onto existing dsgn hues:
- *   --warm    accent: selection, focus, primary action (FL's orange)
+ * Colour roles:
+ *   --warm    accent: selection, focus, primary action, the next move
  *   --cyan    Deck A, and the "cool" end of meters
  *   --magenta Deck B
- *   --violet  phrase/structure markers on waveforms
+ *   --violet  Deck C, phrase/structure markers on waveforms
  *   --destructive  clip LEDs and errors only
  */
 
@@ -16,22 +16,21 @@
 
 :root,
 [data-theme="dark"] {
-  /* Slate, not black: a black UI makes coloured clips and meters glare in a dark room. */
-  --void: #1b1f22;
-  --surface: #262b2f;
-  --ink: #dce1e5;
-  --ink-soft: #9ea9b1;
-  --ink-faint: #6b767e;
-  --rule: #3a4147;
+  --void: #0b0910;
+  --surface: #14111b;
+  --ink: #f3eff8;
+  --ink-soft: #b3aac2;
+  --ink-faint: #857b97;
+  --rule: #2b2636;
 
-  --cyan: #4fc6da;
-  --cyan-soft: #8fdcea;
-  --warm: #f5a04b;
-  --magenta: #e8628f;
-  --violet: #a08cff;
+  --cyan: #2fdcec;
+  --cyan-soft: #8ff0f7;
+  --warm: #f7a64d;
+  --magenta: #ff4b8b;
+  --violet: #a884ff;
 
-  --glass: #2c3236;
-  --glass-strong: #31383d;
+  --glass: #191521;
+  --glass-strong: #211c2b;
 
   --background: var(--void);
   --foreground: var(--ink);
@@ -39,39 +38,39 @@
   --card-foreground: var(--ink);
   --primary: var(--ink);
   --primary-foreground: var(--void);
-  --secondary: #30373c;
+  --secondary: #221d2d;
   --secondary-foreground: var(--ink);
   --accent: var(--warm);
-  --accent-foreground: #1b1f22;
-  --muted: #1f2427;
+  --accent-foreground: #1a0f02;
+  --muted: #0f0c15;
   --muted-foreground: var(--ink-soft);
   --destructive: #ff5a5f;
-  --destructive-foreground: #1b1f22;
+  --destructive-foreground: #1b0a0b;
   --border: var(--rule);
-  --ring: color-mix(in srgb, var(--accent) 60%, transparent);
+  --ring: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 [data-theme="light"] {
   /* Hues darkened for AA contrast on a light ground, not just swapped. */
-  --void: #d9dde0;
-  --surface: #eceff1;
-  --ink: #15191c;
-  --ink-soft: #3f4850;
-  --ink-faint: #66717a;
-  --rule: #b5bdc3;
+  --void: #e6e1ea;
+  --surface: #f6f3f8;
+  --ink: #17121f;
+  --ink-soft: #494154;
+  --ink-faint: #6b6278;
+  --rule: #c9c1d2;
 
-  --cyan: #0b7f92;
+  --cyan: #067687;
   --cyan-soft: #0a6676;
-  --warm: #b85f00;
-  --magenta: #b8235a;
-  --violet: #5b3fd6;
+  --warm: #a85300;
+  --magenta: #b81a56;
+  --violet: #5a38cc;
 
-  --glass: #e3e7ea;
-  --glass-strong: #dde2e5;
+  --glass: #eee9f2;
+  --glass-strong: #e5dfea;
 
-  --secondary: #f6f8f9;
+  --secondary: #fdfcfe;
   --accent-foreground: #ffffff;
-  --muted: #cfd5d9;
+  --muted: #dcd6e2;
   --destructive: #c4161c;
   --destructive-foreground: #ffffff;
 }
@@ -82,8 +81,7 @@
 [data-accent="warm"] { --accent: var(--warm); }
 
 :root {
-  /* Near-flat: FL's panels are crisp rectangles with a hairline bevel. */
-  --radius-scale: 0.3;
+  --radius-scale: 0.7;
   --radius-sm: calc(0.25rem * var(--radius-scale));
   --radius-md: calc(0.5rem * var(--radius-scale));
   --radius-lg: calc(0.75rem * var(--radius-scale));
@@ -93,12 +91,11 @@
 
   --ease-fluid: cubic-bezier(0.32, 0.72, 0, 1);
 
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Barlow Condensed", "Inter Variable", ui-sans-serif, sans-serif;
+  --font-sans: "Hanken Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Hanken Grotesk Variable", ui-sans-serif, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
 
-  /* The FL bevel: light top edge, dark bottom edge. Glow follows the accent. */
-  --shadow-ambient: inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent), 0 1px 0 color-mix(in srgb, black 45%, transparent);
+  --shadow-ambient: none;
   --shadow-glow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 0 12px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 

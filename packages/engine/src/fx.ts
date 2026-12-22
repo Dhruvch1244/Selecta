@@ -26,6 +26,7 @@ export interface FireOptions {
   /** Length in beats; defaults to the catalog's. */
   beats: number;
   /** For rewinds: bar to drop back in at. */
+  /** Also for a roll: where the deck lands when it ends (a "drop now"). */
   jumpTo?: number;
   /** For a switch-up: the incoming's tempo over this deck's. */
   ratio?: number;
@@ -264,7 +265,7 @@ const F: Record<string, Impl> = {
         t = end;
         return s;
       });
-    }, { posFn: (_t, p0) => p0 });
+    }, { posFn: (_t, p0) => p0, ...(o.jumpTo !== undefined ? { after: { pos: posOfBar(gridOf(tr.analysis), o.jumpTo) } } : {}) });
     if (ok) F.hp_sweep!(fx, { ...o, param: "x" });
     return ok;
   },

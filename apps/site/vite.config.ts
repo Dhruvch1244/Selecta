@@ -1,4 +1,5 @@
-import { defineConfig, type Plugin } from "vite";
+import type { Plugin } from "vite";
+import { defineConfig } from "vitest/config";
 import { CRATES, grooves } from "./src/crates.ts";
 
 const base64 = (b: Uint8Array) => btoa(Array.from(b, (x) => String.fromCharCode(x)).join(""));
@@ -29,4 +30,6 @@ export default defineConfig({
   // The worklet has to be a real file: addModule() on an inlined data: URL is refused by some browsers.
   build: { target: "es2022", assetsInlineLimit: 0, chunkSizeWarningLimit: 800 },
   worker: { format: "es" },
+  // Synthesising a song takes a while on a busy machine (5 s ran out while cargo compiled).
+  test: { testTimeout: 30_000 },
 });
