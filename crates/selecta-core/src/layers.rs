@@ -197,6 +197,10 @@ pub fn place(
     // "Bassline"/"riff" in the prompt asks for riff layers; "vocals"/"hook" for vocal ones.
     let said = |words: &[&str]| words.iter().any(|w| intent.prompt.to_lowercase().contains(w));
     let want_riff = said(&["bassline", "bass line", "riff", "basslines"]);
+    // A wild set or a bootleg prompt flips a bassline or two on its own: the
+    // engine cuts it up (stabs, drop-outs, repeats) over the host's drums,
+    // the way a bootleg DJ does. Capped below: an event, not wallpaper.
+    let flip_riff = !want_riff && (intent.chaos >= 0.75 || said(&["bootleg", "flip", "edits"]));
     let want_vocal = said(&["vocal", "acapella", "hook", "voice"]);
     let mut opts: Vec<Opt> = vec![];
     // Why an AI-requested (source, host) pair couldn't be layered, for the notes.
@@ -246,7 +250,7 @@ pub fn place(
                 }
                 // A second song's bass and synths over a full track is mostly
                 // mud: only when the prompt or the AI asks for it.
-                if part == LayerPart::Riff && !want_riff && !ai_wants(&s.track.id, &h.track.id, part) {
+                if part == LayerPart::Riff && !want_riff && !flip_riff && !ai_wants(&s.track.id, &h.track.id, part) {
                     continue;
                 }
                 let Some(loop_at) = material(s, part) else {
@@ -385,7 +389,12 @@ pub fn place(
                 let on_host: Vec<&Opt> = chosen.iter().filter(|c| c.host == o.host && c.over_mix == o.over_mix).collect();
                 let host_ok = on_host.is_empty() || (stack && on_host.len() == 1 && on_host[0].part != o.part && on_host[0].src != o.src);
                 let uses: Vec<&Opt> = chosen.iter().filter(|c| c.src == o.src).collect();
-                host_ok && uses.len() < 2 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 4 && u.part == o.part)
+                // Unasked-for basslines: two a set at most.
+                let riffs_ok = o.part != LayerPart::Riff
+                    || want_riff
+                    || ai_wants(&srcs[o.src].0.track.id, &hosts[o.host].track.id, LayerPart::Riff)
+                    || chosen.iter().filter(|c| c.part == LayerPart::Riff).count() < 2;
+                host_ok && riffs_ok && uses.len() < 2 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 4 && u.part == o.part)
             })
             .map(|(k, o)| {
                 let reuse = chosen.iter().any(|c| c.src == o.src && c.loop_at == o.loop_at);

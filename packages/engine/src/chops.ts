@@ -32,6 +32,8 @@ export interface Hit {
   gain?: number;
   /** Beats into the word or line where the hit starts (an echo of a line's last word). */
   off?: number;
+  /** Play the whole slot with no gap: a bassline running straight, not a chop. */
+  full?: boolean;
 }
 
 export type ChopStyle = "call" | "bounce" | "build";
@@ -119,7 +121,11 @@ export function findPhrase(v: Float32Array, sr: number, from: number, to: number
     return o;
   };
   let best: { i: number; L: number; score: number } | null = null;
-  for (const L of [1, 2, 3, 4]) {
+  // A line is measured in seconds, not beats: about 1 to 3.5 s. At 175 BPM a
+  // "line" of 1-4 beats was a syllable (0.34 s) and the loops were blips.
+  const lengths = [1, 2, 3, 4, 6, 8].filter((L) => L * beat >= 0.9 && L * beat <= 3.6);
+  if (!lengths.length) lengths.push(beat > 1 ? 1 : 4);
+  for (const L of lengths) {
     const span = L * one;
     const cands = starts.filter((s) => s.i + span + 8 < db.length);
     if (cands.length < 2) continue;
@@ -145,11 +151,18 @@ export function findPhrase(v: Float32Array, sr: number, from: number, to: number
         for (let q = q0; q < q1; q++) m += db[q]!;
         return m / Math.max(1, q1 - q0);
       };
-      const drop = tail(s.i + span - one / 4, s.i + span) - tail(s.i + span + 2, s.i + span + 14);
+      // Quiet right after it (no word cut in half), or a new word starting there.
+      const after = tail(s.i + span + 1, s.i + span + 14);
       const next = starts.some((t) => Math.abs(t.i - (s.i + span)) < one / 8);
-      const ends = next ? 1 : Math.min(1, Math.max(0, drop / 9));
-      const prefer = L === 2 ? 1 : L === 4 ? 0.8 : 0.7;
-      const score = 0.55 * again + 0.2 * (sung / span) + 0.15 * ends + 0.1 * prefer;
+      const ends = next ? 1 : Math.min(1, Math.max(0, (loud - 12 - after) / 10));
+      // Long enough to say something, short enough to repeat: anything from
+      // 0.9 to 2.6 s is a line; where it really ends decides between them.
+      const sec = L * beat;
+      const prefer = sec < 0.9 ? sec / 0.9 : sec > 2.6 ? Math.max(0, 1 - (sec - 2.6) / 2) : 1;
+      // ...and where it begins: after a breath, not on the second word of the line.
+      const before = tail(Math.max(0, s.i - Math.round(one / 2)), Math.max(1, s.i - 2));
+      const begins = Math.min(1, Math.max(0, (loud - 12 - before) / 10));
+      const score = 0.5 * again + 0.15 * (sung / span) + 0.15 * ends + 0.1 * begins + 0.1 * prefer;
       if (again >= 0.5 && (!best || score > best.score)) best = { i: s.i, L, score };
     });
   }
@@ -372,8 +385,8 @@ export function renderChops(src: ChannelBuffer, slices: readonly Slice[], hits: 
       const rate = x.rate ?? 1;
       const gain = x.gain ?? 1;
       // A little short of its slot: the gap is what makes it a chop.
-      const len = Math.min(Math.round(x.len * beat * sr * 0.94), n - p, Math.floor((d.length - s) / rate));
-      const out = Math.min(Math.round(0.018 * sr), Math.floor(len / 4));
+      const len = Math.min(Math.round(x.len * beat * sr * (x.full ? 1 : 0.94)), n - p, Math.floor((d.length - s) / rate));
+      const out = Math.min(Math.round((x.full ? 0.005 : 0.018) * sr), Math.floor(len / 4));
       for (let i = 0; i < len; i++) {
         const env = gain * Math.min(1, i / inn, (len - 1 - i) / out);
         // An octave up reads two samples a step: their mean is a crude guard against aliasing.
@@ -387,35 +400,47 @@ export function renderChops(src: ChannelBuffer, slices: readonly Slice[], hits: 
 
 // ---------- lines: the song's own words, played like a DJ plays them ----------
 
-/** Two bars (8 beats) of a line `P` beats long; the line is `src` 0, the hook word `src` 1. */
-type Unit = (P: number) => Hit[];
+/** A unit of a line `P` beats long, `U` beats (2 or 4 bars); the line is `src` 0, the hook word `src` 1. */
+type Unit = (P: number, U: number, fast: boolean) => Hit[];
 const line = (at: number, P: number, gain = 1): Hit => (gain === 1 ? { at, len: P, src: 0 } : { at, len: P, src: 0, gain });
 /** The line's first `len` beats: "push the-". */
 const cut = (at: number, len: number): Hit => ({ at, len, src: 0 });
-/** Its last half beat, echoing: "...back, back, back". */
-const tail = (at: number, P: number, gain: number): Hit => ({ at, len: 0.5, src: 0, off: Math.max(0, P - 0.5), gain });
+/** Its last half beat (a beat for a long line), echoing: "...back, back, back". */
+const tail = (at: number, P: number, gain: number): Hit => {
+  const len = P > 4 ? 1 : 0.5;
+  return { at, len, src: 0, off: Math.max(0, P - len), gain };
+};
+/** How long a cut of a line is: half a beat, a whole beat for a line of more than a bar. */
+const bite = (P: number) => (P > 4 ? 1 : 0.5);
 
 /** The ways a DJ plays a vocal line: call it back, say it twice, stutter into it, let its last word echo. */
-const LINE_UNITS: Record<string, { unit: Unit; busy: number; fits: (P: number) => boolean }> = {
-  callback: { unit: (P) => [line(0, P)], busy: 0, fits: () => true },
-  answer: { unit: (P) => [line(0, P), line(4, P, 0.92)], busy: 1, fits: (P) => P <= 4 },
-  twice: { unit: (P) => [line(0, P), line(P, P, 0.92)], busy: 2, fits: (P) => P <= 2 },
-  stutter: { unit: (P) => [cut(0, 0.5), cut(0.5, 0.5), cut(1, 0.5), line(1.5, P)], busy: 2, fits: (P) => P <= 4 },
-  rush: { unit: (P) => [...[0, 0.25, 0.5, 0.75].map((a) => cut(a, 0.25)), line(1, P)], busy: 2, fits: (P) => P <= 4 },
-  echo: { unit: (P) => [line(0, P), tail(P, P, 0.7), tail(P + 0.75, P, 0.5), tail(P + 1.5, P, 0.32)], busy: 1, fits: (P) => P <= 4 },
-  late: { unit: (P) => [line(0.5, P)], busy: 0, fits: (P) => P <= 3 },
-  word: { unit: (P) => [line(0, P), { at: 4, len: 0.5, src: 1 }, { at: 4.75, len: 0.5, src: 1 }, { at: 5.5, len: 1, src: 1 }], busy: 2, fits: (P) => P <= 4 },
+const LINE_UNITS: Record<string, { unit: Unit; busy: number }> = {
+  callback: { unit: (P) => [line(0, P)], busy: 0 },
+  answer: { unit: (P, U) => [line(0, P), line(U / 2, P, 0.92)], busy: 1 },
+  twice: { unit: (P) => [line(0, P), line(P, P, 0.92)], busy: 2 },
+  stutter: { unit: (P) => { const b = bite(P); return [cut(0, b), cut(b, b), cut(2 * b, b), line(3 * b, P)]; }, busy: 2 },
+  rush: { unit: (P, _U, fast) => { const b = fast ? bite(P) : bite(P) / 2; return [...[0, 1, 2, 3].map((k) => cut(k * b, b)), line(4 * b, P)]; }, busy: 2 },
+  echo: { unit: (P) => { const L = tail(0, P, 1).len; return [line(0, P), tail(P, P, 0.7), tail(P + 1.5 * L, P, 0.5), tail(P + 3 * L, P, 0.32)]; }, busy: 1 },
+  late: { unit: (P) => [line(0.5, P)], busy: 0 },
+  word: { unit: (P, U) => [line(0, P), { at: U / 2, len: 0.5, src: 1 }, { at: U / 2 + 0.75, len: 0.5, src: 1 }, { at: U / 2 + 1.5, len: 1, src: 1 }], busy: 2 },
+};
+const fits = (k: string, P: number, U: number, fast: boolean) => {
+  const hits = LINE_UNITS[k]!.unit(P, U, fast);
+  const sorted = [...hits].sort((a, b) => a.at - b.at);
+  return sorted.every((x, i) => x.at + x.len <= U + 1e-9 && (i === 0 || x.at >= sorted[i - 1]!.at + sorted[i - 1]!.len - 1e-9));
 };
 
 /**
- * 8 bars of a sung line, different for each seed: four two-bar units, a
- * calm style mostly calls it back and lets it echo, a busy one doubles and
- * stutters it. The last unit is always a stutter or an echo: the phrase
- * ends on a turn, not a repeat.
+ * `fast`: a beat under 0.4 s, where a quarter-beat stutter is a blip.
+ * 8 bars of a sung line, different for each seed: units of two bars (four
+ * for a line longer than a bar), a calm style mostly calls it back and
+ * lets it echo, a busy one doubles and stutters it. The last unit of each
+ * 8 bars is a stutter or an echo: the phrase ends on a turn, not a repeat.
  */
-export function linePattern(style: "call" | "bounce", bars: number, seed: number, P: number): Hit[] {
+export function linePattern(style: "call" | "bounce", bars: number, seed: number, P: number, fast = false): Hit[] {
   const r = rng(seed ^ 0x9e3779b9);
-  const names = Object.keys(LINE_UNITS).filter((k) => LINE_UNITS[k]!.fits(P));
+  const U = P > 4 ? 16 : 8;
+  const names = Object.keys(LINE_UNITS).filter((k) => fits(k, P, U, fast));
   const weight = (k: string) => {
     const b = LINE_UNITS[k]!.busy;
     return style === "call" ? [3, 2, 1][b]! : [1, 2, 3][b]!;
@@ -423,20 +448,22 @@ export function linePattern(style: "call" | "bounce", bars: number, seed: number
   const out: Hit[] = [];
   let lastName = "";
   // Room for the host: at most 65% of the time is voice (a 4-beat line said twice fills its bars).
-  const units = Math.ceil(bars / 2);
+  const units = Math.ceil((bars * 4) / U);
+  const perPhrase = 32 / U;
   let used = 0;
-  const cover = (k: string) => LINE_UNITS[k]!.unit(P).reduce((t, x) => t + x.len, 0);
+  const cover = (k: string) => LINE_UNITS[k]!.unit(P, U, fast).reduce((t, x) => t + x.len, 0);
   for (let u = 0; u < units; u++) {
-    const last = u % 4 === 3;
+    const last = u % perPhrase === perPhrase - 1;
     let pool = names.filter((k) => k !== lastName && (!last || k === "stutter" || k === "echo" || k === "rush"));
-    const room = 0.65 * 8 * (u + 1) - used;
+    if (!pool.length) pool = names.filter((k) => k !== lastName);
+    const room = 0.65 * U * (u + 1) - used;
     if (pool.some((k) => cover(k) <= room)) pool = pool.filter((k) => cover(k) <= room);
     else pool = ["callback"];
     const name = r.pick(pool, pool.map(weight));
     lastName = name;
     used += cover(name);
-    for (const x of LINE_UNITS[name]!.unit(P)) {
-      const at = x.at + 8 * u;
+    for (const x of LINE_UNITS[name]!.unit(P, U, fast)) {
+      const at = x.at + U * u;
       if (at + x.len <= bars * 4 + 1e-9) out.push({ ...x, at });
     }
   }
@@ -456,7 +483,9 @@ export function lineBuild(bars: number, seed: number, P: number): Hit[] {
   const lead = bars - tail;
   const out: Hit[] = [];
   for (let b = 0; b < bars; b++) {
-    const hits = b >= lead ? steps[steps.length - tail + b - lead]! : P <= 2 && r.chance(0.5) ? [line(0, P), line(2, P, 0.9)] : [line(0, Math.min(P, 4))];
+    // A line longer than a bar is said every other bar.
+    const lineBar = P > 4 ? ((b - lead) % 2 === 0 ? [line(0, Math.min(P, 4 * (lead - b)))] : []) : P <= 2 && r.chance(0.5) ? [line(0, P), line(2, P, 0.9)] : [line(0, P)];
+    const hits = b >= lead ? steps[steps.length - tail + b - lead]! : lineBar;
     for (const x of hits) out.push({ ...x, at: x.at + 4 * b });
   }
   return out;

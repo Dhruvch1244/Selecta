@@ -220,7 +220,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   sounded generic: when a 1-4 beat *line* clearly repeats (`findPhrase`:
   "go back", "push the tempo") most layers play it in the singer's own voice
   instead (`linePattern`: called back, answered, stuttered into, its last
-  word echoing), still never a whole phrase on repeat.
+  word echoing), still never a whole phrase on repeat. A line is measured
+  in *seconds* (0.9-3.6 s): in beats, 175 BPM made it a 0.34 s syllable and
+  the loops were blips nobody could make out; word chops and builds run
+  half-time when a beat is under 0.4 s.
+- **Rolls stop at two bars:** a roll replays the bar it started on, and a
+  4-bar roll (a bar, then half of it twice...) sounded like the deck had
+  paused. `roll_build:4` in saved plans plays on and rolls its last two bars.
 - **One build, one lead:** riser + filter sweep + loop roll stacked into
   every drop fought each other ("roll-ups sound weird"). A build is a roll
   *or* a sweep (a riser under the roll only at chaos >= 0.75), a roll only

@@ -18,12 +18,15 @@ import { setWaveform, waveformAsync } from "./waveform";
 import { chopsOf, readChannels, writeChannels } from "./offload";
 import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
-import type { ChopStyle } from "./chops";
+import { type ChopStyle, renderChops } from "./chops";
+import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
 
 /** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
 const VOCAL_LUFS = TARGET_LUFS - 1;
+/** Top-band lift on a layered vocal, so its words cut through the host. */
+const VOCAL_PRESENCE_DB = 3;
 
 const LOOKAHEAD = 1.2; // seconds: enough to schedule a transition sample-accurately
 const TICK_MS = 40;
@@ -56,6 +59,17 @@ const ab = (d: Deck): DeckId => d.id as DeckId;
 
 /** Bars in a layered chop rhythm; a longer layer plays it again. */
 const CHOP_BARS = 8;
+/** A flipped riff is 16 bars of edits (its 8-bar line twice, cut differently), then loops. */
+const FLIP_BARS = 16;
+
+/** A riff re-cut like a bootleg (bassflip.ts), as its own buffer starting on its first downbeat. */
+function flipBuffer(src: AudioBuffer, a: number, beat: number, riffBeats: number, bars: number, seed: number): AudioBuffer | null {
+  if (riffBeats < 8) return null;
+  const chans = renderChops(src, [{ at: a, score: 1 }], flipPattern(bars, seed, riffBeats - (riffBeats % 8)), beat, bars);
+  const out = new AudioBuffer({ numberOfChannels: chans.length, length: chans[0]!.length, sampleRate: src.sampleRate });
+  chans.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+  return out;
+}
 
 /**
  * The hook of `buffer`'s vocal between `from` and `to` (seconds) as a chop
@@ -374,7 +388,11 @@ export class Conductor {
     const style: ChopStyle = seed % 5 < 2 ? "call" : "bounce";
     const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS, seed) : null;
     if (chop) console.info(`layer vocal: ${l.title} over ${host.title}: ${chop.kind} (${style})`);
-    const buffer = vocal ? chop?.buffer : loopBuffer(this.engine.ctx, shifted, a, len);
+    // A riff is flipped like a bootleg most of the time (cuts, stabs,
+    // repeats over the host's drums), a straight loop the rest.
+    const flip = !vocal && seed % 4 !== 0 ? flipBuffer(shifted, a, beat, Math.round(len / beat), FLIP_BARS, seed) : null;
+    if (flip) console.info(`layer riff: ${l.title} over ${host.title}: flipped`);
+    const buffer = vocal ? chop?.buffer : (flip ?? loopBuffer(this.engine.ctx, shifted, a, len));
     if (!buffer) return null;
     let gainDb = src.analysis.gainDb;
     if (chop) {
@@ -384,7 +402,11 @@ export class Conductor {
       if (chop.lufs > -50) gainDb = Math.max(-12, Math.min(9, VOCAL_LUFS - chop.lufs, 2 - chop.peakDb));
     }
     // (Leveled here already: no isolation lift on top.)
-    return { track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, beat: srcBeat, bpm: 60 / srcBeat, downbeat0: 0, change: null, gainDb } }, a: 0, len: vocal ? CHOP_BARS * 4 * beat : len };
+    return {
+      track: { ...src, buffer, voxLufs: undefined, analysis: { ...src.analysis, beat: srcBeat, bpm: 60 / srcBeat, downbeat0: 0, change: null, gainDb } },
+      a: 0,
+      len: vocal ? CHOP_BARS * 4 * beat : flip ? FLIP_BARS * 4 * beat : len,
+    };
   }
 
   /**
@@ -410,6 +432,9 @@ export class Conductor {
     if (vocal) {
       moves.push({ side: "in", target: "inst", at: t0, value: 0 });
       moves.push({ side: "in", target: "hp", at: t0, value: 1800 }, { side: "in", target: "hp", at: t0, value: 120, until: t0 + hostBeat });
+      // Presence: a separated vocal over a full drop lost its consonants (the
+      // words were heard as a smear). +3 dB on the top band brings them back.
+      moves.push({ side: "in", target: "high", at: t0, value: VOCAL_PRESENCE_DB });
       // Over a double drop it sings over two full drops: a touch louder.
       moves.push({ side: "in", target: "fader", at: t0, value: l.overMix ? 1 : 0.9 });
     } else {

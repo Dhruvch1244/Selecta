@@ -122,6 +122,19 @@ describe("vocal chops", () => {
     expect(found!.beats).toBe(2);
   });
 
+  it("at 175 BPM a line is a bar of words, not a syllable", () => {
+    const beat = 60 / 175;
+    // "go back, go back": four syllables over a bar, every two bars, with one-off words between.
+    const words: [number, number, number, number][] = [];
+    const lines = [0.5, 0.5 + 8 * beat, 0.5 + 16 * beat, 0.5 + 24 * beat];
+    for (const t of lines) words.push([t, 0.25, 320, 0.3], [t + beat, 0.25, 420, 0.3], [t + 2 * beat, 0.25, 320, 0.3], [t + 3 * beat, 0.3, 520, 0.3]);
+    words.push([0.5 + 5 * beat, 0.2, 900, 0.3], [0.5 + 13.5 * beat, 0.2, 1500, 0.25], [0.5 + 21 * beat, 0.2, 2200, 0.3]);
+    const found = findPhrase(vocal(words), SR, 0, 0.5 + 32 * beat, beat);
+    expect(found).not.toBeNull();
+    expect(found!.beats * beat).toBeGreaterThan(0.9);
+    expect(Math.min(...lines.map((t) => Math.abs(found!.at - t)))).toBeLessThan(0.03);
+  });
+
   it("finds no line in silence, bleed or one-off words", () => {
     expect(findPhrase(new Float32Array(16 * SR), SR, 0, 16, BEAT)).toBeNull();
     const random = vocal([[1, 0.2, 300, 0.3], [3.1, 0.4, 800, 0.3], [6.2, 0.3, 1300, 0.3], [9.7, 0.2, 2100, 0.3], [12.4, 0.5, 450, 0.3]]);
@@ -131,7 +144,7 @@ describe("vocal chops", () => {
   it("line patterns stay in their bars, leave room and differ from layer to layer", () => {
     const seen = new Set<string>();
     for (let seed = 0; seed < 200; seed++) {
-      for (const P of [1, 2, 3, 4]) {
+      for (const P of [1, 2, 3, 4, 6, 8]) {
         for (const style of ["call", "bounce"] as const) {
           const hits = linePattern(style, 8, seed, P);
           expect(hits.length).toBeGreaterThan(0);

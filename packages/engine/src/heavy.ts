@@ -3,7 +3,7 @@
 // through `offload.ts`) so that preparing the next track never stalls the
 // decks' animation, and are unit-tested here without one.
 
-import { type ChopStyle, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops } from "./chops";
+import { type ChopStyle, findHook, findPhrase, type Hit, lineBuild, linePattern, pattern, renderChops } from "./chops";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
 import { computeWaveform, type Waveform } from "./waveform";
@@ -71,7 +71,16 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   if (!hook && !useLine) return null;
   const src = { ...source(channels, sampleRate), length: l.length };
   const slices = useLine ? [line, ...(hook ?? [])] : hook!;
-  const hits = useLine ? (style === "build" ? lineBuild(bars, seed, line.beats) : linePattern(style, bars, seed, line.beats)) : pattern(style, bars, seed);
-  const out = renderChops(src, slices, hits, beat, bars);
+  // Fast tempos are phrased half-time (DnB vocals ride two beats as one):
+  // word chops and builds count in double beats there. At 175 BPM a 1/2-beat
+  // chop is 171 ms and a 1/8 is 43 ms: blips nobody can make out.
+  const half = beat < 0.4 && bars % 2 === 0;
+  const [cb, cbars] = half ? [2 * beat, bars / 2] : [beat, bars];
+  let hits: Hit[];
+  let unit = beat;
+  if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, beat < 0.4);
+  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb)), cb];
+  else [hits, unit] = [pattern(style, cbars, seed), cb];
+  const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
   return { channels: out, ...measureLoudness(source(out.slice(2), sampleRate)), kind: useLine ? `line of ${line.beats} beats` : "chops" };
 }

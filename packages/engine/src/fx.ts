@@ -190,9 +190,14 @@ function loop(deck: Deck, t0: number, t1: number, lenBeats: number, gate = 0): b
   );
 }
 
-/** A roll build's loops over `bars` bars: [loop length in beats, share of the time]. */
+/**
+ * A roll build's loops over `bars` bars: [loop length in beats, share of the time].
+ * Never more than two bars: a roll replays the bar it started on, and a
+ * 4-bar roll (a bar, then half of it twice...) was heard as the track
+ * stopping ("nothing happens in the deck, it just pauses").
+ */
+export const ROLL_MAX_BARS = 2;
 export function rollSteps(bars: number): [number, number][] {
-  if (bars >= 4) return [[4, 0.25], [2, 0.25], [1, 0.1875], [0.5, 0.125], [0.25, 0.09375], [0.125, 0.0625], [0.0625, 0.03125]];
   if (bars >= 2) return [[2, 0.375], [1, 0.25], [0.5, 0.1875], [0.25, 0.09375], [0.125, 0.0625], [0.0625, 0.03125]];
   return [[1, 0.4], [0.5, 0.25], [0.25, 0.15], [0.125, 0.1], [0.0625, 0.1]];
 }
@@ -223,9 +228,11 @@ const F: Record<string, Impl> = {
     // bars) or half a bar (2): the build is heard looping before it tightens.
     const tr = o.deck.track;
     if (!tr) return false;
-    const total = o.t1 - o.t0;
+    // A longer one (saved plans have roll_build:4) plays on and rolls its last two bars.
+    const t0 = Math.max(o.t0, o.t1 - ROLL_MAX_BARS * 4 * o.beat);
+    const total = o.t1 - t0;
     const steps = rollSteps(Math.round(total / (4 * o.beat)));
-    const ok = o.deck.override(o.t0, o.t1, (a, _b, p0) => {
+    const ok = o.deck.override(t0, o.t1, (a, _b, p0) => {
       let t = a;
       const ctx = o.deck.input.context;
       // 8 ms: the rising high-pass (resonant) rings on a sharper corner.
