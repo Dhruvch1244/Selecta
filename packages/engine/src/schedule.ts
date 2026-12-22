@@ -372,6 +372,19 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("in", "fader", tEnter, 1);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.05, moves, exitFx: { id, at, until: tEnter } };
     }
+    case "switch_up": {
+      const cut = tEnter - (t.air ?? 0.5) * beatSec;
+      // Sped up, a voice turns into a chipmunk: it leaves before the ride gets steep.
+      if (t.voxOut === null || t.voxOut === undefined) {
+        const half = (tFrom + tEnter) / 2;
+        m("out", "vox", half, 1);
+        m("out", "vox", half, 0, half + (tEnter - tFrom) / 4);
+      }
+      m("out", "fader", cut - 0.004, 1);
+      m("out", "fader", cut - 0.004, 0, cut);
+      m("in", "fader", tEnter, 1);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.02, moves, exitFx: { id: "switch_up:x", at: tFrom, until: tEnter } };
+    }
     case "slam":
     case "start":
     default: {

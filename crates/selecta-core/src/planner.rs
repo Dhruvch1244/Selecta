@@ -79,6 +79,10 @@ pub enum TransitionKind {
     /// bassline and vocal halfway through, then its bass and music land on
     /// its drop. One kit, one bassline at a time.
     DrumSwap,
+    /// Between two tempos (140 to 174, or 100 down to 87 under a 174): the
+    /// outgoing's build rides the pitch fader to the incoming's tempo, and
+    /// the incoming drops where the outgoing's drop would have landed.
+    SwitchUp,
 }
 
 impl TransitionKind {
@@ -103,6 +107,7 @@ impl TransitionKind {
             "roll_in" => Self::RollIn,
             "vocal_out" => Self::VocalOut,
             "drum_swap" => Self::DrumSwap,
+            "switch_up" => Self::SwitchUp,
             _ => return None,
         })
     }
@@ -129,6 +134,7 @@ impl TransitionKind {
             Self::RollIn => "roll_in",
             Self::VocalOut => "vocal_out",
             Self::DrumSwap => "drum_swap",
+            Self::SwitchUp => "switch_up",
         }
     }
     pub fn beatmatched(self) -> bool {
@@ -420,6 +426,15 @@ pub fn fold_ratio(src_bpm: f64, dst_bpm: f64) -> f64 {
     r
 }
 
+/// How far a switch-up may bend the outgoing's tempo: 128 to 174 is the most
+/// (5 semitones up). Beyond that a song sounds broken, not sped up.
+const SWITCH_UP: std::ops::RangeInclusive<f64> = 0.73..=1.37;
+
+fn asks_switch_ups(prompt: &str) -> bool {
+    let p = clean(prompt);
+    ["switch up", "switchup", "tempo change", "tempo switch", "change tempo"].iter().any(|x| p.contains(x))
+}
+
 fn tempo_score(a: f64, b: f64) -> f64 {
     (1.0 - (fold_ratio(a, b) - 1.0).abs() / 0.1).max(0.0)
 }
@@ -673,7 +688,11 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng
         if let Some(n) = tracks.get(i + 1).filter(|n| !n.trans.kind.beatmatched() && n.trans.kind != TransitionKind::Start) {
             let build = crate::fx::cut_build(n.trans.from_bar, intent.chaos, intent.rapid);
             let start = build.iter().map(|c| c.bar).fold(f64::MAX, f64::min);
-            if start >= tracks[i].in_bar as f64 + 2.0 {
+            if n.trans.kind == TransitionKind::SwitchUp {
+                // The tempo ride is the build.
+                let from = n.trans.from_bar as f64;
+                tracks[i].fx.retain(|c| c.bar + c.beats / 4.0 <= from);
+            } else if start >= tracks[i].in_bar as f64 + 2.0 {
                 tracks[i].fx.retain(|c| c.bar + c.beats / 4.0 <= start);
                 tracks[i].fx.extend(build);
             }
@@ -878,6 +897,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     let n = count(mean_play);
     let temp = if intent.energy == Energy::Chill { 0.15 } else { 0.25 };
 
+    let switch_ups = asks_switch_ups(&intent.prompt);
     let order = |n: usize, rng: &mut Rng| -> Vec<usize> {
         let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
             let w = &work[t];
@@ -903,7 +923,16 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
                 // Tempo flow matters in every genre: neighbours within the match
                 // window can be mixed instead of cut. (Was 0.3 for cut genres,
                 // which ordered a hip-hop set 122 -> 90 -> 133 -> 155 BPM.)
-                s += if bm { 1.1 } else { 0.9 } * tempo_score(pw.a().exit_bpm(), w.a().bpm);
+                let flow = if bm { 1.1 } else { 0.9 };
+                let (from, to) = (pw.a().exit_bpm(), w.a().bpm);
+                // Asked for switch-ups, every fourth song is at another tempo
+                // (left alone, the order keeps to one and there are none).
+                s += if switch_ups && seq.len() % 4 == 3 {
+                    let r = fold_ratio(to, from);
+                    flow * if SWITCH_UP.contains(&r) && (r - 1.0).abs() > match_window(opts.keylock) { 2.5 } else { 0.0 }
+                } else {
+                    flow * tempo_score(from, to)
+                };
                 let recent: Vec<String> = seq.iter().rev().take(3).map(|i| work[*i].c.track.artist.to_lowercase()).collect();
                 let me = w.c.track.artist.to_lowercase();
                 if recent.first() == Some(&me) {
@@ -1346,6 +1375,10 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         if weights.is_empty() {
             weights = vec![(TransitionKind::EchoOut, 2.0), (TransitionKind::Slam, 1.0)];
         }
+        // The one move that carries the room across tempos instead of cutting.
+        let asked = asks_switch_ups(&it.prompt);
+        let again = 0.6f64.powi(used.get(&TransitionKind::SwitchUp).copied().unwrap_or(0) as i32);
+        weights.push((TransitionKind::SwitchUp, if asked { 9.0 } else { (1.0 + 2.5 * chaos) * again }));
     }
     let beat_genre = prof.is_some_and(|g| g.beatmatch);
     // A calm set leaves a song gently: hard cuts and turntable stops are rare
@@ -1560,6 +1593,31 @@ fn place_move(
                 return None;
             }
             Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
+        }
+        TransitionKind::SwitchUp => {
+            // (A shaky grid can't tell where the ride has to end.)
+            if a.grid_conf <= 2.0 || pa.grid_conf <= 2.0 {
+                return None;
+            }
+            let idrop = a.drops.iter().cloned().find(|d| d + 8 < a.bars).or_else(|| landings(a, 0).first().copied())?;
+            [8u32, 4].into_iter().skip(intent.rapid as usize).find_map(|len| {
+                // The bars that change speed need a beat, or nobody hears them
+                // do it, and one tempo of their own (from a bar earlier: the
+                // engine starts a bar back so the ride ends on the downbeat).
+                let ok = |ob: &u32| {
+                    *ob >= (prev_in + 16).max(free + len + 1)
+                        && *ob < pa.bars
+                        && curve(&pa.bar_drums, ob - len, *ob) >= 0.5
+                        && pa
+                            .bpm_over(ob - len - 1, *ob)
+                            .is_some_and(|from| SWITCH_UP.contains(&fold_ratio(a.bpm_at(idrop), from * prev_rate)))
+                };
+                let nearest = |v: &[u32]| v.iter().cloned().filter(ok).min_by(|x, y| target(*x).total_cmp(&target(*y)));
+                let ob = nearest(&pa.drops).or_else(|| nearest(&[choose_out(p, prev_in, prev_rate, len)]))?;
+                let mut t = blank(ob - len, len, ob, None);
+                t.air = Some(0.5);
+                Some(Placed { in_bar: idrop, out_bar: ob, trans: t })
+            })
         }
         TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter | TransitionKind::DrumSwap => {
             let mut ov = match kind {
@@ -2521,6 +2579,29 @@ mod tests {
                 assert!((got - min).abs() <= 0.12 * min, "{prompt} seed {seed}: {got:.1} min from {} tracks", p.tracks.len());
             }
         }
+    }
+
+    #[test]
+    fn a_switch_up_rides_a_build_across_tempos_onto_both_drops() {
+        let base = library().remove(0);
+        let song: &[(&str, usize)] = &[("intro", 16), ("build", 8), ("drop", 32), ("break", 8), ("build", 8), ("drop", 32), ("outro", 8)];
+        let place = |from: f64, to: f64, prompt: &str| {
+            let (x, y) = (mapped_on(&base, "x", from, "8A", song), mapped_on(&base, "y", to, "8A", song));
+            let it = intent::parse(prompt, &[]);
+            let pool: Vec<(&Candidate, f64)> = vec![(&x, 1.0), (&y, 1.0)];
+            let w = make_works(&it, &pool, None);
+            place_move(TransitionKind::SwitchUp, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1))
+        };
+        // Up, down, and down to half of the next one's tempo.
+        for (from, to) in [(140.0, 174.0), (174.0, 140.0), (100.0, 174.0), (128.0, 174.0)] {
+            let mv = place(from, to, "wild drum and bass").unwrap_or_else(|| panic!("{from} to {to}"));
+            assert!([24, 72].contains(&mv.out_bar), "leaves where its own drop would land: {}", mv.out_bar);
+            assert_eq!(mv.in_bar, 24);
+            assert_eq!((mv.trans.enter_at, mv.trans.from_bar + mv.trans.len), (mv.out_bar, mv.out_bar));
+        }
+        // 122 to 174 is 7 semitones either way: a cut, not a ride.
+        assert!(place(122.0, 174.0, "wild drum and bass").is_none());
+        assert!(!TransitionKind::SwitchUp.beatmatched(), "the incoming plays at its own tempo");
     }
 
     #[test]

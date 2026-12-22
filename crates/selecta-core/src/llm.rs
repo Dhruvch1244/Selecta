@@ -429,6 +429,8 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
            roll_in (the previous track rolls up over its build), vocal_out (the previous track's singer finishes the line over\n\
            this one's beat for 4-8 bars: the previous one needs vocals% at its end; keys must fit), drum_swap (its drums take\n\
            over under the previous track's bass and vocal, then its bass lands on its drop: both need vocals% (stems)).\n\
+         - only between different tempos: switch_up (the previous track's build speeds up or slows down to this one's tempo,\n\
+           then this one's drop lands: 128 to 174, 140 to 174, 100 to 87/174; the best way to change genre).\n\
          - any tempo: echo_out, slam, backspin, tape_stop, rewind, loop_roll (use the turntable ones sparingly).\n\
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\

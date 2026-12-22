@@ -685,8 +685,10 @@ export class Conductor {
     inn.automate(sched.moves.filter((m) => m.side === "in"));
     if (sched.echo) out.echo(sched.echo.at, sched.echo.until, sched.echo.delaySec);
     if (sched.exitFx) {
+      const r = trans.kind === "switch_up" ? matchRate(60 / out.beatSec(trans.fromBar), 60 / beatAtBar(gridOf(track.analysis), next.inBar), 0.5) : null;
+      const ratio = r ? 1 / r : null;
       const beat = out.beatSec(trans.fromBar);
-      fire(this.fx, sched.exitFx.id, { deck: out, at: sched.exitFx.at, beats: (sched.exitFx.until - sched.exitFx.at) / beat });
+      fire(this.fx, sched.exitFx.id, { deck: out, at: sched.exitFx.at, beats: (sched.exitFx.until - sched.exitFx.at) / beat, ...(ratio ? { ratio } : {}) });
     }
     const g = inn.grid!;
     const stemMove = ["acapella_build", "bootleg"].includes(trans.kind);
