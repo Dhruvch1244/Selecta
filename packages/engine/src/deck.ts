@@ -21,7 +21,7 @@ export interface LoadedTrack {
   id: string;
   artist: string;
   title: string;
-  /** 2 channels, or 4 for a stem track (instrumental L/R, vocals L/R; see stems.ts). */
+  /** 2 channels, 4 for a stem track (instrumental L/R, vocals L/R) or 6 with drums (music, vocals, drums; see stems.ts). */
   buffer: AudioBuffer;
   analysis: Analysis;
   /** Loudness of the vocal stem alone (LUFS, before trim), for the isolation lift. */
@@ -44,7 +44,8 @@ export function voxLiftDb(voxLufs: number | undefined, gainDb: number): number {
   return Math.max(0, Math.min(MAX_VOX_LIFT_DB, VOCAL_ALONE_LUFS - (voxLufs + gainDb)));
 }
 
-export type Stem = "vox" | "inst";
+/** `inst` is everything but the vocal; `music` and `drums` are its two parts (6-channel tracks). */
+export type Stem = "vox" | "inst" | "music" | "drums";
 
 const DECLICK = 0.004;
 /** dB to linear for isolator bands; at or below the kill level the band is fully off. */
@@ -66,7 +67,11 @@ export class Deck {
   private startAt = 0;
   private readonly vca: GainNode;
   private readonly trimNode: GainNode;
-  /** Stem gains (linear). On a 2-channel track `inst` is the whole track and `vox` has nothing to do. */
+  /**
+   * Stem gains (linear). On a 2-channel track `inst` is the whole track and
+   * `vox` has nothing to do; on a 4-channel one `music` is the whole
+   * instrumental and `drums` has nothing to do. `music` and `drums` feed `inst`.
+   */
   private readonly stem: Record<Stem, GainNode>;
   /**
    * The isolation lift: the vocal stem's gain is `lift` when the
@@ -150,19 +155,26 @@ export class Deck {
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 1024;
     this.meterBuf = new Float32Array(this.analyser.fftSize);
-    // Stems: split the (up to) 4-channel source into instrumental and vocal
-    // pairs, each with its own gain, then sum. A 2-channel track lands
-    // entirely on the instrumental pair (discrete up-mix zero-fills 2-3).
-    const split4 = ctx.createChannelSplitter(4);
-    split4.channelInterpretation = "discrete";
-    this.stem = { inst: ctx.createGain(), vox: ctx.createGain() };
-    const instM = ctx.createChannelMerger(2);
+    // Stems: split the (up to) 6-channel source into music, vocal and drum
+    // pairs, each with its own gain, then sum. Music and drums go through
+    // `inst` (the instrumental), so every move written for two stems still
+    // works. A 2-channel track lands entirely on the music pair (discrete
+    // up-mix zero-fills the rest).
+    const split6 = ctx.createChannelSplitter(6);
+    split6.channelInterpretation = "discrete";
+    this.stem = { inst: ctx.createGain(), vox: ctx.createGain(), music: ctx.createGain(), drums: ctx.createGain() };
+    const musicM = ctx.createChannelMerger(2);
     const voxM = ctx.createChannelMerger(2);
-    split4.connect(instM, 0, 0);
-    split4.connect(instM, 1, 1);
-    split4.connect(voxM, 2, 0);
-    split4.connect(voxM, 3, 1);
-    instM.connect(this.stem.inst).connect(this.trimNode);
+    const drumsM = ctx.createChannelMerger(2);
+    split6.connect(musicM, 0, 0);
+    split6.connect(musicM, 1, 1);
+    split6.connect(voxM, 2, 0);
+    split6.connect(voxM, 3, 1);
+    split6.connect(drumsM, 4, 0);
+    split6.connect(drumsM, 5, 1);
+    musicM.connect(this.stem.music).connect(this.stem.inst);
+    drumsM.connect(this.stem.drums).connect(this.stem.inst);
+    this.stem.inst.connect(this.trimNode);
     this.voxIso = ctx.createGain();
     this.instProbe = ctx.createGain();
     this.isoScale = ctx.createGain();
@@ -172,9 +184,9 @@ export class Deck {
     one.start();
     voxM.connect(this.stem.vox).connect(this.voxIso).connect(this.trimNode);
     this.vca.channelCountMode = "explicit";
-    this.vca.channelCount = 4;
+    this.vca.channelCount = 6;
     this.vca.channelInterpretation = "discrete";
-    this.vca.connect(split4);
+    this.vca.connect(split6);
     this.trimNode.connect(this.eqIn);
     // FX slot after the filters: inserts mute `slotDry` for their window and
     // feed `slotOut` themselves; sends tap `slotIn` and return on `tail`,
@@ -212,6 +224,10 @@ export class Deck {
   /** True when the loaded track has a vocal stem (vox/inst are separable). */
   get hasStems(): boolean {
     return (this.track?.buffer.numberOfChannels ?? 0) >= 4;
+  }
+  /** True when the loaded track also has a drum stem (music/drums are separable). */
+  get hasDrums(): boolean {
+    return (this.track?.buffer.numberOfChannels ?? 0) >= 6;
   }
   /**
    * Audible right now. A deck whose stop is *scheduled* (the outgoing deck
@@ -371,7 +387,7 @@ export class Deck {
   }
   /** A stem's gain, plus the isolation probe that mirrors the instrumental (see `voxIso`). */
   private stemParams(stem: Stem): AudioParam[] {
-    return stem === "inst" ? [this.stem.inst.gain, this.instProbe.gain] : [this.stem.vox.gain];
+    return stem === "inst" ? [this.stem.inst.gain, this.instProbe.gain] : [this.stem[stem].gain];
   }
   /**
    * What the mixer is really doing right now, automation included, in the
@@ -641,7 +657,7 @@ export class Deck {
     this.filterLp.frequency.setValueAtTime(22000, at);
     this.fader.gain.cancelScheduledValues(at);
     this.fader.gain.setValueAtTime(1, at);
-    for (const g of [this.stem.vox.gain, this.stem.inst.gain, this.instProbe.gain]) {
+    for (const g of [this.stem.vox.gain, this.stem.inst.gain, this.stem.music.gain, this.stem.drums.gain, this.instProbe.gain]) {
       g.cancelScheduledValues(at);
       g.setValueAtTime(1, at);
     }
@@ -675,6 +691,8 @@ export class Deck {
     glide(this.filterLp.frequency, 22000, true);
     glide(this.stem.vox.gain, 1);
     glide(this.stem.inst.gain, 1);
+    glide(this.stem.music.gain, 1);
+    glide(this.stem.drums.gain, 1);
     glide(this.instProbe.gain, 1);
     hold(this.fader.gain);
     if (opts.fadeOutBy !== undefined) this.fader.gain.linearRampToValueAtTime(0, Math.max(t + 0.01, opts.fadeOutBy));
@@ -719,6 +737,10 @@ export class Deck {
         return this.stem.vox.gain;
       case "inst":
         return this.stem.inst.gain;
+      case "music":
+        return this.stem.music.gain;
+      case "drums":
+        return this.stem.drums.gain;
       case "low":
         return this.eq.low.gain;
       case "mid":

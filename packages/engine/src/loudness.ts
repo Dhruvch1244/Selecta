@@ -78,10 +78,11 @@ function* loudnessSteps(buf: ChannelSource, slice = 1 << 16): Generator<void, { 
   const rate = buf.sampleRate;
   const n = buf.getChannelData(0).length;
   const ch = (i: number) => buf.getChannelData(Math.min(i, buf.numberOfChannels - 1));
-  // A 4-channel stem buffer (instrumental L/R + vocals L/R) is the full mix summed.
+  // A stem buffer (music L/R + vocals L/R [+ drums L/R]) is the full mix summed.
   const stems = buf.numberOfChannels >= 4;
   const [l, r] = [ch(0), ch(1)];
   const [vl, vr] = stems ? [ch(2), ch(3)] : [null, null];
+  const [dl, dr] = buf.numberOfChannels >= 6 ? [ch(4), ch(5)] : [null, null];
   const kl = kWeighting(rate), kr = kWeighting(rate);
   const hop = Math.max(1, Math.round(rate));
   const power: number[] = [];
@@ -89,8 +90,8 @@ function* loudnessSteps(buf: ChannelSource, slice = 1 << 16): Generator<void, { 
   let acc = 0;
   let inHop = 0;
   for (let i = 0; i < n; i++) {
-    const a = l[i]! + (vl ? vl[i]! : 0);
-    const b = r[i]! + (vr ? vr[i]! : 0);
+    const a = l[i]! + (vl ? vl[i]! : 0) + (dl ? dl[i]! : 0);
+    const b = r[i]! + (vr ? vr[i]! : 0) + (dr ? dr[i]! : 0);
     const m = Math.max(a < 0 ? -a : a, b < 0 ? -b : b);
     if (m > peak) peak = m;
     const x = kl(a), y = kr(b);

@@ -637,11 +637,17 @@ export class Conductor {
     const next = plan.tracks[index]!;
     const inn = out === this.engine.decks.A ? this.engine.decks.B : this.engine.decks.A;
     let trans = next.trans;
-    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in", "vocal_out"].includes(trans.kind);
+    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in", "vocal_out", "drum_swap"].includes(trans.kind);
     // A stem move needs stems on both decks (a stem can fail to load, or the
     // plan predates a re-scan): degrade to the plain move with the same timing.
     if (["acapella_build", "bootleg", "mashup"].includes(trans.kind) && (track.buffer.numberOfChannels < 4 || !out.hasStems)) {
       trans = { ...trans, kind: trans.kind === "mashup" ? "double_drop" : "bassswap" };
+    }
+    // A drum swap needs a drum stem on both (tracks separated before drums
+    // were kept get theirs in the background): the same timing as a bass swap.
+    if (trans.kind === "drum_swap" && (track.buffer.numberOfChannels < 6 || !out.hasDrums)) {
+      console.info(`drum swap -> bass swap: no drum stem yet on ${!out.hasDrums ? "the outgoing" : "the incoming"}`);
+      trans = { ...trans, kind: "bassswap" };
     }
     // Mid-track effects on the outgoing deck must not fight its exit move.
     for (let k = 0; k < (plan.tracks[index - 1]?.fx.length ?? 0); k++) this.fired.add(`${index - 1}:${k}`);

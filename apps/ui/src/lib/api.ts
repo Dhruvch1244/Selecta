@@ -113,6 +113,7 @@ export const api = {
   /** Opens one of the backend's own links (shops, Spotify) in the browser. */
   openLink: (url: string) => call<void>("open_link", { url }),
   trackVocals: (id: string) => call<string | null>("track_vocals", { id }),
+  trackDrums: (id: string) => call<string | null>("track_drums", { id }),
 };
 
 /** Raw bytes of a library file, read through Tauri's scoped asset protocol. */

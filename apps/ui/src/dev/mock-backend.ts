@@ -19,7 +19,7 @@ interface Fixture {
  * to the music and stem folders. Gitignored, never bundled.
  */
 async function installRealLibrary(): Promise<boolean> {
-  interface RealTrack { id: string; path: string; artist: string; title: string; album: string; genreTag: string; duration: number; analysis: Analysis; vocals: string | null; mood: string | null }
+  interface RealTrack { id: string; path: string; artist: string; title: string; album: string; genreTag: string; duration: number; analysis: Analysis; vocals: string | null; drums?: string | null; mood: string | null }
   const lib: RealTrack[] | null = await fetch("/__fixtures__/real-library.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const plans: Record<string, SetPlan> = await fetch("/__fixtures__/real-plans.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   if (!lib) return false;
@@ -33,6 +33,7 @@ async function installRealLibrary(): Promise<boolean> {
     library_scan: () => ({ found: tracks.length, added: 0, updated: 0, removed: 0 }),
     track_analysis: (a) => byId.get(String(a.id))?.analysis,
     track_vocals: (a) => byId.get(String(a.id))?.vocals ?? null,
+    track_drums: (a) => byId.get(String(a.id))?.drums ?? null,
     jobs_progress: () => [],
     plan_set: (a) => structuredClone(planList.find((p) => p.prompt === a.prompt) ?? planList[0]),
     sets_list: () => planList.map((p) => ({ id: p.id, created: p.created, title: p.title, prompt: p.prompt, tracks: p.tracks.length })),
@@ -164,6 +165,7 @@ export async function installMockBackend(): Promise<void> {
       const t = tracks.find((x) => x.id === a.id);
       return t?.stems ? stemOf(t) : null;
     },
+    track_drums: () => null,
     ai_status: () => ({ available: true, provider: "claude", model: "sonnet", detail: "Using your Claude CLI (sonnet). (mock)" }),
     local_ai_detect: () => [{ name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", models: ["gemma3:12b", "llama3.1:8b", "qwen3:14b"] }],
     local_ai_models: () => ["gemma3:12b", "llama3.1:8b", "qwen3:14b"],

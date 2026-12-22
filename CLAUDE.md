@@ -229,6 +229,22 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   min" ran 16-18. `plan` recounts from the scripted seconds (up to 3 times,
   keeping the closest); the pool is sized at 75 s a song, and related tracks
   only fill in once the strong matches run out.
+- **Drum stems, not four stems:** a stem track is ~230 MB of samples in the
+  app; four stereo stems would double it. Demucs already splits drums, so
+  the worker keeps vocals and drums, and the engine derives music =
+  original - vocals - drums (6 channels: music, vocals, drums). With the kick
+  in its own pair, the music's low end is the bassline alone (measured on
+  "MERTHER": the music's sub dips where the kick was). `inst` still means
+  music + drums, so every older move works; `music`/`drums` are its parts.
+  Tracks separated before drums were kept are re-separated in the background;
+  a `drum_swap` on a deck without drums plays as a `bassswap`.
+- **The stem worker must die with the app, and remember its devices:** an app
+  killed by `timeout` never closed the worker's stdin, and orphaned workers
+  held the GPU at 100% for minutes (it now watches `getppid()`). A laptop GTX
+  1650 Ti capped at 300 MHz (power/thermal) took >15 min for a song the CPU
+  did in 72 s; the picker's speeds now persist in `device-speed.json`. A set's
+  stems are separated in set order, and the model loads before a track is
+  taken, or the library's first track jumps the set's queue.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

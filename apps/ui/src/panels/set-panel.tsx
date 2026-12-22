@@ -51,9 +51,10 @@ const KIND_LABEL: Record<string, string> = {
   melt: "MELT",
   roll_in: "ROLL IN",
   vocal_out: "VOCAL OUT",
+  drum_swap: "DRUM SWAP",
 };
 /** Stem moves get the accent: they're the moments a set is remembered for. */
-const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out"]);
+const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out", "drum_swap"]);
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 

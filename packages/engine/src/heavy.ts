@@ -14,6 +14,8 @@ export interface PrepareIn {
   full: Float32Array[];
   /** Its decoded vocal stem, if separated. */
   vocals: Float32Array[] | null;
+  /** The drum stem, when the track has one. */
+  drums?: Float32Array[] | null;
 }
 export interface PrepareOut {
   lufs: number;
@@ -28,10 +30,10 @@ export interface PrepareOut {
 const source = (chs: Float32Array[], sampleRate: number) => ({ numberOfChannels: chs.length, sampleRate, getChannelData: (c: number) => chs[c]! });
 
 /** Everything measured and derived from a track's audio, in one go. */
-export function prepareAudio({ sampleRate, full, vocals }: PrepareIn): PrepareOut {
+export function prepareAudio({ sampleRate, full, vocals, drums }: PrepareIn): PrepareOut {
   const { lufs, peakDb } = measureLoudness(source(full, sampleRate));
-  const stems = vocals ? buildStemChannels(full, vocals).channels : null;
-  const voxLufs = stems ? measureLoudness(source(stems.slice(2), sampleRate)).lufs : undefined;
+  const stems = vocals ? buildStemChannels(full, vocals, drums).channels : null;
+  const voxLufs = stems ? measureLoudness(source(stems.slice(2, 4), sampleRate)).lufs : undefined;
   return { lufs, peakDb, stems, wave: computeWaveform(stems ?? full, sampleRate), ...(voxLufs !== undefined ? { voxLufs } : {}) };
 }
 
@@ -82,5 +84,5 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb)), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
   const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
-  return { channels: out, ...measureLoudness(source(out.slice(2), sampleRate)), kind: useLine ? `line of ${line.beats} beats` : "chops" };
+  return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats` : "chops" };
 }

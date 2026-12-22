@@ -45,14 +45,24 @@ class DevicePicker:
     (measured: a GTX 1650 Ti held at 300 MHz ran htdemucs at 0.2x realtime
     while its CPU managed 2x). So speed is measured per track, the CPU is
     tried when the GPU is slow, and the loser is re-checked every few tracks
-    because throttling comes and goes.
+    because throttling comes and goes. The speeds are kept between runs: each
+    start used to begin on a capped GPU again, and one 4-minute song took
+    over 15 minutes there (the CPU: 72 s).
     """
 
     RECHECK = 8
 
-    def __init__(self, has_cuda):
+    def __init__(self, has_cuda, path=None):
         self.speed = {"cuda": None, "cpu": None} if has_cuda else {"cpu": None}
         self.n = 0
+        self.path = path
+        try:
+            with open(path) as f:
+                for d, v in json.load(f).items():
+                    if d in self.speed and isinstance(v, (int, float)) and v > 0:
+                        self.speed[d] = float(v)
+        except (OSError, ValueError, TypeError):
+            pass
 
     def pick(self):
         self.n += 1
@@ -71,15 +81,46 @@ class DevicePicker:
         v = audio_sec / max(took, 1e-3)
         old = self.speed.get(device)
         self.speed[device] = v if old is None else 0.5 * old + 0.5 * v
+        if self.path:
+            try:
+                with open(self.path + ".part", "w") as f:
+                    json.dump(self.speed, f)
+                os.replace(self.path + ".part", self.path)
+            except OSError:
+                pass
+
+
+def exit_with_parent():
+    """Quit when the app that started us is gone, even mid-track. A killed
+    app never closes our stdin cleanly, and orphaned workers kept the GPU
+    at 100% for minutes, each one slowing every other separation."""
+    import threading
+
+    parent = os.getppid()
+
+    def watch():
+        while True:
+            time.sleep(2)
+            if os.getppid() != parent:
+                os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def main():
+    exit_with_parent()
+    # Background work: the app's audio and frames come first.
+    try:
+        os.nice(10)
+    except (AttributeError, OSError):
+        pass
     has_cuda = torch.cuda.is_available()
     torch.set_num_threads(max(1, (os.cpu_count() or 2) - 2))  # leave room for the app and audio
     model = get_model("htdemucs")
     model.eval()
     vi = model.sources.index("vocals")
-    picker = DevicePicker(has_cuda)
+    di = model.sources.index("drums")
+    picker = DevicePicker(has_cuda, os.path.join(os.path.dirname(os.path.abspath(__file__)), "device-speed.json"))
     say({"ready": True, "device": "cuda" if has_cuda else "cpu", "model": "htdemucs"})
     for line in sys.stdin:
         line = line.strip()
@@ -102,6 +143,10 @@ def main():
             picker.record(device, wav.shape[-1] / model.samplerate, time.time() - t0)
             voc = (src[vi] * sd + mu).cpu().numpy().T  # (n, 2)
             write_ogg(job["out"], voc, model.samplerate)
+            if job.get("drums"):
+                # The drums too: with the kick out of the rest, its low end is
+                # the bassline alone (drum swaps, clean bass swaps).
+                write_ogg(job["drums"], (src[di] * sd + mu).cpu().numpy().T, model.samplerate)
             hop = model.samplerate // 10
             mono = voc.mean(1)
             n = len(mono) // hop
