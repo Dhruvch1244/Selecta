@@ -363,21 +363,33 @@ const F: Record<string, Impl> = {
     }, { posFn: (t, p0) => p0 + (t - o.t0) * 0.5 });
   },
   backspin: (_fx, o) => spin(o, "slip"),
-  rewind: (_fx, o) => {
+  rewind: (fx, o) => {
     // "Pull up!": wheel the record back with a rising-then-falling whirr, then
     // drop back in N bars earlier, on the grid (the build and drop come round again).
     const tr = o.deck.track;
     if (!tr) return false;
-    const back = o.jumpTo ?? Math.max(0, Math.floor(o.deck.bar(o.t0)) - frac(o.param));
+    // (Fired on a bar line, the bar can read as 71.9999: round it, don't floor it.)
+    const back = o.jumpTo ?? Math.max(0, Math.floor(o.deck.bar(o.t0) + 1e-3) - frac(o.param));
     const dur = o.t1 - o.t0;
     return o.deck.override(o.t0, o.t1, (a, _b, p0) => {
-      // At most 5x speed for as long as it spins.
-      const s = o.deck.source(o.deck.reversedBefore(p0, dur * 5)!, 1);
+      // The whirr takes 60% of the window, then a breath of silence: the drop
+      // landing again out of nothing is the pull-up. (A whirr filling the
+      // whole bar at full level ran straight into it, and the second drop hit
+      // no harder than the first.) At most 5x speed while it spins.
+      const spin = dur * 0.6;
+      const s = o.deck.source(o.deck.reversedBefore(p0, spin * 3.5)!, 1);
       s.playbackRate.setValueAtTime(0.3, a);
-      s.playbackRate.exponentialRampToValueAtTime(5, a + dur * 0.55);
-      s.playbackRate.exponentialRampToValueAtTime(0.05, a + dur * 0.95);
+      s.playbackRate.exponentialRampToValueAtTime(5, a + spin * 0.55);
+      s.playbackRate.exponentialRampToValueAtTime(0.05, a + spin);
+      // Its slowing tail is a low rumble ~10 dB under the drop: fade it, or
+      // the breath before the drop isn't silent (measured in a real set).
+      const g = fx.ctx.createGain();
+      s.disconnect();
+      s.connect(g).connect(o.deck.input);
+      g.gain.setValueAtTime(1, a + spin * 0.65);
+      g.gain.exponentialRampToValueAtTime(0.001, a + spin);
       s.start(a, 0);
-      s.stop(a + dur * 0.95);
+      s.stop(a + spin);
       return [s];
     }, { after: { pos: posOfBar(gridOf(tr.analysis), back) }, posFn: (t, p0) => p0 - (t - o.t0) * 2.5 });
   },

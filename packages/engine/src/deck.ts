@@ -94,6 +94,12 @@ export class Deck {
   /** End of the current playback override (loop roll, backspin...): another can't start before it. */
   busyUntil = 0;
   private ov: { t0: number; t1: number; posFn: ((t: number) => number) | null } | null = null;
+  /**
+   * The base line before a scheduled jump (a pull-up), until the jump: the
+   * new one is set when the effect is scheduled, up to a second early, and
+   * the deck mustn't read as if it had already jumped.
+   */
+  private before: { until: number; from: number; base: BaseLine } | null = null;
   private readonly bandSum: GainNode;
   private readonly filterHp: BiquadFilterNode;
   private readonly filterLp: BiquadFilterNode;
@@ -282,6 +288,7 @@ export class Deck {
     this.voxIso.gain.value = lift;
     this.isoScale.gain.value = 1 - lift;
     this.busyUntil = 0;
+    this.before = null;
     this.ov = null;
     this.loop = null;
     this.wave = waveformOf(track.buffer);
@@ -295,6 +302,7 @@ export class Deck {
   position(t = this.ctx.currentTime): number {
     const tt = Math.min(t, this.stoppedAt);
     if (this.ov?.posFn && tt >= this.ov.t0 && tt < this.ov.t1) return this.ov.posFn(tt);
+    if (this.before && tt < this.before.until) return posAt(this.before.base, tt);
     return posAt(this.base, tt);
   }
   bar(t = this.ctx.currentTime): number {
@@ -302,7 +310,16 @@ export class Deck {
     return g ? barOfPos(g, this.position(t)) : 0;
   }
   timeOfBar(bar: number): number {
-    return timeOfPos(this.base, posOfBar(this.gridOrThrow(), bar));
+    const pos = posOfBar(this.gridOrThrow(), bar);
+    // Before a scheduled jump, a bar it hasn't reached yet comes on the old
+    // line; one it already passed comes round again after the jump.
+    const b = this.before;
+    const now = this.ctx.currentTime;
+    if (b && now < b.until && pos < b.from) {
+      const t = timeOfPos(b.base, pos);
+      if (t >= now) return t;
+    }
+    return timeOfPos(this.base, pos);
   }
   nextBeat(beats = 1, after = this.ctx.currentTime): number {
     return nextGrid(this.gridOrThrow(), this.base, after, beats);
@@ -314,6 +331,7 @@ export class Deck {
     // A previous scheduled stop's fade must not land on this playback.
     this.vca.gain.cancelScheduledValues(when);
     this.base = { t: when, pos: from, rate: this.base.rate };
+    this.before = null;
     const s = this.ctx.createBufferSource();
     s.buffer = this.track.buffer;
     s.playbackRate.value = this.base.rate;
@@ -354,6 +372,7 @@ export class Deck {
     this.stop(at);
     this.src = null;
     this.base = { t: Math.max(at, this.ctx.currentTime), pos, rate: this.base.rate };
+    this.before = null;
     this.stoppedAt = this.base.t;
     if (was) this.play(this.base.t, pos);
   }
@@ -362,7 +381,12 @@ export class Deck {
   setRate(rate: number, at = this.ctx.currentTime): void {
     const when = Math.max(at, this.ctx.currentTime);
     const pos = this.position(when);
-    this.base = { t: when, pos, rate };
+    const b = this.before;
+    if (b && when < b.until) {
+      // Before a scheduled jump: both lines take the new rate, the jump stays.
+      b.base = { t: when, pos, rate };
+      this.base = { ...this.base, rate };
+    } else this.base = { t: when, pos, rate };
     this.src?.playbackRate.setValueAtTime(rate, when);
   }
 
@@ -635,7 +659,10 @@ export class Deck {
       this.stoppedAt = t1;
       return true;
     }
-    if (after !== "slip") this.base = { t: t1, pos: after.pos, rate: this.base.rate };
+    if (after !== "slip") {
+      this.before = { until: t0, from: pos0, base: { ...this.base } };
+      this.base = { t: t1, pos: after.pos, rate: this.base.rate };
+    }
     const resume = posAt(this.base, t1);
     declick(t1, false);
     const main = this.source(this.track.buffer);
