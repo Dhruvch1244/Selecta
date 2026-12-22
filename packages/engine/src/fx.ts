@@ -9,6 +9,7 @@
 // after the effect (and its tail) has finished.
 
 import { gridOf, posOfBar } from "./grid";
+import { switchAt, switchCurve } from "./ramp";
 import { type Deck, EQ_KILL_DB } from "./deck";
 import { loopBuffer } from "./loop";
 
@@ -26,6 +27,8 @@ export interface FireOptions {
   beats: number;
   /** For rewinds: bar to drop back in at. */
   jumpTo?: number;
+  /** For a switch-up: the incoming's tempo over this deck's. */
+  ratio?: number;
 }
 
 type Impl = (fx: FxContext, o: FireOptions & { param: string; t0: number; t1: number; beat: number }) => boolean;
@@ -263,6 +266,32 @@ const F: Record<string, Impl> = {
       });
     }, { posFn: (_t, p0) => p0 });
     if (ok) F.hp_sweep!(fx, { ...o, param: "x" });
+    return ok;
+  },
+
+  switch_up: (fx, o) => {
+    // The pitch fader ridden all the way to another tempo. The song's own
+    // build speeds up (or slows down) and arrives on the downbeat where its
+    // drop would have been; the next song's drop lands there instead.
+    const ratio = o.ratio ?? 1;
+    const beats = Math.round((o.t1 - o.t0) / o.beat);
+    const { extra, p } = switchCurve(beats, ratio);
+    const sec = o.beat * o.deck.rate; // a beat of the song, in its own time
+    const from = (p0: number) => Math.max(0, p0 - extra * sec);
+    const at = (t: number) => switchAt(beats, ratio, p, (t - o.t0) / (o.t1 - o.t0));
+    const ok = o.deck.override(o.t0, o.t1, (a, b, p0) => {
+      const s = o.deck.source(o.deck.track!.buffer);
+      const steps = beats * 4;
+      s.playbackRate.setValueAtTime(o.deck.rate, a);
+      for (let k = 1; k <= steps; k++) {
+        const t = a + ((b - a) * k) / steps;
+        s.playbackRate.linearRampToValueAtTime(o.deck.rate * at(t).speed, t);
+      }
+      s.start(a, from(p0));
+      return [s];
+    }, { posFn: (t, p0) => from(p0) + at(t).played * sec });
+    // Thin out over the last two bars, so the new drop brings the low end back.
+    if (ok) F.hp_sweep!(fx, { ...o, t0: Math.max(o.t0, o.t1 - 8 * o.beat), param: "x" });
     return ok;
   },
 

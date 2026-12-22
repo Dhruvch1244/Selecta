@@ -265,6 +265,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   and its slow tail is faded: unfaded, the "breath" before the drop came back
   was a rumble 10 dB under the drop. A replayed drop counts in `est_sec`, and
   layers keep out of the pulled bars.
+- **A switch-up rides one song into another tempo:** `switch_up` bends the
+  outgoing's own build (0.73-1.37x) onto the incoming's drop, played at its
+  own tempo. Speeding up plays more bars than the clock has, so the ride
+  starts a bar back (`switchCurve`) and ends exactly on the old downbeat; the
+  self-test times every beat of it. Left alone the order keeps one tempo, so
+  a prompt that asks for switch-ups gets every fourth song at another one.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

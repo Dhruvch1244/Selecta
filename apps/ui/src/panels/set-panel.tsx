@@ -52,6 +52,7 @@ const KIND_LABEL: Record<string, string> = {
   roll_in: "ROLL IN",
   vocal_out: "VOCAL OUT",
   drum_swap: "DRUM SWAP",
+  switch_up: "SWITCH UP",
 };
 /** Stem moves get the accent: they're the moments a set is remembered for. */
 const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out", "drum_swap"]);

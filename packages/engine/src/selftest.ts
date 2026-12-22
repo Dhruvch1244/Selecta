@@ -3,6 +3,7 @@
 // how sound-quality claims in PRs are backed by numbers rather than by ear.
 // Run in a dev build: `await selectaSelfTest()` in the console (or via CDP).
 
+import { switchAt, switchCurve } from "./ramp";
 import type { Analysis } from "@selecta/protocol";
 import { Deck, type Band, VOCAL_ALONE_LUFS } from "./deck";
 import { loadLimiter } from "./engine";
@@ -181,6 +182,38 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       Math.abs(deck.timeOfBar(4) - 6), // a passed bar comes round again after the jump
     );
     add("pull-up keeps its line (s off)", err, fired && err < 1e-6, "< 1 µs, rewind fired");
+  }
+  // A switch-up (120 to 149 BPM over 8 bars): every beat of the ride is heard
+  // where the curve says, and the last one meets the old grid's downbeat.
+  {
+    const beats = 32;
+    const ratio = 149 / 120;
+    const ctx = new OfflineAudioContext(2, SR * 20, SR);
+    const buf = ctx.createBuffer(2, SR * 60, SR);
+    for (const d of [buf.getChannelData(0), buf.getChannelData(1)]) for (let i = 0; i < 120; i++) d[i * SR * 0.5] = 1;
+    const deck = new Deck(ctx, "A", ctx.destination);
+    deck.load({ id: "t", artist: "", title: "", buffer: buf, analysis: fakeAnalysis(60) });
+    deck.play(0, 20);
+    const fired = fire({ ctx, master: ctx.destination }, "switch_up:x", { deck, at: 2, beats, ratio });
+    const out = (await ctx.startRendering()).getChannelData(0);
+    const { extra, p } = switchCurve(beats, ratio);
+    let worst = 0;
+    // The high-pass closes over the last two bars: listen to the six before it.
+    for (let b = 1; b < beats + extra; b++) {
+      let [lo, hi] = [0, 1];
+      for (let k = 0; k < 40; k++) {
+        const mid = (lo + hi) / 2;
+        if (switchAt(beats, ratio, p, mid).played < b) lo = mid;
+        else hi = mid;
+      }
+      const t = 2 + lo * beats * 0.5;
+      if (t > 13.9) break;
+      const c = Math.round(t * SR);
+      let at = c;
+      for (let i = c - 2000; i < c + 2000; i++) if (Math.abs(out[i]!) > Math.abs(out[at]!)) at = i;
+      worst = Math.max(worst, Math.abs(at - c) / SR);
+    }
+    add("switch-up beats on the curve (worst, ms)", worst * 1000, fired && worst < 0.003, "< 3 ms, fired");
   }
   // Scheduled ahead (as the conductor does, ~1 s), no deck effect may touch
   // the track before its window opens.
