@@ -286,6 +286,7 @@ pub struct SetPlan {
     pub curated: bool,
 }
 
+#[derive(Clone)]
 pub struct Candidate {
     pub track: TrackSummary,
     pub analysis: Analysis,
@@ -736,7 +737,10 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         }
     }
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-    let need = intent.duration_min * 60.0 / 100.0;
+    // Songs needed to fill the time, at 75 s each: moves play many songs
+    // shorter than 100 s (hip hop ~83 s), and a pool sized at 100 s ran out,
+    // leaving a 30-minute hip hop set at 25.
+    let need = intent.duration_min * 60.0 / 75.0;
     let mut pool: Vec<(&Candidate, f64)> = match cur {
         _ if opts.whole => scored.clone(),
         Some(cur) => {
@@ -766,64 +770,75 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
 
     // 2. Order.
     let work = make_works(intent, &pool, cur);
+    let strong = work.iter().filter(|w| w.fit >= 0.45).count();
     let mean_play = work.iter().map(|w| w.est_play).sum::<f64>() / work.len() as f64;
     let minutes = if opts.whole && !intent.duration_explicit { 120.0 } else { intent.duration_min };
-    let n = ((minutes * 60.0 / mean_play.max(30.0)).round() as usize).clamp(2, work.len()).min(work.len());
+    let count = |play: f64| ((minutes * 60.0 / play.max(30.0)).round() as usize).clamp(2, work.len()).min(work.len());
+    let n = count(mean_play);
     let temp = if intent.energy == Energy::Chill { 0.15 } else { 0.25 };
 
-    let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
-        let w = &work[t];
-        let x = seq.len() as f64 / (n.max(2) - 1) as f64;
-        let mut s = 1.3 * w.fit.min(1.2) + 1.1 * (1.0 - (2.0 * (w.energy - arc_at(&intent.arc, x)).abs()).min(1.0));
-        if let Some(r) = w.rank {
-            // The curator's running order is a guide, not a cage: key, tempo and arc still vote.
-            s += 0.9 * (1.0 - (2.5 * (r - x).abs()).min(1.0));
-        }
-        if let Some(&p) = seq.last() {
-            let pw = &work[p];
-            let bm = pw.genre.is_some_and(|g| g.beatmatch) && w.genre.is_some_and(|g| g.beatmatch);
-            // With keylock a clash can be fixed by a small key shift (a little worse than a natural match).
-            let (ks, key) = best_key_shift(&pw.a().camelot, &w.a().camelot, opts.keylock);
-            let key = key - 0.08 * ks.abs() as f64;
-            s += 0.7 * key * if pw.genre.is_some_and(|g| g.beatmatch) { 1.0 } else { 0.6 };
-            // Tempo flow matters in every genre: neighbours within the match
-            // window can be mixed instead of cut. (Was 0.3 for cut genres,
-            // which ordered a hip-hop set 122 -> 90 -> 133 -> 155 BPM.)
-            s += if bm { 1.1 } else { 0.9 } * tempo_score(pw.a().exit_bpm(), w.a().bpm);
-            let recent: Vec<String> = seq.iter().rev().take(3).map(|i| work[*i].c.track.artist.to_lowercase()).collect();
-            let me = w.c.track.artist.to_lowercase();
-            if recent.first() == Some(&me) {
-                s -= 0.7;
-            } else if recent.contains(&me) {
-                s -= 0.3;
+    let order = |n: usize, rng: &mut Rng| -> Vec<usize> {
+        let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
+            let w = &work[t];
+            let x = seq.len() as f64 / (n.max(2) - 1) as f64;
+            let mut s = 1.3 * w.fit.min(1.2) + 1.1 * (1.0 - (2.0 * (w.energy - arc_at(&intent.arc, x)).abs()).min(1.0));
+            // Related tracks widen the pool only to fill the time: a strong match
+            // that's left goes first (without this a techno set took 3 house tracks
+            // while 9 techno ones sat unused).
+            if w.fit < 0.45 && strong > n {
+                s -= 1.0;
             }
-            if pw.genre.map(|g| g.id) != w.genre.map(|g| g.id) {
-                s -= 0.1;
+            if let Some(r) = w.rank {
+                // The curator's running order is a guide, not a cage: key, tempo and arc still vote.
+                s += 0.9 * (1.0 - (2.5 * (r - x).abs()).min(1.0));
             }
-        }
-        s + rng.gauss(temp)
-    };
+            if let Some(&p) = seq.last() {
+                let pw = &work[p];
+                let bm = pw.genre.is_some_and(|g| g.beatmatch) && w.genre.is_some_and(|g| g.beatmatch);
+                // With keylock a clash can be fixed by a small key shift (a little worse than a natural match).
+                let (ks, key) = best_key_shift(&pw.a().camelot, &w.a().camelot, opts.keylock);
+                let key = key - 0.08 * ks.abs() as f64;
+                s += 0.7 * key * if pw.genre.is_some_and(|g| g.beatmatch) { 1.0 } else { 0.6 };
+                // Tempo flow matters in every genre: neighbours within the match
+                // window can be mixed instead of cut. (Was 0.3 for cut genres,
+                // which ordered a hip-hop set 122 -> 90 -> 133 -> 155 BPM.)
+                s += if bm { 1.1 } else { 0.9 } * tempo_score(pw.a().exit_bpm(), w.a().bpm);
+                let recent: Vec<String> = seq.iter().rev().take(3).map(|i| work[*i].c.track.artist.to_lowercase()).collect();
+                let me = w.c.track.artist.to_lowercase();
+                if recent.first() == Some(&me) {
+                    s -= 0.7;
+                } else if recent.contains(&me) {
+                    s -= 0.3;
+                }
+                if pw.genre.map(|g| g.id) != w.genre.map(|g| g.id) {
+                    s -= 0.1;
+                }
+            }
+            s + rng.gauss(temp)
+        };
 
-    let mut beams: Vec<(Vec<usize>, f64)> = vec![(vec![], 0.0)];
-    for _ in 0..n {
-        let mut next = vec![];
-        for (seq, sc) in &beams {
-            let mut opts: Vec<(f64, usize)> = (0..work.len()).filter(|i| !seq.contains(i)).map(|i| (step(seq, i, &mut rng), i)).collect();
-            opts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-            for (s, i) in opts.into_iter().take(24) {
-                let mut q = seq.clone();
-                q.push(i);
-                next.push((q, sc + s));
+        let mut beams: Vec<(Vec<usize>, f64)> = vec![(vec![], 0.0)];
+        for _ in 0..n {
+            let mut next = vec![];
+            for (seq, sc) in &beams {
+                let mut opts: Vec<(f64, usize)> = (0..work.len()).filter(|i| !seq.contains(i)).map(|i| (step(seq, i, rng), i)).collect();
+                opts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                for (s, i) in opts.into_iter().take(24) {
+                    let mut q = seq.clone();
+                    q.push(i);
+                    next.push((q, sc + s));
+                }
             }
+            if next.is_empty() {
+                break;
+            }
+            next.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            next.truncate(14);
+            beams = next;
         }
-        if next.is_empty() {
-            break;
-        }
-        next.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-        next.truncate(14);
-        beams = next;
-    }
-    let mut seq: Vec<&Work> = beams[0].0.iter().map(|i| &work[*i]).collect();
+        beams.swap_remove(0).0
+    };
+    let mut seq: Vec<&Work> = order(n, &mut rng).iter().map(|i| &work[*i]).collect();
     // The curator's running order is the set when it gave one: the AI places
     // the songs. (As a mere "guide" the beam search reordered it, and the AI's
     // notes then described a different set from the one that played.)
@@ -850,7 +865,34 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
 
     // 3. Script.
     let mut out = script(&seq, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-    let total = finish(&mut out, &seq, intent, &mut rng);
+    let mut total = finish(&mut out, &seq, intent, &mut rng);
+    // The track count came from a guess at each song's play time, and moves
+    // cut songs shorter than that: "20 min" sets ran 16-18 min, "15 min" 12.
+    // Count again from what the script really plays and order once more,
+    // unless the curator's running order chose the songs.
+    let ordered_by_ai = cur.is_some_and(|c| c.order.len() >= 2) && seq.len() >= 2 && !opts.whole;
+    let target = minutes * 60.0;
+    let mut tried = vec![seq.len()];
+    for _ in 0..3 {
+        if ordered_by_ai || (total - target).abs() <= 45.0 {
+            break;
+        }
+        // Real seconds per song so far, then a count that would fill the time.
+        let mut again = count(total / out.len().max(1) as f64);
+        if tried.contains(&again) {
+            again = if total < target { seq.len() + 1 } else { seq.len().saturating_sub(1) }.clamp(2, work.len());
+        }
+        if tried.contains(&again) {
+            break;
+        }
+        tried.push(again);
+        let s2: Vec<&Work> = order(again, &mut rng).iter().map(|i| &work[*i]).collect();
+        let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, &mut rng);
+        if (t2 - target).abs() < (total - target).abs() {
+            (seq, out, total) = (s2, o2, t2);
+        }
+    }
     // 4. Layers: loops of other songs over these, on the extra decks. Tools
     // are tracks outside the set that still fit the prompt.
     let in_set: Vec<&str> = seq.iter().map(|w| w.c.track.id.as_str()).collect();
@@ -1202,6 +1244,12 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         }
     }
     let beat_genre = prof.is_some_and(|g| g.beatmatch);
+    // A calm set leaves a song gently: hard cuts and turntable stops are rare
+    // treats, an echo out is the way across tempos. (A "chill bollywood
+    // evening" drew three slams, a rewind and a tape stop in 11 tracks: the
+    // desi hip hop table weighs them like echo outs, and tape stops weren't
+    // tamed by chaos at all.)
+    let calm = it.energy == Energy::Chill || chaos < 0.3;
     for (k, w) in weights.iter_mut() {
         if matches!(
             k,
@@ -1209,9 +1257,21 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
                 | TransitionKind::DoubleDrop
                 | TransitionKind::Backspin
                 | TransitionKind::Rewind
+                | TransitionKind::TapeStop
                 | TransitionKind::LoopRoll
         ) {
             *w *= 0.4 + 1.4 * chaos;
+        }
+        if calm && !it.turntablism {
+            *w *= match k {
+                TransitionKind::Slam
+                | TransitionKind::Backspin
+                | TransitionKind::Rewind
+                | TransitionKind::TapeStop
+                | TransitionKind::LoopRoll => 0.3,
+                TransitionKind::EchoOut => 1.5,
+                _ => 1.0,
+            };
         }
         if compat && !k.beatmatched() {
             // Mixable pair: blends are the bread, cuts the spice (a little
@@ -1867,7 +1927,12 @@ mod tests {
 
     /// A song from its section map, for checking where moves land.
     fn mapped(id: &str, bpm: f64, camelot: &str, layout: &[(&str, usize)]) -> Candidate {
-        let mut c = library().remove(0);
+        mapped_on(&library().remove(0), id, bpm, camelot, layout)
+    }
+
+    /// `mapped` from a given track (its genre and artist): no audio to analyse.
+    fn mapped_on(base: &Candidate, id: &str, bpm: f64, camelot: &str, layout: &[(&str, usize)]) -> Candidate {
+        let mut c = base.clone();
         c.track.id = id.into();
         c.track.title = id.into();
         let a = &mut c.analysis;
@@ -2304,6 +2369,66 @@ mod tests {
     }
 
     /// The DnB part of the test library with confident, shared keys, so riffs can layer.
+    #[test]
+    fn sets_fill_the_time_they_were_asked_for() {
+        // The track count was guessed from a play time per song that moves
+        // then cut short: "20 min" sets ran 16-18 min on a real library.
+        let base = library().remove(0);
+        let edm: &[(&str, usize)] = &[("intro", 16), ("build", 8), ("drop", 32), ("break", 16), ("build", 8), ("drop", 32), ("outro", 16)];
+        let lib: Vec<Candidate> = (0..40)
+            .map(|i| {
+                let mut c = mapped_on(&base, &format!("d{i}"), 172.0 + (i % 4) as f64, &format!("{}A", 1 + i % 12), edm);
+                c.track.artist = format!("Artist {i}");
+                c
+            })
+            .collect();
+        for (prompt, min) in [("drum and bass 15 min", 15.0), ("drum and bass 30 min", 30.0)] {
+            let it = intent::parse(prompt, &[]);
+            for seed in 1..6 {
+                let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+                let got = p.est_total_sec / 60.0;
+                assert!((got - min).abs() <= 0.12 * min, "{prompt} seed {seed}: {got:.1} min from {} tracks", p.tracks.len());
+            }
+        }
+    }
+
+    #[test]
+    fn a_calm_set_leaves_songs_gently() {
+        // Two hip hop songs too far apart to beatmatch: a party cuts, slams
+        // and spins back; a chill evening echoes out.
+        let base = library().into_iter().find(|c| c.track.artist == "Seedhe Maut").unwrap();
+        let song: &[(&str, usize)] = &[("intro", 8), ("groove", 32), ("break", 8), ("groove", 32), ("outro", 8)];
+        let (x, y) = (mapped_on(&base, "x", 90.0, "8A", song), mapped_on(&base, "y", 140.0, "8A", song));
+        let hist = History { used: HashMap::new(), prev: None };
+        let hard = |w: &[(TransitionKind, f64)]| {
+            w.iter()
+                .filter(|(k, _)| {
+                    matches!(
+                        k,
+                        TransitionKind::Slam
+                            | TransitionKind::Backspin
+                            | TransitionKind::Rewind
+                            | TransitionKind::TapeStop
+                            | TransitionKind::LoopRoll
+                    )
+                })
+                .map(|x| x.1)
+                .sum::<f64>()
+        };
+        let echo = |w: &[(TransitionKind, f64)]| w.iter().filter(|x| x.0 == TransitionKind::EchoOut).map(|x| x.1).sum::<f64>();
+        for (prompt, calm) in [("chill hip hop sunday evening", true), ("hip hop party", false)] {
+            let it = intent::parse(prompt, &[]);
+            let pool: Vec<(&Candidate, f64)> = vec![(&x, 1.0), (&y, 1.0)];
+            let w = make_works(&it, &pool, None);
+            let ws = transition_weights(&w[0], &w[1], false, false, &hist, &it);
+            if calm {
+                assert!(hard(&ws) < 0.5 * echo(&ws), "{prompt}: {ws:?}");
+            } else {
+                assert!(hard(&ws) > echo(&ws), "{prompt}: {ws:?}");
+            }
+        }
+    }
+
     fn dnb_keyed() -> Vec<Candidate> {
         let mut lib: Vec<Candidate> = library().into_iter().filter(|c| c.track.genre_tag == "Drum & Bass").collect();
         for c in lib.iter_mut() {

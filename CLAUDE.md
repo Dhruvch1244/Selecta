@@ -224,6 +224,11 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   in *seconds* (0.9-3.6 s): in beats, 175 BPM made it a 0.34 s syllable and
   the loops were blips nobody could make out; word chops and builds run
   half-time when a beat is under 0.4 s.
+- **A set's length is measured after the script:** the track count is a guess
+  from each song's expected play time, and moves cut songs shorter, so "20
+  min" ran 16-18. `plan` recounts from the scripted seconds (up to 3 times,
+  keeping the closest); the pool is sized at 75 s a song, and related tracks
+  only fill in once the strong matches run out.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.
