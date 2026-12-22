@@ -20,7 +20,11 @@
   --booth: 62px;
 }
 * { box-sizing: border-box; }
-html { background: var(--void); scroll-behavior: smooth; scrollbar-color: #3a3347 var(--void); -webkit-text-size-adjust: 100%; }
+/* Every section has a resting place: the page settles there instead of
+   between two looks of the record. A section's words are its snap area, so
+   words taller than the screen scroll freely and snap again at their edges
+   (CSS scroll snap lets a snap area larger than the screen cover it). */
+html { scroll-snap-type: y mandatory; background: var(--void); scroll-behavior: smooth; scrollbar-color: #3a3347 var(--void); -webkit-text-size-adjust: 100%; }
 body { margin: 0; color: var(--ink); font: 400 17px/1.55 var(--font-sans); -webkit-font-smoothing: antialiased; overflow-x: clip; }
 a { color: inherit; }
 b { font-weight: 700; }
@@ -55,6 +59,17 @@ nav a:not(.btn):hover { color: var(--ink); }
 main, section { position: relative; pointer-events: none; }
 main :is(a, button, img), .booth, header { pointer-events: auto; }
 section { min-height: 135vh; padding: 0 var(--gut); display: flex; align-items: center; }
+/* Where a section rests: its words centred, clear of the header (about
+   80px) and the booth, before the record moves on. */
+:is(.ask, .stems, .moves, .app) > .copy { scroll-snap-align: center; scroll-margin: 84px 0 var(--booth); }
+.snap { position: absolute; left: 0; width: 1px; height: 0; pointer-events: none; }
+.hero .snap { top: 0; scroll-snap-align: start; }
+.get .snap { bottom: 0; scroll-snap-align: end; }
+/* The beats section is a fly down the lanes: rest at its start, middle and end. */
+.grid .snap { scroll-snap-align: center; }
+.grid .snap.a { top: 50vh; }
+.grid .snap.b { top: 140vh; }
+.grid .snap.c { top: 230vh; }
 section.hero { min-height: 100svh; align-items: flex-end; padding-bottom: calc(var(--booth) + 6vh); }
 section.grid { min-height: 300vh; align-items: stretch; }
 .pin { position: sticky; top: 0; height: 100svh; display: flex; align-items: center; }
@@ -164,6 +179,9 @@ footer a:hover { color: var(--ink); }
   /* The record moves to the top of the screen, the words to the bottom. */
   .scrim { background: linear-gradient(transparent 22%, rgb(9 7 14 / 0.72) 52%, rgb(9 7 14 / 0.9)); }
   section { align-items: flex-end; padding-bottom: calc(var(--booth) + 9vh); min-height: 150vh; }
+  /* The words sit at the bottom here, under the record: rest with them just
+     above the booth. */
+  :is(.ask, .stems, .moves, .app) > .copy { scroll-snap-align: end; scroll-margin-bottom: calc(var(--booth) + 2vh); }
   .pin { align-items: flex-end; padding-bottom: calc(var(--booth) + 4vh); }
   h1 { font-size: 29vw; }
   .hint { display: none; }
