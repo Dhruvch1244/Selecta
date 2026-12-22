@@ -34,6 +34,27 @@ describe("the decks", () => {
     expect(t.pos).toBeGreaterThanOrEqual(1);
     expect(t.pos).toBeLessThan(1.25);
   });
+  it("turns once a bar at 45 too, and a move there keeps its beat", () => {
+    const t = new Transport();
+    t.setSpeed(1.35);
+    run(t, 60 / 45 + 0.01);
+    expect(t.pos).toBeCloseTo(1, 1);
+    // A switch-up rides to the next crate's speed, puts it on, and drops at bar five.
+    const slow = new Transport();
+    let on = false;
+    const b: Booth = { t: slow, deck: [1, 0], stems: [[1, 1, 1, 1], [1, 1, 1, 1]], lead: 0, punch: 0, melt: 0, next: { ratio: 1.35, put: () => ((on = true), slow.setSpeed(1.35)) } };
+    const p = new Performer();
+    p.play(b, MOVES.findIndex((m) => m.name === "Switch up"));
+    let before = 0;
+    run(slow, 8 * 0.45 + 0.1, (dt) => {
+      if (!on) before = slow.rate;
+      p.advance(dt, slow.speed);
+    });
+    expect(before).toBeGreaterThan(1.3);
+    expect(slow.rate).toBeCloseTo(1.35, 2);
+    expect(slow.pos).toBeGreaterThan(4);
+    expect(slow.pos).toBeLessThan(4.2);
+  });
   it("comes out of every move with one or both decks playing at normal speed", () => {
     MOVES.forEach((m, i) => {
       const t = new Transport();

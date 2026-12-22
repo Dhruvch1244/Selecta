@@ -1,10 +1,10 @@
-// The page's crates: pairs of songs in one style, all synthesised here, all
-// in F minor on the same four chords and all at 133⅓ BPM, so the record still
-// turns once a bar and either deck mixes into the other. House is the pair
-// the page opened with; the others are new styles at the same tempo.
+// The page's crates: pairs of songs in one style, all synthesised here, all in
+// F minor on the same four chords, so either deck mixes into the other. The
+// record turns once a bar: at 33⅓ rpm that's 133⅓ BPM, and drum & bass is cut
+// at 45 rpm, which is 180 BPM exactly.
 
 import {
-  BAR, BARS, BEAT, blank, CHORDS, clap, echo, envelope, hat, houseA, houseB, hz, kick, noise, pump, put, RATE, ROOTS, S16, saw, sing, type Song, type Stem, svf, TAU,
+  BAR, BARS, BEAT, blank, boom, CHORDS, clap, crash, cutAt, echo, envelope, hat, houseA, houseB, hz, inc, kick, LEN, noise, pump, put, riser, room, ROOTS, S16, saw, sing, type Song, type Stem, svf, TAU,
 } from "./music.ts";
 import { CRATE_LIST } from "./crate-list.ts";
 
@@ -22,17 +22,6 @@ function acid(s: Stem, at: number, len: number, midi: number, g: number, accent:
     const e = Math.min(1, i / 40) * Math.min(1, (len - i) / 300);
     const cut = 220 + (accent ? 2600 : 1300) * Math.exp(-t * (accent ? 9 : 16));
     return e * Math.tanh(1.6 * f(saw(w * t), cut).lo);
-  });
-}
-
-/** An 808: a sine that slides from `from` to `to`, driven into soft clipping. */
-function boom(s: Stem, at: number, len: number, from: number, to: number, g: number) {
-  let ph = 0;
-  put(s, at, len, g, 0, (i, t) => {
-    const m = to + (from - to) * Math.exp(-t * 14);
-    ph += hz(m) / RATE;
-    const e = Math.min(1, i / 30) * Math.min(1, (len - i) / 1200);
-    return e * Math.tanh(2.2 * Math.sin(TAU * ph) + 0.6 * Math.exp(-t * 60));
   });
 }
 
@@ -246,11 +235,267 @@ function halfB(): Stem[] {
   return [drums, bass, music, vocals];
 }
 
+/** A two-step break: kick on the one and before the three, snares on two and four, ghosts between. */
+function breakbeat(drums: Stem, n: () => number, ghosts: readonly (readonly [number, number])[], hats: number) {
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    for (const at of bar % 4 === 3 ? [0, 6, 10] : [0, 10]) kick(drums, o + at * S16, 0.95);
+    for (const at of [4, 12]) {
+      snare(drums, o + at * S16, 0.62, n, 205, 17);
+      clap(drums, o + at * S16, 0.2, n);
+    }
+    for (const [at, g] of ghosts) snare(drums, o + at * S16, g, n, 230, 34);
+    for (let q = 0; q < 16; q++) hat(drums, o + q * S16, (q % 4 === 2 ? 0.17 : q % 2 ? 0.05 : 0.1) * hats, q % 4 === 2 ? 24 : 62, q % 2 ? 0.45 : -0.35, n);
+  }
+  // The turnaround: a snare rush into the top of the record.
+  for (let q = 0; q < 6; q++) snare(drums, 7 * BAR + (13 + q / 2) * S16, 0.18 + q * 0.06, n, 215 + q * 8, 28);
+}
+
+/** Drum & bass, deck A: liquid. A rolling sub, electric piano, a long sung line. */
+function dnbA(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(1745);
+  breakbeat(drums, n, [[7, 0.13], [9, 0.1], [15, 0.14]], 2);
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    const root = ROOTS[bar >> 1]! + 12;
+    for (const [at, len, up] of [[0, 4, 0], [5, 2, 0], [7, 3, 0], [11, 2, 7], [13, 3, bar % 2 ? 3 : -2]] as const) {
+      const f = svf(0.4);
+      const w = hz(root + up);
+      put(bass, o + at * S16, len * S16, 0.5, 0, (i, t) => Math.min(1, i / 200) * Math.min(1, (len * S16 - i) / 900) * (0.95 * Math.sin(TAU * w * t) + 0.5 * f(saw(w * t) + saw(w * 1.009 * t), 260 + 380 * Math.exp(-t * 7)).lo));
+    }
+    // Electric piano: a sine bent by another that dies away.
+    CHORDS[bar >> 1]!.forEach((m, k) => {
+      const w = hz(m + 12);
+      for (const [at, g] of [[0, 0.12], [6, 0.08], [11, 0.09]] as const) put(music, o + at * S16 + k * 180, S16 * 6, g, (k - 2) * 0.32, (i, t) => Math.min(1, i / 60) * Math.min(1, (S16 * 6 - i) / 1500) * Math.exp(-t * 3.4) * Math.sin(TAU * w * t + 1.7 * Math.exp(-t * 7) * Math.sin(TAU * w * t)));
+    });
+    if (bar % 2 === 0) pad(music, bar, 0.03);
+  }
+  const line: [number, number, number, string][] = [[0, 10, 72, "o"], [12, 4, 75, "a"], [16, 12, 70, "a"], [32, 10, 68, "o"], [44, 4, 70, "e"], [48, 14, 72, "a"], [64, 10, 75, "o"], [76, 4, 77, "a"], [80, 12, 75, "e"], [96, 10, 72, "a"], [108, 4, 70, "o"], [112, 12, 67, "o"]];
+  for (const [at, len, m, v] of line) sing(vocals, at * S16, len * S16, m, v, 0.75);
+  echo(vocals, S16 * 6, 0.45, 0.4);
+  echo(music, S16 * 3, 0.35, 0.3);
+  return [drums, bass, music, vocals];
+}
+
+/** Drum & bass, deck B: jump up. A foghorn that asks and a wobble that answers. */
+function dnbB(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(4545);
+  breakbeat(drums, n, [[7, 0.16], [14, 0.12]], 2.4);
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    const root = ROOTS[bar >> 1]! + 12;
+    // The horn: a square through a mouth that opens and shuts, sliding down at the end.
+    for (const [at, len] of bar % 2 ? [[0, 3], [3, 3], [6, 2]] as const : [[0, 6]] as const) {
+      const [f, g] = [svf(0.12), svf(0.3)];
+      let ph = 0;
+      put(bass, o + at * S16, len * S16, 0.42, 0, (i, t) => {
+        const x = i / (len * S16);
+        ph += inc(root + 12 - 5 * x * x);
+        const src = Math.tanh(5 * Math.sin(TAU * ph)) + 0.7 * saw(ph * 1.006);
+        const open = 260 + 1700 * Math.sin(Math.PI * Math.min(1, x * 1.15)) ** 2;
+        return Math.min(1, i / 80) * Math.min(1, (len * S16 - i) / 500) * Math.tanh(1.1 * f(src, open).lo + 0.5 * g(src, 900).band + 0.7 * Math.sin(Math.PI * ph)) * (1 - 0.1 * Math.exp(-t * 40));
+      });
+    }
+    wobble(bass, o + 8 * S16, 8 * S16, root + (bar % 4 === 3 ? 3 : 0), bar % 2 ? 24 : 16, 0.4);
+    for (const at of [3, 9, 14]) organ(music, o + at * S16, S16 * 1.1, CHORDS[bar >> 1]!.slice(1, 4).map((m) => m + 12), 0.06);
+  }
+  // The MC: short words thrown on the off-beats, tightening into the turnaround.
+  for (let bar = 0; bar < BARS; bar++) for (const [at, len, m, v] of bar % 2 ? [[10, 1.5, 70, "e"], [13, 2, 68, "a"]] as const : [[2, 1.5, 68, "o"], [4, 1.5, 68, "o"], [6, 2.5, 72, "a"]] as const) sing(vocals, bar * BAR + at * S16, len * S16 * 0.9, m, v, 1.25, at % 4 ? 0.3 : -0.3);
+  echo(vocals, S16 * 3, 0.35, 0.3);
+  echo(music, S16 * 3, 0.5, 0.5);
+  return [drums, bass, music, vocals];
+}
+
+/** One stroke of a dhol: the bass skin (a stick that dives) and the treble one (a dry crack). */
+function dhol(s: Stem, at: number, low: number, high: number, n: () => number) {
+  if (low) boom(s, at, S16 * 2.6, 47, 34, 0.55 * low, 22);
+  if (!high) return;
+  const f = svf(0.22);
+  put(s, at, 5200, 0.5 * high, 0.25, (_, t) => (f(n(), 1450).band * 0.9 + 0.5 * Math.sin(TAU * 430 * t)) * Math.exp(-t * 46));
+}
+/** The chaal: "dha na na na, na dha dha na", swung. Each stroke: [eighth, bass skin, treble skin]. */
+const CHAAL = [[0, 1, 1], [1, 0, 0.55], [2, 0, 0.8], [3, 0, 0.5], [4, 0, 0.9], [5, 0.85, 0.6], [6, 1, 0.9], [7, 0, 0.55]] as const;
+const LILT = S16 * 0.42;
+/** A tumbi: one steel string, plucked hard and high. */
+function tumbi(s: Stem, at: number, midi: number, g: number) {
+  const f = svf(0.14);
+  const w = hz(midi);
+  put(s, at, 5600, g, -0.2, (i, t) => Math.min(1, i / 12) * Math.exp(-t * 17) * (f(saw(w * t) + 0.5 * saw(w * 2.004 * t), 2600 + 2400 * Math.exp(-t * 50)).lo + 0.4 * f(0, 2600).band));
+}
+
+/** Bhangra, deck A: the dhol leads, the tumbi never stops, everyone shouts. */
+function bhangraA(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(1947);
+  const riff = [77, 77, 80, 77, 79, 77, 75, 77, 72, 75, 77, 75, 79, 77, 75, 72];
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    for (const [e, lo, hi] of CHAAL) dhol(drums, o + e * 2 * S16 + (e % 2 ? LILT : 0), lo, hi, n);
+    // A roll of treble strokes turns every fourth bar over.
+    if (bar % 4 === 3) for (let q = 0; q < 8; q++) dhol(drums, o + (12 + q / 2) * S16, 0, 0.35 + q * 0.07, n);
+    for (let b = 0; b < 4; b++) {
+      kick(drums, o + b * BEAT, 0.6);
+      hat(drums, o + (b + 0.5) * BEAT + LILT, 0.32, 22, -0.3, n);
+      if (b % 2) clap(drums, o + b * BEAT, 0.3, n);
+    }
+    const root = ROOTS[bar >> 1]! + 12;
+    for (const [at, len, up] of [[0, 3, 0], [5, 2, 0], [6, 3, 0], [10, 2, 7], [12, 3, bar % 2 ? 10 : 0]] as const) boom(bass, o + at * S16, len * S16, root + up, root + up, 0.4);
+    for (let q = 0; q < 16; q++) if (bar % 2 || q < 12 || q % 2 === 0) tumbi(music, o + q * S16 + (q % 4 === 3 ? LILT * 0.6 : 0), riff[(q + (bar % 4 === 2 ? 4 : 0)) % 16]!, q % 4 ? 0.2 : 0.3);
+    if (bar % 2 === 0) pad(music, bar, 0.022);
+  }
+  const line: [number, number, number, string][] = [[0, 3, 72, "a"], [3, 3, 75, "a"], [6, 5, 77, "e"], [16, 3, 75, "o"], [19, 3, 72, "a"], [22, 6, 70, "a"], [64, 3, 77, "a"], [67, 3, 79, "e"], [70, 6, 77, "a"], [80, 3, 75, "a"], [83, 3, 72, "o"], [86, 7, 72, "a"]];
+  for (const [at, len, m, v] of line) sing(vocals, at * S16, len * S16, m, v, 0.95);
+  // "Hoi!" from the whole room.
+  for (const bar of [2, 3, 6, 7]) for (const at of [4, 12]) for (const m of [60, 63, 67]) sing(vocals, bar * BAR + at * S16, S16 * 1.3, m, "o", 0.55, (m - 63) / 6);
+  echo(music, S16 * 3, 0.3, 0.22);
+  return [drums, bass, music, vocals];
+}
+
+/** Bhangra, deck B: desi bass. Half-time 808s under dhol fills and a flute that slides. */
+function bhangraB(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(1984);
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    for (const at of bar % 2 ? [0, 5, 10] : [0, 10]) kick(drums, o + at * S16, 0.9);
+    clap(drums, o + 8 * S16, 0.6, n);
+    snare(drums, o + 8 * S16, 0.35, n, 185, 15);
+    for (const [e, lo, hi] of CHAAL) if (e % 4 !== 0) dhol(drums, o + e * 2 * S16 + (e % 2 ? LILT : 0), bar % 2 ? lo * 0.6 : 0, hi * 0.65, n);
+    for (let q = 0; q < 16; q += 2) hat(drums, o + q * S16, 0.17, 45, 0.3, n);
+    if (bar % 2) for (let k = 0; k < 6; k++) hat(drums, o + 12 * S16 + (k * 4 * S16) / 6, 0.15, 70, -0.3, n);
+    const root = ROOTS[bar >> 1]! + 12;
+    boom(bass, o, 5 * S16, root + 12, root, 0.5);
+    boom(bass, o + 5 * S16, 4 * S16, root, root, 0.42);
+    boom(bass, o + 10 * S16, 6 * S16, root + 7, root + (bar % 2 ? 3 : 0), 0.48);
+  }
+  // The flute: breath, a scoop up into each note, and a slow shake on the long ones.
+  const tune: [number, number, number][] = [[0, 6, 77], [6, 2, 79], [8, 6, 80], [14, 2, 79], [16, 10, 77], [28, 4, 75], [32, 6, 72], [38, 2, 75], [40, 10, 77], [56, 6, 75], [64, 6, 80], [70, 2, 82], [72, 6, 84], [78, 2, 82], [80, 12, 79], [96, 6, 77], [102, 2, 75], [104, 14, 72]];
+  for (const [at, len, m] of tune) {
+    const f = svf(0.3);
+    let ph = 0;
+    put(music, at * S16, len * S16, 0.2, 0.15, (i, t) => {
+      ph += inc(m - 1.4 * Math.exp(-t * 22) + 0.16 * Math.sin(TAU * 5.4 * t) * Math.min(1, t * 3));
+      return Math.min(1, i / 700) * Math.min(1, (len * S16 - i) / 1400) * (Math.sin(TAU * ph) + 0.28 * Math.sin(TAU * 2 * ph) + 0.12 * Math.sin(TAU * 3 * ph) + 0.22 * f(n(), hz(m) * 2).band);
+    });
+  }
+  for (let bar = 0; bar < BARS; bar += 2) pad(music, bar, 0.03);
+  for (const bar of [1, 3, 5, 7]) for (const [at, m, v] of [[8, 68, "a"], [10, 68, "a"], [12, 70, "e"]] as const) sing(vocals, bar * BAR + at * S16, S16 * 1.5, m, v, 1.3, at === 10 ? 0.4 : -0.2);
+  sing(vocals, 4 * BAR, 12 * S16, 72, "a", 0.8);
+  echo(music, S16 * 6, 0.4, 0.3);
+  echo(vocals, S16 * 3, 0.35, 0.35);
+  return [drums, bass, music, vocals];
+}
+
+/** Rave, deck A: the hands-in-the-air one. Supersaws, a donk on every off-beat, a chorus. */
+function raveA(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(1992);
+  for (let b = 0; b < BARS * 4; b++) {
+    kick(drums, b * BEAT, 1);
+    hat(drums, (b + 0.5) * BEAT, 0.34, 10, 0.15, n);
+    for (const q of [1, 3]) hat(drums, b * BEAT + q * S16, 0.08, 66, q === 1 ? -0.45 : 0.45, n);
+    if (b % 2) clap(drums, b * BEAT, 0.5, n);
+    const root = ROOTS[(b >> 3) % 4]! + 12;
+    for (const q of [2, 3]) {
+      const f = svf(0.3);
+      const w = hz(root + (q === 3 && b % 4 === 3 ? 12 : 0));
+      put(bass, b * BEAT + q * S16, S16 * 0.95, q === 2 ? 0.55 : 0.4, 0, (i, t) => Math.min(1, i / 40) * Math.min(1, (S16 * 0.95 - i) / 400) * (Math.sin(TAU * w * t) + 0.5 * f(saw(w * t), 200 + 2200 * Math.exp(-t * 30)).lo));
+    }
+  }
+  // The anthem: chords in the rhythm everyone knows, opening up bar by bar.
+  for (let bar = 0; bar < BARS; bar++) {
+    const chord = CHORDS[bar >> 1]!;
+    for (const [at, len] of [[0, 3], [3, 3], [6, 2], [8, 3], [11, 3], [14, 2]] as const) {
+      for (const [k, m] of [chord[1]!, chord[2]!, chord[4]!].entries()) {
+        const top = m + 12 + (k === 2 && at === 11 ? 2 : 0);
+        for (const [cents, pan] of [[-14, -0.8], [-5, -0.3], [0, 0], [6, 0.35], [15, 0.8]] as const) {
+          const f = svf(0.6);
+          const w = hz(top + cents / 100);
+          put(music, bar * BAR + at * S16, len * S16, 0.062, pan, (i, t) => Math.min(1, i / 60) * Math.min(1, (len * S16 - i) / 500) * (0.55 + 0.45 * Math.exp(-t * 6)) * f(saw(w * t + k * 0.31 + pan), 1400 + 650 * bar + 2600 * Math.exp(-t * 10)).lo);
+        }
+      }
+    }
+  }
+  const line: [number, number, number, string][] = [[0, 6, 72, "o"], [6, 5, 75, "o"], [12, 4, 72, "a"], [16, 12, 77, "o"], [32, 6, 72, "o"], [38, 5, 75, "o"], [44, 4, 79, "a"], [48, 12, 75, "a"], [64, 6, 80, "o"], [70, 5, 79, "o"], [76, 4, 75, "a"], [80, 12, 77, "o"], [96, 6, 75, "e"], [102, 5, 72, "o"], [108, 16, 72, "a"]];
+  for (const [at, len, m, v] of line) for (const [up, pan, g] of [[0, 0, 0.7], [-12, -0.5, 0.35], [0.12, 0.5, 0.35]] as const) sing(vocals, at * S16, len * S16, m + up, v, g, pan);
+  echo(vocals, S16 * 6, 0.4, 0.35);
+  pump(bass, 0.6);
+  pump(music, 0.8);
+  return [drums, bass, music, vocals];
+}
+
+/** Rave, deck B: breaks and a hoover, 1992 in a field. */
+function raveB(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(303303);
+  breakbeat(drums, n, [[3, 0.14], [7, 0.2], [9, 0.16], [15, 0.2]], 1.6);
+  for (let b = 0; b < BARS * 4; b++) kick(drums, b * BEAT, 0.55);
+  for (let bar = 0; bar < BARS; bar++) {
+    const o = bar * BAR;
+    const root = ROOTS[bar >> 1]! + 12;
+    for (const [at, len] of [[0, 2], [3, 2], [6, 2], [10, 2], [13, 2]] as const) boom(bass, o + at * S16, len * S16, root + 12, root, 0.42, 30);
+    // The hoover: a fat detuned saw that falls into its note.
+    for (const [at, len, up] of bar % 2 ? [[0, 3, 0], [3, 3, 3], [6, 6, -2]] as const : [[0, 10, 0]] as const) {
+      for (const [d, pan] of [[-0.18, -0.6], [0, 0], [0.18, 0.6], [-12, 0]] as const) {
+        let ph = pan;
+        put(music, o + at * S16, len * S16, 0.1, pan, (i, t) => {
+          ph += inc(root + 24 + up + d + 9 * Math.exp(-t * 16) + 0.25 * Math.sin(TAU * 6 * t));
+          return Math.min(1, i / 80) * Math.min(1, (len * S16 - i) / 900) * (saw(ph) + 0.6 * Math.sign(Math.sin(TAU * ph) - 0.6 * Math.sin(TAU * 0.7 * t)));
+        });
+      }
+    }
+    for (const at of [2, 5, 8, 11, 14]) if (bar > 3) organ(music, o + at * S16, S16 * 1.2, CHORDS[bar >> 1]!.slice(1).map((m) => m + 12), 0.05);
+  }
+  for (const bar of [1, 3, 5]) for (const q of [8, 10, 12]) sing(vocals, bar * BAR + q * S16, S16 * 1.6, q === 12 ? 79 : 77, q === 12 ? "a" : "i", 1.15, q === 10 ? 0.4 : -0.4);
+  for (let q = 0; q < 12; q++) sing(vocals, 7 * BAR + (4 + q) * S16, S16 * 0.8, 72 + (q >> 1), "a", 1.1, q % 2 ? 0.4 : -0.4);
+  echo(vocals, S16 * 3, 0.45, 0.45);
+  echo(music, S16 * 3, 0.3, 0.2);
+  pump(music, 0.5);
+  return [drums, bass, music, vocals];
+}
+
+/** What every song gets on its way to the cutting desk: a room, a lift into each half, one level. */
+function master(stems: Stem[], i: number): Stem[] {
+  const [drums, , music, vocals] = stems as [Stem, Stem, Stem, Stem];
+  const n = noise(5150 + i);
+  room(music, 0.2);
+  room(vocals, 0.32, 0.84);
+  // The band's balance, measured against the drums: a voice never on top of
+  // them, a tune never lost under them.
+  const rms = (s: Stem) => {
+    let e = 0;
+    for (let k = 0; k < LEN; k += 7) e += s.l[k]! ** 2 + s.r[k]! ** 2;
+    return Math.sqrt(e) || 1;
+  };
+  const level = (s: Stem, lo: number, hi: number) => {
+    const r = rms(s) / rms(drums);
+    const g = Math.min(hi, Math.max(lo, r)) / r;
+    for (const c of [s.l, s.r]) for (let k = 0; k < LEN; k++) c[k]! *= g;
+  };
+  level(music, 0.3, 0.45);
+  level(vocals, 0.3, 0.52);
+  crash(drums, 0, 0.16, n);
+  crash(drums, 4 * BAR, 0.1, n);
+  riser(music, 4 * BAR, 4, 0.1, n);
+  riser(music, LEN, 8, 0.16, n);
+  let sum = 0;
+  for (let k = 0; k < LEN; k += 7) sum += stems.reduce((a, s) => a + s.l[k]! + s.r[k]!, 0) ** 2;
+  // Matching loudness, so a new crate doesn't jump out of the speakers.
+  const g = 0.5 / Math.sqrt(sum / (LEN / 7));
+  for (const s of stems) for (const c of [s.l, s.r]) for (let k = 0; k < LEN; k++) c[k]! *= g;
+  return stems;
+}
+
 const SONGS: [() => Stem[], () => Stem[]][] = [
   [houseA, houseB],
   [technoA, technoB],
   [garageA, garageB],
   [halfA, halfB],
+  [dnbA, dnbB],
+  [bhangraA, bhangraB],
+  [raveA, raveB],
 ];
 
 /** Every crate, in CRATE_LIST's order. */
@@ -258,8 +503,9 @@ export const CRATES = CRATE_LIST.map((c, i) => ({ ...c, songs: SONGS[i]! }));
 
 /** Both songs of a crate, with their grooves. */
 export function compose(crate = 0): [Song, Song] {
-  return SONGS[crate]!.map((f) => {
-    const stems = f();
+  cutAt(CRATE_LIST[crate]!.rpm / (100 / 3));
+  return SONGS[crate]!.map((f, i) => {
+    const stems = master(f(), i);
     return { stems, env: envelope(stems) };
   }) as [Song, Song];
 }
@@ -268,5 +514,3 @@ export function compose(crate = 0): [Song, Song] {
 export function grooves(crate: number): [Uint8Array, Uint8Array] {
   return compose(crate).map((s) => s.env) as [Uint8Array, Uint8Array];
 }
-
-

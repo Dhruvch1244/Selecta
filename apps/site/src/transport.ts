@@ -10,6 +10,8 @@ export class Transport {
   /** Playback position in bars, 0..8. */
   pos = 0;
   rate = 1;
+  /** The platter's own speed: 1 at 33⅓ rpm, 1.35 at 45. Moves and hands work in turns of it. */
+  speed = 1;
   /** Deck B's lateness in beats. */
   offset = 0;
   sound = false;
@@ -18,6 +20,7 @@ export class Transport {
   private slew = 0.002;
   private loop: { at: number; len: number } | null = null;
   private ctx: AudioContext | null = null;
+  private delay: DelayNode | null = null;
   private node: AudioWorkletNode | null = null;
   private filter: BiquadFilterNode | null = null;
   private send: GainNode | null = null;
@@ -25,6 +28,7 @@ export class Transport {
   private heard: { pos: number; rate: number; t: number } | null = null;
   private sent = "";
   songs: [Song, Song] | null = null;
+  private cued: [Song, Song] | null = null;
   /** Synthesises the songs when the sound is first turned on (set by the page). */
   load: (() => Promise<[Song, Song]>) | null = null;
 
@@ -42,7 +46,8 @@ export class Transport {
       node.port.onmessage = (e) => (this.heard = e.data);
       this.filter = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 20000, Q: 1 });
       this.send = new GainNode(ctx, { gain: 0 });
-      const delay = new DelayNode(ctx, { delayTime: (0.75 * BAR) / 4 / RATE });
+      const delay = new DelayNode(ctx, { delayTime: (0.75 * BAR) / 4 / RATE / this.speed });
+      this.delay = delay;
       const back = new GainNode(ctx, { gain: 0.62 });
       this.master = new GainNode(ctx, { gain: 0 });
       const glue = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 4, attack: 0.004, release: 0.16 });
@@ -70,16 +75,28 @@ export class Transport {
     }
   }
 
+  /** Hands the audio thread the next crate early: copying ~40 MB at the drop itself was a hitch. */
+  cueSongs(songs: [Song, Song]) {
+    this.cued = songs;
+    this.node?.port.postMessage({ cue: songs.flatMap((s) => s.stems) });
+  }
   /** Another crate: the decks keep their place, the new songs fade in under the needle. */
   setSongs(songs: [Song, Song]) {
     this.songs = songs;
-    this.node?.port.postMessage({ stems: songs.flatMap((s) => s.stems) });
+    this.node?.port.postMessage(this.cued === songs ? { use: true } : { stems: songs.flatMap((s) => s.stems) });
+    this.cued = null;
   }
 
   setRate(rate: number, slew = 0.002) {
     this.goal = rate;
     this.slew = slew;
-    this.node?.port.postMessage({ rate, slew });
+    this.node?.port.postMessage({ rate: rate * this.speed, slew });
+  }
+  /** 33⅓ or 45: the record under the needle was cut for another speed. */
+  setSpeed(speed: number, slew = 0.05) {
+    this.speed = speed;
+    this.setRate(1, slew);
+    if (this.ctx) this.delay?.delayTime.setTargetAtTime((0.75 * BAR) / 4 / RATE / speed, this.ctx.currentTime, 0.02);
   }
   jump(bar: number) {
     this.pos = ((bar % BARS) + BARS) % BARS;
@@ -122,7 +139,7 @@ export class Transport {
       return;
     }
     // The worklet's one-pole slew, over a frame's worth of samples.
-    this.rate += (this.goal - this.rate) * (1 - (1 - this.slew) ** (dt * RATE));
+    this.rate += (this.goal * this.speed - this.rate) * (1 - (1 - this.slew) ** (dt * RATE));
     let p = this.pos + (this.rate * dt * RATE) / BAR;
     if (this.loop) {
       const d = p - this.loop.at;

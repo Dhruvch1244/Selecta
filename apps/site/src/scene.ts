@@ -125,7 +125,7 @@ function grooves(cols: number): THREE.InstancedBufferGeometry {
   return g;
 }
 
-function label(): THREE.CanvasTexture {
+function label(rpm: number): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = 512;
   const x = c.getContext("2d")!;
@@ -151,7 +151,7 @@ function label(): THREE.CanvasTexture {
   x.font = "64px 'Bebas Neue'";
   x.fillText("SELECTA", 256, 184);
   x.font = "20px 'Space Mono'";
-  x.fillText("133⅓ BPM · 33⅓ RPM", 256, 362);
+  x.fillText(rpm > 40 ? "180 BPM · 45 RPM" : "133⅓ BPM · 33⅓ RPM", 256, 362);
   x.fillStyle = "#09070e";
   x.beginPath();
   x.arc(256, 256, 10, 0, Math.PI * 2);
@@ -240,7 +240,7 @@ export class Scene {
       this.bodies.push(m);
       this.scene.add(m);
     }
-    this.hub = new THREE.Mesh(new THREE.CircleGeometry(HUB - 0.09, 72).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: label(), transparent: true, toneMapped: false }));
+    this.hub = new THREE.Mesh(new THREE.CircleGeometry(HUB - 0.09, 72).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: label(33), transparent: true, toneMapped: false }));
     this.hub.renderOrder = 1;
     this.scene.add(this.hub);
 
@@ -279,6 +279,12 @@ export class Scene {
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.resize();
+  }
+
+  /** The label says what the platter is turning at. */
+  setRpm(rpm: number) {
+    this.hub.material.map?.dispose();
+    this.hub.material.map = label(rpm);
   }
 
   /** Another crate's grooves. */

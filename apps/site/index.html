@@ -41,7 +41,7 @@
       <p class="lede">An AI DJ for <b>the music you own</b>. Type what you're in the mood for. It picks the songs, lines up the beats and mixes them live.</p>
       <div class="row">
         <a class="btn" id="dl" href="https://github.com/Dhruvch1244/Selecta/releases/latest">Download Selecta</a>
-        <button class="btn ghost" data-sound type="button">Play this record</button>
+        <button class="btn ghost" data-sound type="button">Hear it mix</button>
       </div>
     </div>
     <p class="hint" data-hint>Drag the record to scratch it</p>
@@ -79,8 +79,8 @@
 
   <section class="moves" id="moves" data-scene="moves">
     <div class="copy wide">
-      <h2>Seventeen ways <span class="out">to change song.</span></h2>
-      <p>Selecta picks the move that fits the moment in both songs. Eight of them are wired to this record. Hit one, or use keys 1 to 8, and change the crate at the bottom to play them in house, techno, garage or half-time.</p>
+      <h2>Twenty ways <span class="out">to change song.</span></h2>
+      <p>Selecta picks the move that fits the moment in both songs. Ten of them are wired to this record. Hit one, or use the number keys. Switch up takes it from house at 33 to drum &amp; bass at 45.</p>
       <div class="pads" id="pads"></div>
       <p class="note" id="what" aria-live="polite">&nbsp;</p>
     </div>
@@ -89,11 +89,11 @@
   <section class="app" id="app" data-scene="app">
     <div class="copy full">
       <h2>The whole booth, <span class="out">on your desk.</span></h2>
-      <figure><div class="tilt"><img src="/app.webp" width="1850" height="1150" loading="lazy" alt="Selecta mixing a drum and bass set: set timeline, four decks with waveforms, effects, and a mixer"></div></figure>
+      <figure><div class="tilt"><img src="/app.webp" width="1480" height="920" loading="lazy" alt="Selecta mid-mix: the set along the top, two songs' waveforms meeting at one line, a platter and pads either side of the mixer, and the effects below"></div></figure>
       <dl>
-        <div><dt>Take over any time</dt><dd>Four decks, a mixer, loops, hot cues and live effects. It's a DJ app first.</dd></div>
+        <div><dt>Shout at the DJ</dt><dd>Drop now, pull up, stay on this one. Or type a new direction and the rest of the set changes.</dd></div>
         <div><dt>Bring your own brain</dt><dd>With the Claude CLI, Claude picks and orders your songs. Without it, the built-in rules do.</dd></div>
-        <div><dt>Start from a playlist</dt><dd>Connect your own Spotify app key and a playlist becomes a set, played from the songs you have as files.</dd></div>
+        <div><dt>Take over any time</dt><dd>Four decks, a mixer, loops, hot cues, stems and 51 effects that land on the beat.</dd></div>
         <div><dt>Keep the night</dt><dd>Record a set as a WAV with its tracklist, or open the full-screen stage view for the room.</dd></div>
       </dl>
     </div>
@@ -122,9 +122,11 @@
 
 <aside class="booth" aria-label="This page's decks">
   <button type="button" class="play" data-sound aria-pressed="false" aria-label="Sound"><i aria-hidden="true"></i><span>Sound off</span></button>
+  <button type="button" class="play auto" id="auto" aria-pressed="false" title="The page mixes its own set: a move every few bars, a new style every third">Auto-mix</button>
   <div class="crates" role="group" aria-label="Crate: the record's style" id="crates"></div>
-  <div class="read tempo"><span>Tempo</span><b>133.33</b></div>
-  <div class="read"><span>Bar</span><b id="bar">1.1</b></div>
+  <div class="read song"><span>Playing</span><b id="song">Warm Rolling</b></div>
+  <div class="read tempo"><span>BPM</span><b id="tempo">133.33</b></div>
+  <div class="read bar"><span>Bar</span><b id="bar">1.1</b></div>
   <div class="fade" aria-hidden="true"><span>A</span><div><i id="cross"></i></div><span>B</span></div>
 </aside>
 <script type="module" src="/src/main.ts"></script>

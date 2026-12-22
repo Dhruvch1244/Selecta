@@ -116,7 +116,7 @@ function mixFor(s: ReturnType<typeof readScroll>) {
 
 // ---------- page furniture ----------
 
-const LABELS: Record<string, string> = { start: "opens", bassswap: "bass swap", double_drop: "double drop", echo_out: "echo out", chop_in: "chop in", roll_in: "roll in", tape_stop: "tape stop", loop_roll: "loop roll" };
+const LABELS: Record<string, string> = { switch_up: "switch up", drum_swap: "drum swap", start: "opens", bassswap: "bass swap", double_drop: "double drop", echo_out: "echo out", chop_in: "chop in", roll_in: "roll in", tape_stop: "tape stop", loop_roll: "loop roll" };
 function showSet(i: number) {
   const s = SETS[i]!;
   document.querySelectorAll("#prompts button").forEach((b, k) => b.setAttribute("aria-pressed", String(k === i)));
@@ -173,33 +173,13 @@ showSet(0);
   $("#layers").append(b);
 });
 
-const pads = MOVES.map((m, i) => {
-  const b = document.createElement("button");
-  b.type = "button";
-  const k = document.createElement("kbd");
-  k.textContent = String(i + 1);
-  b.append(k, m.name);
-  b.onclick = () => hit(i);
-  $("#pads").append(b);
-  return b;
-});
-function hit(i: number) {
-  performer.play(booth, i);
-  $("#what").textContent = MOVES[i]!.what;
-}
-addEventListener("keydown", (e) => {
-  const i = Number(e.key) - 1;
-  if (here !== "moves" || e.ctrlKey || e.metaKey || e.altKey || !MOVES[i]) return;
-  hit(i);
-});
-
 const soundButtons = document.querySelectorAll<HTMLButtonElement>("[data-sound]");
 const showSound = (state: "on" | "off" | "loading") => {
   const main = $<HTMLButtonElement>(".booth .play");
   main.setAttribute("aria-pressed", String(state === "on"));
   main.setAttribute("aria-busy", String(state === "loading"));
   main.querySelector("span")!.textContent = { on: "Sound on", off: "Sound off", loading: "Loading" }[state];
-  $(".hero [data-sound]").textContent = state === "on" ? "Stop the record" : state === "loading" ? "Pressing the record…" : "Play this record";
+  $(".hero [data-sound]").textContent = state === "on" ? "Stop the music" : state === "loading" ? "Pressing the record…" : "Hear it mix";
 };
 async function toggleSound() {
   const turningOn = !transport.sound;
@@ -211,7 +191,11 @@ async function toggleSound() {
   }
   showSound(transport.sound ? "on" : "off");
 }
-soundButtons.forEach((b) => (b.onclick = () => void toggleSound()));
+soundButtons.forEach((b) => (b.onclick = () => {
+  // The hero's button starts the whole show; the booth's is just the sound.
+  if (b.closest(".hero")) setAuto(!transport.sound);
+  void toggleSound();
+}));
 
 // ---------- crates: the same record in other styles ----------
 
@@ -222,14 +206,18 @@ const GROOVES: (() => Promise<{ default: [string, string] }>)[] = [
   () => import("virtual:grooves/1"),
   () => import("virtual:grooves/2"),
   () => import("virtual:grooves/3"),
+  () => import("virtual:grooves/4"),
+  () => import("virtual:grooves/5"),
+  () => import("virtual:grooves/6"),
 ];
 const unpack = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const groovesOf = async (c: number) => (await GROOVES[c]!()).default.map(unpack) as [Uint8Array, Uint8Array];
+const speedOf = (c: number) => CRATES[c]!.rpm / (100 / 3);
 let crate = 0;
 let asked = 0;
 
 /**
- * One crate's songs, synthesised in a worker (about a second on a desktop).
+ * One crate's songs, synthesised in a worker (a second or two on a desktop).
  * Asking for another crate stops the one still being made: two at once
  * on a phone took twice as long for the one that was wanted.
  */
@@ -270,30 +258,126 @@ const crateButtons = CRATES.map((c, i) => {
   return b;
 });
 let sceneRef: Scene | null = null;
+
+/** A crate ready to go on: its picture, and its songs if anyone is listening. */
+interface Pulled {
+  i: number;
+  grooves: [Uint8Array, Uint8Array];
+  songs: [Song, Song] | null;
+}
+let pulled: Pulled | null = null;
+let pulling = false;
+function pull(i: number): Promise<Pulled | null> {
+  if (pulled?.i === i && (pulled.songs || !transport.sound)) return Promise.resolve(pulled);
+  const ticket = ++asked;
+  crateButtons[i]!.setAttribute("aria-busy", "true");
+  const job = (async () => {
+    try {
+      const [grooves, songs] = await Promise.all([groovesOf(i), transport.sound ? synth(i) : null]);
+      if (ticket !== asked) return null;
+      if (songs) transport.cueSongs(songs);
+      return (pulled = { i, grooves, songs });
+    } catch {
+      return null; // Replaced by a newer pick (or the worker failed: the old crate plays on).
+    } finally {
+      crateButtons[i]!.removeAttribute("aria-busy");
+      if (ticket === asked) pulling = false;
+    }
+  })();
+  pulling = true;
+  return job;
+}
+/** The crate goes on the platter, which turns at the speed it was cut for. */
+function putOn(p: Pulled) {
+  crate = p.i;
+  pulled = null;
+  crateButtons.forEach((b, k) => b.setAttribute("aria-pressed", String(k === crate)));
+  crateButtons[crate]!.scrollIntoView({ block: "nearest", inline: "nearest" });
+  sceneRef?.setGrooves(p.grooves);
+  sceneRef?.setRpm(CRATES[crate]!.rpm);
+  transport.setSpeed(speedOf(crate));
+  // Without sound only the picture changes; the songs are made when the sound comes on.
+  if (p.songs) transport.setSongs(p.songs);
+  else transport.songs = null;
+}
 async function pickCrate(i: number) {
   if (i === crate) return;
-  crate = i;
-  const ticket = ++asked;
-  crateButtons.forEach((b, k) => b.setAttribute("aria-pressed", String(k === i)));
+  const p = await pull(i);
+  if (!p) return;
   performer.stop(booth);
   booth.punch = 1;
-  const grooves = await groovesOf(i);
-  if (ticket !== asked) return;
-  sceneRef?.setGrooves(grooves);
-  // Without sound only the picture changes; the songs are made when the sound comes on.
-  if (!transport.sound) {
-    transport.songs = null;
-    return;
+  putOn(p);
+}
+
+// ---------- the moves, by hand or by themselves ----------
+
+const SWITCH = MOVES.findIndex((m) => m.name === "Switch up");
+const say = (t: string) => {
+  $("#what").textContent = t;
+};
+/** Where a switch-up goes: to the 45 and back, and round every style on the way. */
+const TOUR = [0, 4, 6, 5, 3, 1, 2];
+const nextCrate = () => TOUR[(TOUR.indexOf(crate) + 1) % TOUR.length]!;
+async function hit(i: number) {
+  if (i === SWITCH) {
+    const to = nextCrate();
+    say(`Pulling ${CRATES[to]!.name} from the crate…`);
+    const p = await pull(to);
+    if (!p) return;
+    booth.next = { ratio: speedOf(to) / speedOf(crate), put: () => putOn(p) };
   }
-  crateButtons[i]!.setAttribute("aria-busy", "true");
-  try {
-    const songs = await synth(i);
-    if (ticket === asked) transport.setSongs(songs);
-  } catch {
-    // Replaced by a newer pick (or the worker failed: the old crate plays on).
-  } finally {
-    crateButtons[i]!.removeAttribute("aria-busy");
-  }
+  performer.play(booth, i);
+  say(i === SWITCH ? `${MOVES[i]!.what} Next: ${CRATES[nextCrate()]!.name}.` : MOVES[i]!.what);
+}
+const pads = MOVES.map((m, i) => {
+  const b = document.createElement("button");
+  b.type = "button";
+  const k = document.createElement("kbd");
+  k.textContent = String((i + 1) % 10);
+  b.append(k, m.name);
+  b.onclick = () => {
+    setAuto(false);
+    void hit(i);
+  };
+  $("#pads").append(b);
+  return b;
+});
+addEventListener("keydown", (e) => {
+  const i = (Number(e.key) + 9) % 10;
+  if (here !== "moves" || !/^\d$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey || !MOVES[i]) return;
+  setAuto(false);
+  void hit(i);
+});
+
+/** The page plays its own set: a move every eight bars, a new style every third. */
+let auto = false;
+let rested = 0;
+let turn = 0;
+const PROGRAMME = ["Chop in", "Double drop", "Switch up", "Drum swap", "Trade", "Switch up", "Melt", "Rewind", "Switch up"].map((n) => MOVES.findIndex((m) => m.name === n));
+const autoButton = $<HTMLButtonElement>("#auto");
+function setAuto(on: boolean) {
+  auto = on;
+  rested = 0;
+  autoButton.setAttribute("aria-pressed", String(on));
+}
+autoButton.onclick = () => {
+  setAuto(!auto);
+  if (auto && !transport.sound) void toggleSound();
+};
+function autopilot(dt: number) {
+  // The beats and layers sections run the decks themselves; a hand on the record has them too.
+  if (!auto || performer.active >= 0 || here === "grid" || here === "stems" || here === "get" || transport.rate < 0.5) return;
+  const before = Math.floor(transport.pos);
+  rested += (dt * transport.speed) / 1.8;
+  const i = PROGRAMME[turn % PROGRAMME.length]!;
+  // The next style is made while this one plays, so the drop never waits for it.
+  if (PROGRAMME.slice(turn % PROGRAMME.length).indexOf(SWITCH) < 2 && pulled?.i !== nextCrate() && !pulling && rested > 1) void pull(nextCrate());
+  // Moves start in the last beat before a bar, so they land on its one.
+  if (rested < 6 || (transport.pos * 4) % 4 < 3 || before % 2 === 0) return;
+  if (i === SWITCH && !pulled) return;
+  rested = 0;
+  turn++;
+  void hit(i);
 }
 
 // Link straight to the newest installers; the release page is the fallback.
@@ -344,7 +428,7 @@ function scratching(canvas: HTMLCanvasElement, scene: Scene) {
     let d = p.angle - held.angle;
     d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
     // One turn is one bar, 1.8 s: the hand's speed as a playback rate.
-    transport.setRate(clamp((d / (2 * Math.PI)) * (1.8 / dt), -9, 9), 0.01);
+    transport.setRate(clamp((d / (2 * Math.PI)) * (1.8 / dt), -9, 9) / transport.speed, 0.01);
     held = { angle: p.angle, t: e.timeStamp };
     clearTimeout(let_go);
     let_go = window.setTimeout(() => held && transport.setRate(0, 0.01), 60);
@@ -374,6 +458,7 @@ async function start() {
     // No WebGL: the page, the pads and the sound all work without the picture.
     document.documentElement.classList.add("still");
   }
+  scene?.setRpm(CRATES[crate]!.rpm);
   let crossW = cross.parentElement!.clientWidth;
   addEventListener("resize", () => {
     scene?.resize();
@@ -382,6 +467,8 @@ async function start() {
   addEventListener("pointermove", (e) => e.pointerType === "mouse" && scene?.pointer(e.clientX, e.clientY), { passive: true });
 
   const bar = $("#bar");
+  const tempo = $("#tempo");
+  const song = $("#song");
   const late = $("#late");
   const lateText = late.querySelector("b")!;
   const tilt = $(".tilt");
@@ -397,7 +484,8 @@ async function start() {
     last = now;
     const s = readScroll();
     mixFor(s);
-    performer.advance(dt);
+    autopilot(dt);
+    performer.advance(dt, transport.speed);
     transport.setGains([...booth.stems[0].map((g) => g * booth.deck[0]), ...booth.stems[1].map((g) => g * booth.deck[1])]);
     // Someone who asked for less motion gets a still record, until they play it.
     if (!calm.matches || transport.sound || performer.active >= 0) transport.advance(dt);
@@ -411,7 +499,9 @@ async function start() {
     xf += (to - xf) * (1 - Math.exp(-dt * 12));
     const x = `translateX(${(xf * crossW).toFixed(1)}px)`;
     if (x !== shownX) cross.style.transform = shownX = x;
-    const ms = Math.round(transport.offset * 450);
+    const ms = Math.round((transport.offset * 450) / transport.speed);
+    text(tempo, ((400 / 3) * Math.abs(transport.rate)).toFixed(2));
+    text(song, CRATES[crate]!.titles[booth.lead]);
     text(lateText, ms ? `${ms} ms late` : "Locked");
     late.classList.toggle("locked", !ms);
     if (here === "app") {
