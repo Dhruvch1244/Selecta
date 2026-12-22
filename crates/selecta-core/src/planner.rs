@@ -2410,11 +2410,19 @@ mod tests {
         let mut it = intent::parse("crazy dnb mashup 20 min", &[]);
         it.chaos = 0.9;
         it.mashups = 0.9;
-        let unasked = plan(&it, &lib, &opts).unwrap();
-        assert!(
-            unasked.tracks.iter().flat_map(|t| &t.layers).all(|l| l.part == crate::layers::LayerPart::Vocal),
-            "a second song's bass and synths only when asked for"
-        );
+        // A wild set flips a bassline or two by itself (the engine cuts it up
+        // like a bootleg), never more; a calm one only when asked.
+        let riffs = |p: &SetPlan| p.tracks.iter().flat_map(|t| &t.layers).filter(|l| l.part == crate::layers::LayerPart::Riff).count();
+        let mut flipped = 0;
+        for seed in 1..8 {
+            let unasked = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            assert!(riffs(&unasked) <= 2, "unasked-for basslines: two a set at most, got {}", riffs(&unasked));
+            flipped += riffs(&unasked);
+        }
+        assert!(flipped > 0, "a crazy set should flip a bassline now and then");
+        let mut calm = it.clone();
+        (calm.chaos, calm.prompt) = (0.3, "dnb mashup 20 min".into());
+        assert_eq!(riffs(&plan(&calm, &lib, &opts).unwrap()), 0, "a calm set's basslines only when asked for");
         it.prompt = "crazy dnb bassline mashup 20 min".into();
         let p = plan(&it, &lib, &Options { seed: 3, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
         let total: usize = p.tracks.iter().map(|t| t.layers.len()).sum();

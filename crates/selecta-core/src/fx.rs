@@ -310,10 +310,11 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 None
             } else if chaos < 0.45 {
                 (rng.next_f64() < 0.45).then_some("roll_build:1")
-            } else if long && rng.next_f64() < chaos - 0.25 {
-                Some("roll_build:4")
             } else if rng.next_f64() < 0.55 {
-                Some(if rng.next_f64() < 0.6 { "roll_build:2" } else { "roll_build:1" })
+                // Two bars at most: a 4-bar roll replays one bar so long that
+                // the track sounded stopped. ("4" stays for saved plans; the
+                // engine plays it on and rolls its last two bars.)
+                Some(if rng.next_f64() < 0.35 + 0.4 * chaos { "roll_build:2" } else { "roll_build:1" })
             } else {
                 None
             };
@@ -478,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_loop_longer_the_wilder_the_set() {
+    fn builds_roll_longer_the_wilder_the_set_but_never_past_two_bars() {
         let a = grooving(analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0))));
         let rolls = |chaos: f64| -> Vec<String> {
             (1..60)
@@ -488,9 +489,10 @@ mod tests {
                 .collect()
         };
         let wild = rolls(0.9);
-        for id in ["roll_build:1", "roll_build:2", "roll_build:4"] {
+        for id in ["roll_build:1", "roll_build:2"] {
             assert!(wild.iter().any(|x| x == id), "{id} never placed at chaos 0.9: {wild:?}");
         }
+        assert!(!wild.iter().any(|x| x == "roll_build:4"), "a 4-bar roll sounds like the track stopped");
         assert!(rolls(0.35).iter().all(|x| x == "roll_build:1"));
         assert!(rolls(0.1).is_empty());
         // A drumless breakdown into the drop is never rolled: it would stutter a pad.
