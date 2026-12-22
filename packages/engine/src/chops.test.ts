@@ -24,7 +24,7 @@ describe("vocal chops", () => {
     const v = vocal([...hook.map((t): [number, number, number, number] => [t, 0.48, 250, 0.3]), [2.2, 0.12, 900, 0.3], [3.1, 0.2, 1500, 0.25], [6.4, 0.15, 500, 0.3], [11, 0.1, 2200, 0.3]]);
     const found = findHook(v, SR, 0, 16, BEAT);
     expect(found).not.toBeNull();
-    const d = Math.min(...hook.map((t) => Math.abs(found![0].at - t)));
+    const d = Math.min(...hook.map((t) => Math.abs(found![0]!.at - t)));
     expect(d).toBeLessThan(0.03);
   });
 
@@ -35,24 +35,63 @@ describe("vocal chops", () => {
   });
 
   it("every rhythm stays in its bars, never overlaps, and leaves room", () => {
-    for (const [style, bars] of [["call", 8], ["bounce", 8], ["call", 16], ["build", 8], ["build", 16], ["build", 32]] as const) {
-      const hits = pattern(style, bars);
-      let end = 0;
-      for (const h of hits) {
-        expect(h.at, `${style} ${bars}`).toBeGreaterThanOrEqual(end - 1e-9);
-        end = h.at + h.len;
+    for (let seed = 0; seed < 300; seed++) {
+      for (const [style, bars] of [["call", 8], ["bounce", 8], ["call", 16], ["build", 8], ["build", 16], ["build", 32]] as const) {
+        const hits = pattern(style, bars, seed);
+        let end = 0;
+        for (const h of hits) {
+          expect(h.at, `${style} ${bars} seed ${seed}`).toBeGreaterThanOrEqual(end - 1e-9);
+          end = h.at + h.len;
+        }
+        expect(end).toBeLessThanOrEqual(bars * 4 + 1e-9);
+        if (style !== "build") expect(hits.reduce((s, h) => s + h.len, 0)).toBeLessThan(bars * 4 * 0.75);
       }
-      expect(end).toBeLessThanOrEqual(bars * 4);
-      if (style !== "build") expect(hits.reduce((s, h) => s + h.len, 0)).toBeLessThan(bars * 4 * 0.75);
     }
   });
 
+  it("layers don't all play the same pattern", () => {
+    const key = (seed: number) => JSON.stringify(pattern("bounce", 8, seed));
+    const seen = new Set(Array.from({ length: 40 }, (_, i) => key(i * 7919)));
+    expect(seen.size).toBeGreaterThan(35);
+    // ...and a 16-bar layer doesn't say its first 8 bars twice.
+    const long = pattern("call", 16, 42);
+    const half = (from: number) => JSON.stringify(long.filter((h) => h.at >= from && h.at < from + 32).map((h) => ({ ...h, at: h.at - from })));
+    expect(half(0)).not.toBe(half(32));
+    // The same seed plays the same way (a set can be heard again).
+    expect(key(5)).toBe(key(5));
+  });
+
+  it("uses more than one word, and some bars go up an octave", () => {
+    let words = 0;
+    let octave = 0;
+    for (let seed = 0; seed < 50; seed++) {
+      const hits = pattern("bounce", 8, seed);
+      words += new Set(hits.map((h) => h.src)).size;
+      if (hits.some((h) => h.rate === 2)) octave++;
+    }
+    expect(words / 50).toBeGreaterThan(2);
+    expect(octave).toBeGreaterThan(10);
+  });
+
   it("a build tightens into silence right before the drop", () => {
-    const hits = pattern("build", 16);
+    for (let seed = 0; seed < 20; seed++) {
+    const hits = pattern("build", 16, seed);
     const last = hits.at(-1)!;
     expect(last.len).toBe(0.125);
     expect(last.at + last.len).toBeCloseTo(16 * 4 - 0.5);
     expect(hits.filter((h) => h.at >= 48 && h.at < 52).every((h) => h.len === 1)).toBe(true);
+    }
+  });
+
+  it("plays a word an octave up at the same length", () => {
+    const tone = Float32Array.from({ length: 8 * SR }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 220 * i) / SR));
+    const src = { numberOfChannels: 1, sampleRate: SR, length: tone.length, getChannelData: () => tone };
+    const [o] = renderChops(src, [{ at: 1, score: 1 }], [{ at: 0, len: 1, src: 0, rate: 2 }], BEAT, 1);
+    // Zero crossings in the middle of the hit: twice the source's 220 Hz.
+    const seg = o!.subarray(Math.round(0.05 * SR), Math.round(0.45 * SR));
+    let z = 0;
+    for (let i = 1; i < seg.length; i++) if (seg[i - 1]! < 0 !== seg[i]! < 0) z++;
+    expect(z / 2 / (seg.length / SR)).toBeCloseTo(440, -1);
   });
 
   it("renders hits on the beat with silent gaps and no clicks", () => {

@@ -23,6 +23,17 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("blend and bass swap: one set of hats at a time, and the incoming's top is back by the swap", () => {
+    for (const [kind, swapAt] of [["blend", 56], ["bassswap", 60], ["bassswap", 48]] as const) {
+      const s = scheduleTransition(tr({ kind, swapAt }), barTime, barSec);
+      const highs = s.moves.filter((m) => m.side === "in" && m.target === "high").sort((a, b) => a.at - b.at);
+      expect(highs[0]!.value).toBeLessThan(-6);
+      expect(highs.at(-1)!.value).toBe(0);
+      expect(highs.at(-1)!.until!).toBeGreaterThanOrEqual(barTime(swapAt) - 1e-9);
+      expect(highs.at(-1)!.until!).toBeLessThanOrEqual(barTime(64) + 1e-9);
+    }
+  });
+
   it("bass swap and double drop swap the low end exactly on the swap downbeat", () => {
     for (const kind of ["bassswap", "double_drop"] as const) {
       const s = scheduleTransition(tr({ kind, swapAt: 60 }), barTime, barSec);
@@ -53,22 +64,22 @@ describe("scheduleTransition", () => {
   });
 
   it("trade and chop in: exactly one deck is up at any moment, and the incoming keeps it", () => {
-    for (const kind of ["trade", "chop_in"] as const) {
-      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
+    for (const [kind, from] of [48, 56, 64, 72, 80, 88, 96, 104].flatMap((b) => [["trade", b], ["chop_in", b]] as const)) {
+      const s = scheduleTransition(tr({ kind, fromBar: from, len: 8, enterAt: from, swapAt: from + 8 }), barTime, barSec);
       const level = (side: string, t: number) => s.moves.filter((m) => m.side === side && m.target === "fader" && (m.until ?? m.at) <= t).at(-1)?.value ?? (side === "out" ? 1 : 0);
       let flips = 0;
       let was = false;
       for (let e = 0; e < 64; e++) {
-        const t = barTime(48 + (e + 0.5) / 8);
+        const t = barTime(from + (e + 0.5) / 8);
         const incoming = level("in", t) === 1;
         expect(level("out", t)).toBe(incoming ? 0 : 1);
         if (incoming !== was) flips++;
         was = incoming;
       }
-      expect(level("out", barTime(48.1))).toBe(1);
+      expect(level("out", barTime(from + 0.1))).toBe(1);
       expect(flips).toBeGreaterThanOrEqual(9);
-      expect(level("in", barTime(56.1))).toBe(1);
-      expect(level("out", barTime(56.1))).toBe(0);
+      expect(level("in", barTime(from + 8.1))).toBe(1);
+      expect(level("out", barTime(from + 8.1))).toBe(0);
       // Events are in time order: automation is applied as it comes.
       for (const side of ["in", "out"]) {
         const at = s.moves.filter((m) => m.side === side).map((m) => m.at);

@@ -4,6 +4,7 @@
 // AudioContext. The conductor applies the events to real AudioParams.
 
 import type { Transition, TransitionKind } from "@selecta/protocol";
+import { seedOf } from "./rng";
 
 export type Target = "fader" | "low" | "mid" | "high" | "hp" | "lp" | "vox" | "inst";
 export type Side = "out" | "in";
@@ -41,13 +42,15 @@ export const KILL_DB = -40;
  * without the bed sounding thin.
  */
 export const POCKET_DB = -4;
+/** How far the incoming's hats wait under the outgoing's in a blend or bass swap, until the swap. */
+export const BLEND_HIGH_DB = -8;
 /** How far the outgoing's hats step back under the incoming's in a double drop. */
 export const DD_HIGH_DB = -9;
 /**
  * "chop_in": when the incoming is cut in, [from, to) in beats, bar by bar. A
  * stab on the 4, then the off-beats, then every eighth, and it stays.
  */
-const STABS: [number, number][][] = [
+const STABS_A: [number, number][][] = [
   [[3, 4]],
   [[3, 4]],
   [[1, 2], [3, 4]],
@@ -57,8 +60,40 @@ const STABS: [number, number][][] = [
   [[0, 2], [3, 4]],
   [[0.5, 1], [1.5, 2], [2.5, 3], [3.5, 4]],
 ];
-/** "trade": the same for two drops: 2 bars each, 1 bar each, half a bar, then beats. */
-const TRADES: [number, number][] = [[8, 16], [20, 24], [26, 28], [29, 30], [31, 32]];
+/** The same idea, other rhythms: answers on the off-beats; a push on the "and" of 4; triplet-feel stabs. */
+const STABS_B: [number, number][][] = [
+  [[2.5, 3], [3.5, 4]],
+  [[3, 4]],
+  [[0.5, 1], [2.5, 3], [3.5, 4]],
+  [[1.5, 2], [3.5, 4]],
+  [[0.5, 1], [1.5, 2], [2.5, 3], [3.5, 4]],
+  [[1, 1.5], [2.5, 3], [3, 3.5]],
+  [[0, 1], [2, 2.5], [3, 4]],
+  [[0.5, 1], [1.5, 2], [2.25, 2.5], [2.75, 3], [3.25, 4]],
+];
+const STABS_C: [number, number][][] = [
+  [[3.5, 4]],
+  [[1.5, 2], [3.5, 4]],
+  [[3, 4]],
+  [[0.75, 1], [1.75, 2], [3, 4]],
+  [[1, 2], [3, 4]],
+  [[0.75, 1.5], [2.25, 3], [3.5, 4]],
+  [[0, 0.75], [1.5, 2.25], [3, 4]],
+  [[0, 0.5], [1, 1.5], [2, 2.5], [2.75, 3], [3.25, 4]],
+];
+const STABS = [STABS_A, STABS_B, STABS_C].map((shape) => shape.flatMap((bar, i) => bar.map(([a, b]): [number, number] => [i * 4 + a, i * 4 + b])));
+/**
+ * "trade": the same for two drops, in beats over 8 bars. Every trade cut on
+ * the same beats was heard as the same trick each time, so there are a few:
+ * halving (2 bars each, 1, half a bar, beats), call and answer (a bar each,
+ * then beats), and a syncopated one that pushes on the off-beats.
+ */
+const TRADES: [number, number][][] = [
+  [[8, 16], [20, 24], [26, 28], [29, 30], [31, 32]],
+  [[4, 8], [12, 16], [20, 22], [24, 26], [28, 29], [30, 31], [31.5, 32]],
+  [[6, 8], [14, 16], [18, 20], [22, 24], [25, 26], [27, 28], [28.5, 29], [29.5, 30], [30.5, 32]],
+  [[8, 12], [16, 18], [20, 22], [24, 25], [26, 27], [28, 28.5], [29, 29.5], [30, 32]],
+];
 /** Crossfader cut: fast enough to sound like a cut, slow enough not to click. */
 const CUT = 0.004;
 const LP_CLOSED = 280;
@@ -104,14 +139,25 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("in", "fader", tEnter, 0);
       m("in", "fader", tEnter, 1, tEnter + Math.min(L * 0.3, 4 * barSec));
       m("in", "low", tEnter, KILL_DB);
+      if (t.kind !== "double_drop") {
+        // Only one set of hats at a time: the incoming's top end waits a few
+        // dB down while the outgoing still drives the groove, and the two
+        // trade places over the bar into the swap. Two full tops on top of
+        // each other smeared the rhythm through every long blend.
+        // (Moves are applied sorted by time: the ramp can't start before the first step.)
+        const lift = Math.max(tEnter, swap - barSec);
+        m("in", "high", tEnter, BLEND_HIGH_DB);
+        m("in", "high", lift, BLEND_HIGH_DB);
+        m("in", "high", lift, 0, Math.max(lift + beatSec, swap));
+      }
       if (t.kind === "blend") {
         // Gradual 2-bar crossover of the low band around the swap point.
         m("out", "low", swap - barSec, 0);
         m("out", "low", swap - barSec, KILL_DB, swap + barSec);
         m("in", "low", swap - barSec, KILL_DB);
         m("in", "low", swap - barSec, 0, swap + barSec);
-        m("out", "high", swap, 0);
-        m("out", "high", swap, -12, tEnd);
+        m("out", "high", swap - barSec, 0);
+        m("out", "high", swap - barSec, -12, tEnd);
       } else {
         // Hard swap exactly on the downbeat (double drop: both drops land here).
         m("out", "low", swap, KILL_DB);
@@ -177,7 +223,9 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
     case "chop_in": {
       // Both decks run locked together and the crossfader cuts between them,
       // so exactly one is heard at any moment: no mud, no clash of keys.
-      const beats = t.kind === "trade" ? TRADES : STABS.flatMap((bar, i) => bar.map(([a, b]): [number, number] => [i * 4 + a, i * 4 + b]));
+      // Which shape: fixed by where the move is, so a set plays the same way twice.
+      const shapes = t.kind === "trade" ? TRADES : STABS;
+      const beats = shapes[seedOf(t.kind, t.fromBar, t.enterAt, t.len) % shapes.length]!;
       const at = (beat: number) => barTime(t.enterAt + beat / 4);
       const total = t.len * 4;
       m("in", "fader", tEnter, 0);
