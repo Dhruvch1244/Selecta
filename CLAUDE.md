@@ -245,6 +245,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   did in 72 s; the picker's speeds now persist in `device-speed.json`. A set's
   stems are separated in set order, and the model loads before a track is
   taken, or the library's first track jumps the set's queue.
+- **A triple drop is one bassline and a third lead:** a third track's drop
+  lands on a double drop (layer part `drop`, deck C) with its bass, kit and
+  singer cut: the double drop already has a bassline and two kits. It plays
+  8 bars, straight (a flipped drop doesn't read as that song). A voice over the
+  double drop outranks it unless the prompt asks for triples; wild sets stack
+  both on C and D. Layers over a transition start past the tile's end in the
+  set panel: draw them at its edge, or they're clamped away.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

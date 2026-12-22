@@ -323,14 +323,17 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
             {(t.layers ?? []).map((l, k) => {
               // Where the loop rides this track, along the clip.
               const span = Math.max(1, (tracks[i + 1]?.trans.enterAt ?? t.outBar) - t.inBar);
-              const x = Math.min(1, Math.max(0, (l.fromBar - t.inBar) / span));
-              const w = Math.min(1 - x, (l.toBar - l.fromBar) / span);
+              // A loop over a double drop rides the hand-off, past this clip's
+              // end: it sits at the clip's right edge (it was clamped away).
+              const w0 = Math.min(0.5, Math.max(0.1, (l.toBar - l.fromBar) / span));
+              const x = l.overMix ? 1 - w0 : Math.min(1, Math.max(0, (l.fromBar - t.inBar) / span));
+              const w = l.overMix ? w0 : Math.min(1 - x, (l.toBar - l.fromBar) / span);
               return (
                 <span
                   key={k}
                   aria-hidden
                   className="absolute h-1 rounded-[1px]"
-                  style={{ left: `${x * 100}%`, width: `${w * 100}%`, top: k ? 5 : 0, background: l.part === "vocal" ? "var(--violet)" : "var(--warm)" }}
+                  style={{ left: `${x * 100}%`, width: `${w * 100}%`, top: k ? 5 : 0, background: { vocal: "var(--violet)", riff: "var(--warm)", drop: "var(--magenta)" }[l.part] }}
                 />
               );
             })}

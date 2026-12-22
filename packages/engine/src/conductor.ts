@@ -21,7 +21,7 @@ import { loopBuffer } from "./loop";
 import { type ChopStyle, renderChops } from "./chops";
 import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
-import { POCKET_DB } from "./schedule";
+import { DD_HIGH_DB, POCKET_DB } from "./schedule";
 
 /** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
 const VOCAL_LUFS = TARGET_LUFS - 1;
@@ -390,7 +390,8 @@ export class Conductor {
     if (chop) console.info(`layer vocal: ${l.title} over ${host.title}: ${chop.kind} (${style})`);
     // A riff is flipped like a bootleg most of the time (cuts, stabs,
     // repeats over the host's drums), a straight loop the rest.
-    const flip = !vocal && seed % 4 !== 0 ? flipBuffer(shifted, a, beat, Math.round(len / beat), FLIP_BARS, seed) : null;
+    // (A triple drop lands as itself: cut up, it wouldn't read as that song's drop.)
+    const flip = l.part === "riff" && seed % 4 !== 0 ? flipBuffer(shifted, a, beat, Math.round(len / beat), FLIP_BARS, seed) : null;
     if (flip) console.info(`layer riff: ${l.title} over ${host.title}: flipped`);
     const buffer = vocal ? chop?.buffer : (flip ?? loopBuffer(this.engine.ctx, shifted, a, len));
     if (!buffer) return null;
@@ -437,6 +438,15 @@ export class Conductor {
       moves.push({ side: "in", target: "high", at: t0, value: VOCAL_PRESENCE_DB });
       // Over a double drop it sings over two full drops: a touch louder.
       moves.push({ side: "in", target: "fader", at: t0, value: l.overMix ? 1 : 0.9 });
+    } else if (l.part === "drop") {
+      // A triple drop: the third record's synths and lead land with both. Its
+      // bass, kit and singer are cut: the double drop already has a bassline
+      // and two kits, and a third of each is a wall of noise. Without a drum
+      // stem its hats sit back instead.
+      if (d.hasStems) moves.push({ side: "in", target: "vox", at: t0, value: 0 });
+      if (d.hasDrums) moves.push({ side: "in", target: "drums", at: t0, value: 0 });
+      else moves.push({ side: "in", target: "high", at: t0, value: DD_HIGH_DB });
+      moves.push({ side: "in", target: "low", at: t0, value: EQ_KILL_DB }, { side: "in", target: "fader", at: t0, value: 0.85 });
     } else {
       if (d.hasStems) moves.push({ side: "in", target: "vox", at: t0, value: 0 });
       // A riff is a bass swap: the loop brings its bass and mids, the host
@@ -456,7 +466,10 @@ export class Conductor {
       { side: "out", target: "mid", at: t1, value: POCKET_DB },
       { side: "out", target: "mid", at: t1, value: 0, until: t1 + hostBeat },
     ];
-    const hostMoves: Parameters<Deck["automate"]>[0] = vocal
+    // (Under a triple drop the outgoing's mids already sit back for the double drop.)
+    const hostMoves: Parameters<Deck["automate"]>[0] = l.part === "drop"
+      ? []
+      : vocal
       ? [
           ...pocket,
           ...(host.hasStems
@@ -475,6 +488,8 @@ export class Conductor {
     host.automate(hostMoves);
     // Over a double drop both decks are playing: the incoming makes room too.
     const other = l.overMix && this.pending?.out === host ? this.pending.inn : null;
+    // Its mids dip for the third lead as well (the outgoing's already sit back).
+    if (l.part === "drop" && other) other.automate(pocket);
     if (vocal && other) other.automate(hostMoves.filter((m) => m.target === "mid" || (other.hasStems && m.target === "vox")));
     this.host.onEvent?.({ type: "layer", index, deck: d.id as LayerDeckId, layer: l });
   }

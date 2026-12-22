@@ -1299,6 +1299,11 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         {
             *w *= 3.0;
         }
+        // A triple drop rides a double drop: asking for either asks for more of them.
+        let asked = it.prompt.to_lowercase();
+        if *k == TransitionKind::DoubleDrop && !it.rapid && ["triple", "double drop"].iter().any(|x| asked.contains(x)) {
+            *w *= 2.5;
+        }
         if it.rapid {
             *w *= match k {
                 TransitionKind::DoubleDrop | TransitionKind::Mashup => 2.5,
@@ -2539,13 +2544,51 @@ mod tests {
                 dd += 1;
                 let drop = t.trans.swap_at.unwrap();
                 let host = &p.tracks[i - 1];
-                let l = host.layers.iter().find(|l| l.over_mix).unwrap_or_else(|| panic!("no voice over the double drop into {}", t.title));
-                assert_eq!(l.part, crate::layers::LayerPart::Vocal);
+                let l = host
+                    .layers
+                    .iter()
+                    .find(|l| l.over_mix && l.part == crate::layers::LayerPart::Vocal)
+                    .unwrap_or_else(|| panic!("no voice over the double drop into {}", t.title));
                 assert_eq!(l.from_bar, drop, "the hook comes in with both drops");
                 assert!(l.id != host.id && l.id != t.id, "from a third track");
             }
         }
         assert!(dd > 0, "no double drops planned");
+    }
+
+    #[test]
+    fn triple_drops_land_with_both_drops() {
+        // A third track's drop lands on the double drop, for one phrase, from
+        // a track in key with both; a calm set never gets one.
+        let lib = dnb_keyed();
+        let it = intent::parse("dnb triple drops 20 min", &[]);
+        let (mut dd, mut triples) = (0, 0);
+        for seed in 0..8 {
+            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            for i in 1..p.tracks.len() {
+                let t = &p.tracks[i];
+                let host = &p.tracks[i - 1];
+                for l in host.layers.iter().filter(|l| l.part == crate::layers::LayerPart::Drop) {
+                    assert_eq!(t.trans.kind, TransitionKind::DoubleDrop, "a triple drop rides a double drop");
+                    assert_eq!(Some(l.from_bar), t.trans.swap_at, "it lands with both drops");
+                    assert!(l.to_bar - l.from_bar <= 8 && l.over_mix, "one phrase, then it leaves");
+                    assert!(l.id != host.id && l.id != t.id, "from a third track");
+                    assert_eq!(l.beat_ratio, 1.0, "a drop doesn't go half-time");
+                    triples += 1;
+                }
+                dd += (t.trans.kind == TransitionKind::DoubleDrop) as usize;
+            }
+        }
+        assert!(triples > 0 && dd > 0, "no triple drops in {dd} double drops");
+        let mut calm = it.clone();
+        (calm.chaos, calm.prompt) = (0.3, "dnb 20 min".into());
+        for seed in 0..4 {
+            let p = plan(&calm, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            assert!(
+                p.tracks.iter().flat_map(|t| &t.layers).all(|l| l.part != crate::layers::LayerPart::Drop),
+                "a calm set got a triple drop"
+            );
+        }
     }
 
     #[test]
@@ -2586,10 +2629,10 @@ mod tests {
         let mut uses: std::collections::HashMap<&str, Vec<usize>> = Default::default();
         for (i, t) in p.tracks.iter().enumerate() {
             let (lo, hi) = crate::layers::solo_range(&p.tracks, i);
-            for l in &t.layers {
+            for l in t.layers.iter().filter(|l| !l.over_mix) {
                 assert_ne!(l.id, t.id, "a track never layers over itself");
                 assert!(l.from_bar >= lo && l.to_bar <= hi, "layer {}-{} outside solo bars {lo}-{hi} of {}", l.from_bar, l.to_bar, t.title);
-                assert!(l.to_bar > l.from_bar && l.src_bars == if l.part == crate::layers::LayerPart::Riff { 8 } else { 4 });
+                assert!(l.to_bar > l.from_bar && l.src_bars == if l.part == crate::layers::LayerPart::Vocal { 4 } else { 8 });
                 uses.entry(l.id.as_str()).or_default().push(i);
             }
         }

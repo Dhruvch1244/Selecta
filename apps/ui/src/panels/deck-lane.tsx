@@ -98,7 +98,7 @@ export function DeckLane({ id }: { id: AnyDeckId }) {
                 style={{ color }}
                 {...hintProps({ label: `Set layer on deck ${id}`, value: layer.reason })}
               >
-                {KIND_LABEL[layer.kind]} · {layer.part === "vocal" ? "Vocal" : "Riff"}
+                {layer.part === "drop" ? "Triple drop" : `${KIND_LABEL[layer.kind]} · ${layer.part === "vocal" ? "Vocal" : "Riff"}`}
               </span>
             )}
             <span className="truncate">
