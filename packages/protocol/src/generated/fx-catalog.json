@@ -144,6 +144,14 @@
     "target": "deck"
   },
   {
+    "id": "roll_build:4",
+    "family": "roll_build",
+    "label": "Roll Build 4",
+    "category": "build",
+    "beats": 16.0,
+    "target": "deck"
+  },
+  {
     "id": "stutter:1/8",
     "family": "stutter",
     "label": "Stutter 1/8",

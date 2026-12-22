@@ -46,6 +46,8 @@ export interface ChopsIn {
   beat: number;
   style: ChopStyle;
   bars: number;
+  /** This layer's own rhythm (see `pattern`). */
+  seed: number;
 }
 export interface ChopsOut {
   channels: Float32Array[];
@@ -55,12 +57,12 @@ export interface ChopsOut {
 }
 
 /** The hook of a vocal as a chop rhythm, or null when nobody clearly sings one. */
-export function chopHook({ sampleRate, channels, from, to, beat, style, bars }: ChopsIn): ChopsOut | null {
+export function chopHook({ sampleRate, channels, from, to, beat, style, bars, seed }: ChopsIn): ChopsOut | null {
   const [l, r] = [channels[2]!, channels[3]!];
   const mono = l.map((x, i) => 0.5 * (x + r[i]!));
   const hook = findHook(mono, sampleRate, from, to, beat);
   if (!hook) return null;
   const src = { ...source(channels, sampleRate), length: l.length };
-  const out = renderChops(src, hook, pattern(style, bars), beat, bars);
+  const out = renderChops(src, hook, pattern(style, bars, seed), beat, bars);
   return { channels: out, ...measureLoudness(source(out.slice(2), sampleRate)) };
 }

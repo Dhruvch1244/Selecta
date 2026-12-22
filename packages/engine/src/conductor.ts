@@ -16,6 +16,7 @@ import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
 import { setWaveform, waveformAsync } from "./waveform";
 import { chopsOf, readChannels, writeChannels } from "./offload";
+import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
 import type { ChopStyle } from "./chops";
 import { TARGET_LUFS } from "./loudness";
@@ -61,14 +62,14 @@ const CHOP_BARS = 8;
  * rhythm, or null when it has no vocal stem or no clear hook word. `beat` is
  * a beat of the rhythm, in buffer seconds.
  */
-async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number): Promise<{ buffer: AudioBuffer; lufs: number; peakDb: number } | null> {
+async function chopBuffer(ctx: BaseAudioContext, buffer: AudioBuffer, from: number, to: number, beat: number, style: ChopStyle, bars: number, seed: number): Promise<{ buffer: AudioBuffer; lufs: number; peakDb: number } | null> {
   if (buffer.numberOfChannels < 4) return null;
   // Only the hook itself, plus the longest chop (a bar) from its last word.
   const sr = buffer.sampleRate;
   const s0 = Math.max(0, Math.floor((from - 0.1) * sr));
   const s1 = Math.min(buffer.length, Math.ceil((to + 4 * beat + 0.1) * sr));
   const at = s0 / sr;
-  const got = await chopsOf({ sampleRate: sr, channels: await readChannels(buffer, s0, s1), from: from - at, to: to - at, beat, style, bars });
+  const got = await chopsOf({ sampleRate: sr, channels: await readChannels(buffer, s0, s1), from: from - at, to: to - at, beat, style, bars, seed });
   if (!got) return null;
   const out = ctx.createBuffer(got.channels.length, got.channels[0]!.length, sr);
   await writeChannels(out, got.channels);
@@ -311,7 +312,7 @@ export class Conductor {
     if (loopFrom == null || !loopBars || swapAt == null) return;
     const g = gridOf(track.analysis);
     const bars = swapAt - enterAt;
-    const chop = await chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars);
+    const chop = await chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars, seedOf(t.id, loopFrom, swapAt));
     if (chop) this.buildAudio.set(t, { bars, buffer: chop.buffer });
   }
 
@@ -365,8 +366,10 @@ export class Conductor {
     // word, no layer: a mumble looped over a drop is only clutter.
     const vocal = l.part === "vocal";
     const beat = srcBeat / l.beatRatio; // a host beat, in source seconds
-    const style: ChopStyle = Math.floor(l.fromBar / 8) % 2 ? "bounce" : "call";
-    const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS) : null;
+    // Each layer its own rhythm: seeded by where it plays and what it chops.
+    const seed = seedOf(host.id, l.id, l.fromBar, l.srcBar);
+    const style: ChopStyle = seed % 5 < 2 ? "call" : "bounce";
+    const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS, seed) : null;
     const buffer = vocal ? chop?.buffer : loopBuffer(this.engine.ctx, shifted, a, len);
     if (!buffer) return null;
     let gainDb = src.analysis.gainDb;

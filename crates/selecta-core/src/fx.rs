@@ -117,7 +117,7 @@ const FAMILIES: &[Family] = &[
     },
     Family {
         family: "roll_build",
-        params: &["1", "2"],
+        params: &["1", "2", "4"],
         category: "build",
         beats: |p| frac(p) * 4.0,
         target: FxTarget::Deck,
@@ -263,8 +263,10 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         }
         if rng.next_f64() < 0.45 + 0.5 * chaos {
             // A build is a stack, not one effect: a riser over the last 4-8
-            // bars, the track high-passed away over the last 2-4, and at
-            // higher chaos a loop roll tightening through the final bar.
+            // bars, the track high-passed away over the last 2-4, and a loop
+            // roll tightening into the drop: a bar at low chaos, 2 or 4 bars
+            // (a bar, half, quarter... down to 1/16) higher up. A long roll
+            // brings its own rising high-pass, so it replaces the sweep.
             // (One random effect per build was the "weak buildups" feedback.)
             // They act on different parts of the chain (master synth, deck
             // filter insert, deck playback), so they layer cleanly.
@@ -274,8 +276,18 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             let start = d - span;
             if start >= lo && free(&taken, start, d) {
                 let reason = format!("Build into the drop at bar {d}");
-                for (id, layer) in [(riser, "riser"), (sweep, "sweep"), ("roll_build:1", "roll")] {
-                    if layer == "roll" && chaos < 0.45 {
+                let roll = if chaos < 0.25 {
+                    None
+                } else if chaos < 0.45 {
+                    (rng.next_f64() < 0.6).then_some("roll_build:1")
+                } else if long && rng.next_f64() < chaos - 0.25 {
+                    Some("roll_build:4")
+                } else {
+                    Some(if rng.next_f64() < 0.6 { "roll_build:2" } else { "roll_build:1" })
+                };
+                let long_roll = matches!(roll, Some("roll_build:2" | "roll_build:4"));
+                for (id, layer) in [(riser, "riser"), (sweep, "sweep"), (roll.unwrap_or(""), "roll")] {
+                    if (layer == "roll" && roll.is_none()) || (layer == "sweep" && long_roll) {
                         continue;
                     }
                     if let Some(x) = def(id) {
@@ -391,6 +403,31 @@ mod tests {
         // Chaos 0 is calm: never more cues than chaos 1 on the same track.
         let calm = direct(&a, Some("dnb"), 0, 110, 0.0, &mut Rng::new(9));
         assert!(calm.len() <= cues.len());
+    }
+
+    #[test]
+    fn builds_loop_longer_the_wilder_the_set() {
+        let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
+        let rolls = |chaos: f64| -> Vec<String> {
+            (1..60)
+                .flat_map(|seed| direct(&a, Some("dnb"), 0, 110, chaos, &mut Rng::new(seed)))
+                .filter(|c| c.fx.starts_with("roll_build"))
+                .map(|c| c.fx)
+                .collect()
+        };
+        let wild = rolls(0.9);
+        for id in ["roll_build:1", "roll_build:2", "roll_build:4"] {
+            assert!(wild.iter().any(|x| x == id), "{id} never placed at chaos 0.9: {wild:?}");
+        }
+        assert!(rolls(0.35).iter().all(|x| x == "roll_build:1"));
+        assert!(rolls(0.1).is_empty());
+        // A long roll brings its own high-pass: no second sweep on the same build.
+        for seed in 1..60 {
+            let cues = direct(&a, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed));
+            for r in cues.iter().filter(|c| c.fx == "roll_build:2" || c.fx == "roll_build:4") {
+                assert!(!cues.iter().any(|c| c.fx.starts_with("hp_sweep") && c.reason == r.reason), "sweep under a long roll: {cues:?}");
+            }
+        }
     }
 
     #[test]

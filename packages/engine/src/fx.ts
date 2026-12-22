@@ -190,6 +190,13 @@ function loop(deck: Deck, t0: number, t1: number, lenBeats: number, gate = 0): b
   );
 }
 
+/** A roll build's loops over `bars` bars: [loop length in beats, share of the time]. */
+export function rollSteps(bars: number): [number, number][] {
+  if (bars >= 4) return [[4, 0.25], [2, 0.25], [1, 0.1875], [0.5, 0.125], [0.25, 0.09375], [0.125, 0.0625], [0.0625, 0.03125]];
+  if (bars >= 2) return [[2, 0.375], [1, 0.25], [0.5, 0.1875], [0.25, 0.09375], [0.125, 0.0625], [0.0625, 0.03125]];
+  return [[1, 0.4], [0.5, 0.25], [0.25, 0.15], [0.125, 0.1], [0.0625, 0.1]];
+}
+
 const F: Record<string, Impl> = {
   // The Low knob killed for the beat(s) before a drop and slammed back on
   // the one. 10 ms edges: an isolator band stepped mid-waveform clicks.
@@ -211,11 +218,13 @@ const F: Record<string, Impl> = {
   roll: (_fx, o) => loop(o.deck, o.t0, o.t1, frac(o.param)),
   stutter: (_fx, o) => loop(o.deck, o.t0, o.t1, frac(o.param) * 4, 0.55),
   roll_build: (fx, o) => {
-    // 1 -> 1/2 -> 1/4 -> 1/8 -> 1/16 beat loops, accelerating into the drop, with a rising HP filter.
+    // 1 -> 1/2 -> 1/4 -> 1/8 -> 1/16 beat loops, accelerating into the drop,
+    // with a rising HP filter. A longer roll starts from a whole bar (4
+    // bars) or half a bar (2): the build is heard looping before it tightens.
     const tr = o.deck.track;
     if (!tr) return false;
-    const steps: [number, number][] = [[1, 0.4], [0.5, 0.25], [0.25, 0.15], [0.125, 0.1], [0.0625, 0.1]];
     const total = o.t1 - o.t0;
+    const steps = rollSteps(Math.round(total / (4 * o.beat)));
     const ok = o.deck.override(o.t0, o.t1, (a, _b, p0) => {
       let t = a;
       const ctx = o.deck.input.context;
