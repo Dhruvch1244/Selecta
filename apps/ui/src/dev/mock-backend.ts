@@ -69,6 +69,8 @@ function recordingHandlers(): Record<string, (args: Record<string, unknown>) => 
       w.__recording?.blocks.push(new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
       return null;
     },
+    record_cover: (a) => void ((window as unknown as { __mixCover?: Uint8Array }).__mixCover = a as unknown as Uint8Array),
+    track_cover: (a) => mockCover(String(a.id)),
     record_mp3: () => `/mock/Selecta Recordings/${w.__recording?.title ?? "set"}.mp3`,
     record_stop: (a) => {
       const r = w.__recording;
@@ -79,6 +81,27 @@ function recordingHandlers(): Record<string, (args: Record<string, unknown>) => 
       return { wav: `/mock/Selecta Recordings/${r.title}.wav`, tracklist: `/mock/Selecta Recordings/${r.title}.txt`, seconds: frames / r.rate };
     },
   };
+}
+
+/**
+ * Covers: the real ones (dev-fixtures/covers/<id>.jpg, for `?mock=real`), or
+ * one drawn from the song's name.
+ */
+async function mockCover(id: string): Promise<ArrayBuffer> {
+  const real = await fetch(`/__fixtures__/covers/${encodeURIComponent(id)}.jpg`).catch(() => null);
+  if (real?.ok && real.headers.get("content-type")?.startsWith("image/")) return real.arrayBuffer();
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  const n = [...id].reduce((h, x) => (h * 31 + x.charCodeAt(0)) >>> 0, 7);
+  for (let i = 0; i < 6; i++) {
+    g.fillStyle = `hsl(${(n + i * (40 + (n % 50))) % 360} 70% ${25 + i * 8}%)`;
+    g.beginPath();
+    g.arc(128 + Math.cos(n + i) * i * 14, 128 + Math.sin(n + i) * i * 14, 190 - i * 30, 0, 7);
+    g.fill();
+  }
+  const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/jpeg"));
+  return blob.arrayBuffer();
 }
 
 /** Hot cues you set, kept per track id for the session. */

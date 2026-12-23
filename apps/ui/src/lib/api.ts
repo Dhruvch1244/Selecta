@@ -16,6 +16,8 @@ export interface Settings {
   outputDelayMs: number | null;
   /** Look up synced lyrics on lrclib.net for the stage view (opt-in: sends artist/title/album/length). */
   lyricsOnline: boolean;
+  /** Look up songs' own covers in Apple's iTunes search (opt-in: sends artist and title). */
+  coversOnline?: boolean;
   /** The user's own Spotify app (developer.spotify.com); empty = Spotify is off. */
   spotifyClientId: string;
   /** The first-run setup was finished or skipped. */
@@ -95,6 +97,8 @@ export const api = {
   recordStart: (title: string, when: string, rate: number) => call<string>("record_start", { title, when, rate }),
   /** Raw IPC body: 16-bit PCM bytes go over as-is, not as JSON. */
   recordChunk: (pcm: Int16Array) => call<void>("record_chunk", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+  /** The mix's cover (a JPEG), kept next to the WAV and put inside the MP3. */
+  recordCover: (jpeg: Uint8Array) => call<void>("record_cover", jpeg),
   /** The recording just stopped, as an MP3 with chapters (needs ffmpeg). */
   recordMp3: () => call<string>("record_mp3"),
   recordStop: (entries: TracklistEntry[]) => call<RecordingDone>("record_stop", { entries }),
@@ -114,6 +118,8 @@ export const api = {
   spotifyExport: (name: string, ids: string[]) => call<PlaylistExport>("spotify_export", { name, ids }),
   /** Opens one of the backend's own links (shops, Spotify) in the browser. */
   openLink: (url: string) => call<void>("open_link", { url }),
+  /** The cover inside the song's file, square (a JPEG); empty when there is none. */
+  trackCover: (id: string) => call<ArrayBuffer>("track_cover", { id }),
   trackVocals: (id: string) => call<string | null>("track_vocals", { id }),
   trackDrums: (id: string) => call<string | null>("track_drums", { id }),
 };

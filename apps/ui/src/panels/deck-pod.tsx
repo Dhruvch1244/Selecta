@@ -4,6 +4,7 @@ import type { Analysis } from "@selecta/protocol";
 import { Platter } from "@/components/studio/platter";
 import { OverviewWave } from "@/components/studio/waveform";
 import { api } from "@/lib/api";
+import { useCover } from "@/lib/covers";
 import { cueTriggers, DECK_COLOR, DECK_KEYS, guarded, seekInPhase } from "@/lib/decks";
 import { onFrame } from "@/lib/frame";
 import { hintProps, useHintStore } from "@/lib/hint";
@@ -21,6 +22,7 @@ export function DeckPod({ side }: { side: "left" | "right" }) {
   const [id, setId] = React.useState<AnyDeckId>(ids[0]);
   const [over, setOver] = React.useState(false);
   const view = useApp((s) => s.decks[id]);
+  const cover = useCover(view.trackId);
   const layer = useSet((s) => (id === "C" || id === "D" ? s.layers[id]?.layer : undefined));
   const deck = getEngine().all[id];
   const color = DECK_COLOR[id];
@@ -61,7 +63,7 @@ export function DeckPod({ side }: { side: "left" | "right" }) {
       </header>
       <div className={cn("flex min-h-0 flex-1 gap-3", side === "right" && "flex-row-reverse")}>
         <div className="hidden aspect-square h-full max-h-[190px] shrink-0 self-center min-[1360px]:block">
-          <Platter deck={deck} color={color} playing={view.playing} enabled={!!view.analysis} onToggle={() => void useApp.getState().togglePlay(id)} />
+          <Platter deck={deck} color={color} cover={cover} playing={view.playing} enabled={!!view.analysis} onToggle={() => void useApp.getState().togglePlay(id)} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
           <OverviewWave deck={deck} color={color} className="h-7 shrink-0" cues={cues} onSeek={(pos) => seekInPhase(deck, pos)} />

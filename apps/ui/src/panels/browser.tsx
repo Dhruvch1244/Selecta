@@ -6,6 +6,7 @@ import { Button } from "@/components/dsgn/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/dsgn/context-menu";
 import { Input } from "@/components/dsgn/input";
 import { Progress } from "@/components/dsgn/progress";
+import { useCover } from "@/lib/covers";
 import { hintProps } from "@/lib/hint";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -130,6 +131,11 @@ function Job({ name, done, total, hint }: { name: string; done: number; total: n
   );
 }
 
+function Cover({ id }: { id: string }) {
+  const url = useCover(id);
+  return <span aria-hidden className="h-5 w-5 shrink-0 overflow-hidden rounded-[3px] bg-muted">{url && <img src={url} alt="" draggable={false} className="h-full w-full object-cover" />}</span>;
+}
+
 function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top: number; selected: boolean; onSelect: () => void; onLoad: (d: AnyDeckId) => void }) {
   return (
     <ContextMenu>
@@ -149,7 +155,10 @@ function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top
           style={{ top, height: ROW }}
           className={cn(COLS, "absolute inset-x-0 cursor-default text-[12px] text-muted-foreground outline-none", selected ? "bg-accent/15" : "hover:bg-secondary")}
         >
-          <span className="truncate font-medium text-foreground">{t.title}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <Cover id={t.id} />
+            <span className="truncate font-medium text-foreground">{t.title}</span>
+          </span>
           <span className="truncate">{t.artist || "Unknown artist"}</span>
           <span className="truncate">{t.genreTag}</span>
           <span className="truncate">{t.mood}</span>
