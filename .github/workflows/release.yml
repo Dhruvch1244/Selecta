@@ -36,6 +36,17 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      # docs/releases/<tag>.md is the release's text.
+      - id: notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "body<<END_OF_NOTES"
+            cat "docs/releases/$TAG.md" 2>/dev/null || echo "Installers for $TAG. See the merged pull requests for what changed."
+            echo "END_OF_NOTES"
+          } >> "$GITHUB_OUTPUT"
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -43,6 +54,6 @@ jobs:
           projectPath: apps/desktop
           tagName: ${{ github.ref_name }}
           releaseName: "Selecta ${{ github.ref_name }}"
-          releaseBody: "Installers for this tag. See the merged pull requests for what changed."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           args: ${{ matrix.args }}

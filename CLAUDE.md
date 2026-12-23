@@ -442,7 +442,8 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 ## Releases
 
 Bump `version` in `apps/desktop/src-tauri/tauri.conf.json` and
-`Cargo.toml` (workspace) via a PR, merge, then tag `main`:
+`Cargo.toml` (workspace) and write `docs/releases/v0.x.y.md` (the release's
+text, for people who use the app) via a PR, merge, then tag `main`:
 `git tag v0.x.y && git push origin v0.x.y`. The Release workflow builds
 Linux (AppImage/deb/rpm), Windows (NSIS) and macOS (universal dmg)
 installers and attaches them to a **draft** release; publish it after testing.
