@@ -13,6 +13,7 @@ import { switchAt, switchCurve } from "./ramp";
 import { type Deck, EQ_KILL_DB, EQ_LOW_HZ } from "./deck";
 import { bassCutGain, levelOf, makeup } from "./level";
 import { loopBuffer } from "./loop";
+import { hand, renderScratch, type Scratch } from "./scratch";
 
 export interface FxContext {
   ctx: BaseAudioContext;
@@ -412,6 +413,25 @@ const F: Record<string, Impl> = {
     }, { posFn: (t, p0) => p0 + (t - o.t0) * 0.5 });
   },
   backspin: (_fx, o) => spin(o, "slip"),
+  scratch: (fx, o) => {
+    const tr = o.deck.track;
+    if (!tr) return false;
+    const kind = o.param as Scratch;
+    return o.deck.override(o.t0, o.t1, (a, b, p0) => {
+      const chs = renderScratch(tr.buffer, p0, b - a, o.beat, kind);
+      const buf = fx.ctx.createBuffer(chs.length, chs[0]!.length, tr.buffer.sampleRate);
+      chs.forEach((c, i) => buf.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+      // As loud as the song around it: whatever is under the needle.
+      const before = Math.min(p0, 4 * o.beat * o.deck.rate);
+      const g = fx.ctx.createGain();
+      g.gain.value = makeup(levelOf(tr.buffer, p0 - before, before), levelOf(buf, 0, b - a));
+      const s = o.deck.source(buf, 1);
+      s.disconnect();
+      s.connect(g).connect(o.deck.input);
+      s.start(a, 0);
+      return [s];
+    }, { posFn: (t, p0) => p0 + hand(kind, t - o.t0, o.beat).pos });
+  },
   rewind: (fx, o) => {
     // "Pull up!": wheel the record back with a rising-then-falling whirr, then
     // drop back in N bars earlier, on the grid (the build and drop come round again).

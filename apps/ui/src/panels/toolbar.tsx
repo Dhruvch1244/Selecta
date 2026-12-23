@@ -122,7 +122,7 @@ export function Toolbar() {
 const tool = "h-7 rounded-md border border-border bg-secondary px-3 text-[12px] font-medium text-foreground hover:border-[var(--ink-faint)]";
 
 /**
- * Record the mix to a WAV (with a tracklist), from the limiter: what the
+ * Record the mix to a WAV and an MP3 (with a tracklist), from the limiter: what the
  * audience hears, whatever the master volume. Shows the elapsed time.
  */
 function RecButton() {
@@ -153,7 +153,7 @@ function RecButton() {
       className={cn(tool, "flex items-center gap-2", recording && "border-destructive text-destructive")}
       {...hintProps({
         label: recording ? "Stop recording" : "Record the mix",
-        value: error ?? "Saves a WAV and its tracklist to Music/Selecta Recordings. The master volume doesn't change the recording.",
+        value: error ?? "Saves a WAV, an MP3 with a chapter per song and the tracklist to Music/Selecta Recordings. The master volume doesn't change the recording.",
       })}
     >
       <span aria-hidden className={cn("h-2 w-2 rounded-full", recording ? "bg-destructive" : "bg-[var(--ink-faint)]")} />

@@ -156,6 +156,15 @@ const FAMILIES: &[Family] = &[
     Family { family: "crush", params: &["8", "4"], category: "dist", beats: |_| 4.0, target: FxTarget::Deck, label: "Bitcrush" },
     Family { family: "tape_stop", params: &["1", "2"], category: "tape", beats: |p| frac(p), target: FxTarget::Deck, label: "Tape Stop" },
     Family { family: "backspin", params: &["1", "2"], category: "tape", beats: |p| frac(p), target: FxTarget::Deck, label: "Backspin" },
+    // The record moved by hand: slip mode, so the song is back on its grid after it.
+    Family {
+        family: "scratch",
+        params: &["baby", "chirp", "transform"],
+        category: "tape",
+        beats: |_| 2.0,
+        target: FxTarget::Deck,
+        label: "Scratch",
+    },
     Family { family: "rewind", params: &["8"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Rewind" },
     Family { family: "riser", params: &["4", "8"], category: "build", beats: |p| frac(p) * 4.0, target: FxTarget::Master, label: "Riser" },
     Family { family: "impact", params: &["boom", "crash"], category: "hit", beats: |_| 2.0, target: FxTarget::Master, label: "Impact" },
@@ -207,7 +216,14 @@ fn flavour_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
         Some("dnb" | "dubstep") => &[("roll:1/4", 2.0), ("stutter:1/16", 1.0), ("roll:1/2", 1.0)],
         Some("house" | "techno" | "trance" | "edm") => &[("roll:1/2", 2.0), ("lp_sweep:2", 2.0), ("echo:3/16", 1.0)],
-        Some("desi_hiphop" | "hiphop" | "trap") => &[("stutter:1/8", 2.0), ("roll:1/2", 1.0), ("tape_stop:1", 0.5)],
+        Some("desi_hiphop" | "hiphop" | "trap") => &[
+            ("stutter:1/8", 1.5),
+            ("scratch:baby", 1.0),
+            ("scratch:chirp", 1.0),
+            ("scratch:transform", 0.5),
+            ("roll:1/2", 1.0),
+            ("tape_stop:1", 0.5),
+        ],
         Some("bollywood" | "punjabi") => &[("roll:1/2", 2.0), ("echo:3/16", 1.0)],
         _ => &[("echo:3/16", 1.0), ("lp_sweep:2", 1.0)],
     }

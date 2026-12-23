@@ -69,6 +69,7 @@ function recordingHandlers(): Record<string, (args: Record<string, unknown>) => 
       w.__recording?.blocks.push(new Int16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)));
       return null;
     },
+    record_mp3: () => `/mock/Selecta Recordings/${w.__recording?.title ?? "set"}.mp3`,
     record_stop: (a) => {
       const r = w.__recording;
       if (!r) throw new Error("not recording");
