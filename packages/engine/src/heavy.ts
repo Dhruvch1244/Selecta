@@ -3,7 +3,7 @@
 // through `offload.ts`) so that preparing the next track never stalls the
 // decks' animation, and are unit-tested here without one.
 
-import { type ChopStyle, findHook, findPhrase, type Hit, lineBuild, linePattern, pattern, renderChops } from "./chops";
+import { type ChopStyle, echoStep, findHook, findPhrase, type Hit, lineBuild, linePattern, pattern, renderChops, ringOn } from "./chops";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
 import { computeWaveform, type Waveform } from "./waveform";
@@ -86,5 +86,8 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb))), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
   const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
+  // Between the words, and on to the next one, they echo on the beat. (Not in
+  // a build: its last half beat is empty for the drop.)
+  if (style !== "build") ringOn(out, sampleRate, hits, unit, echoStep(beat));
   return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
 }

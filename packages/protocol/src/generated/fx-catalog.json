@@ -336,6 +336,30 @@
     "target": "deck"
   },
   {
+    "id": "scratch:baby",
+    "family": "scratch",
+    "label": "Scratch baby",
+    "category": "tape",
+    "beats": 2.0,
+    "target": "deck"
+  },
+  {
+    "id": "scratch:chirp",
+    "family": "scratch",
+    "label": "Scratch chirp",
+    "category": "tape",
+    "beats": 2.0,
+    "target": "deck"
+  },
+  {
+    "id": "scratch:transform",
+    "family": "scratch",
+    "label": "Scratch transform",
+    "category": "tape",
+    "beats": 2.0,
+    "target": "deck"
+  },
+  {
     "id": "rewind:8",
     "family": "rewind",
     "label": "Rewind 8",

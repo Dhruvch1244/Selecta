@@ -399,6 +399,50 @@ export function renderChops(src: ChannelBuffer, slices: readonly Slice[], hits: 
   });
 }
 
+/** Seconds between a chop's echoes: half a beat, a whole one where that is a flutter. */
+export const echoStep = (beat: number): number => (beat < 0.4 ? beat : beat / 2);
+
+/** First echo, and each one against the one before: gone after ~2.5 beats, or up to a bar when the gap is that long. */
+const ECHO = 0.45;
+const ECHO_BACK = [0.62, 0.76] as const;
+
+/**
+ * Let every hit ring on in time until the next one: its last beat comes back
+ * every `step` seconds, quieter and darker each time. Cut dry, chops left
+ * holes in the bar and the loop kept falling off the beat. In place, and
+ * never over a word: the next hit silences it.
+ */
+export function ringOn(chs: Float32Array[], sr: number, hits: readonly Hit[], beat: number, step: number): void {
+  const D = Math.round(step * sr);
+  const order = [...hits].sort((a, b) => a.at - b.at);
+  const [lpK, hpK] = [3200, 250].map((f) => 1 - Math.exp((-2 * Math.PI * f) / sr)) as [number, number];
+  const fade = Math.round(0.02 * sr);
+  for (const o of chs) {
+    // (Downwards: a gap is filled from its own hit, never from another's echo.)
+    for (let k = order.length - 1; k >= 0; k--) {
+      const x = order[k]!;
+      const end = Math.min(o.length, Math.round((x.at + x.len) * beat * sr));
+      const to = Math.min(o.length, k + 1 < order.length ? Math.round(order[k + 1]!.at * beat * sr) : o.length);
+      if (to - end < D / 2) continue;
+      const from = Math.max(Math.round(x.at * beat * sr), end - Math.round(beat * sr));
+      // What goes round: the end of the hit, faded in, then its own echoes.
+      const n = to - from;
+      const wet = new Float32Array(n);
+      // So that the last echo before the next word is about 24 dB down.
+      const back = Math.min(ECHO_BACK[1], Math.max(ECHO_BACK[0], (0.063 / ECHO) ** (D / (to - end))));
+      let [lp, low] = [0, 0];
+      for (let i = D; i < n; i++) {
+        const j = i - D;
+        const dry = from + j < end ? o[from + j]! * Math.min(1, j / fade) * ECHO : 0;
+        lp += lpK * (dry + back * wet[j]! - lp);
+        low += hpK * (lp - low);
+        wet[i] = lp - low;
+      }
+      for (let i = end - from; i < n; i++) o[from + i]! += wet[i]! * Math.min(1, (i - (end - from)) / fade, (n - 1 - i) / fade);
+    }
+  }
+}
+
 // ---------- lines: the song's own words, played like a DJ plays them ----------
 //
 // A line keeps the place in the bar where it was sung. Singers come in
@@ -441,9 +485,9 @@ function turn(k: number, line: { P: number; phase: number; words: readonly numbe
   return [1, 0.85, 0.7].map((gain, i) => ({ ...cut(lq + i * step, P - last, last), gain })).filter((x) => x.at < 7);
 }
 
-/** 4 slots (of 2 bars, or 4 for a long line): L the line, H its opening alone, "." the host, T a turn. */
+/** 4 slots (of 2 bars, or 4 for a long line): L the line, H its opening alone, T a turn. (Left empty, a slot was 2 bars of nothing.) */
 const LINE_FORMS: Record<"call" | "bounce", string[]> = {
-  call: ["L.LT", "LHLT", "LL.T"],
+  call: ["LHLT", "LLHT", "LTLH"],
   bounce: ["LHLT", "LTLT", "LLLT"],
 };
 
@@ -477,14 +521,53 @@ export function linePattern(style: "call" | "bounce", bars: number, seed: number
     let c = form[u % 4]!;
     // An 8-bar layer of a long line has two slots: the line, then a turn or the line again.
     if (U === 16 && u % 2 === 1) c = r.chance(0.5) ? "T" : "L";
-    const slot = c === "L" ? [cut(phase, P)] : c === "H" ? [cut(phase, opening(P, words, 2))].filter((x) => x.len < P) : c === "T" ? turn(Math.floor(r.next() * 3), { P, phase, words }, fast) : [];
+    // (Sung in one breath, its opening is all of it: said again, a little further back.)
+    const head = opening(P, words, 2);
+    const slot = c === "L" ? [cut(phase, P)] : c === "H" ? (head < P ? [cut(phase, head)] : P <= 5 ? [{ ...cut(phase, P), gain: 0.85 }] : []) : c === "T" ? turn(Math.floor(r.next() * 3), { P, phase, words }, fast) : [];
     for (const x of slot) {
       const at = u * U + x.at;
       const len = Math.min(x.len, P, total - at);
       if (len > 0.25) out.push({ ...x, at, len });
     }
   }
-  return oneVoice(out);
+  return answered(oneVoice(out), total, { P, phase, words });
+}
+
+/** Longest a loop is left to its echoes, in beats, when there is something to answer with. */
+const RING = 2.5;
+
+/**
+ * Where the voice would be away for longer than its echoes last, a piece of
+ * the line answers, a bar on from where that piece is sung: its last word,
+ * then its opening, in turn; a short line ("go back") answers whole. A longer
+ * one sung in one breath has no pieces, and all of it every bar is a stuck
+ * record: that one is left to ring. (Half of some loops was silence.)
+ */
+function answered(hits: Hit[], total: number, line: { P: number; phase: number; words: readonly number[] }): Hit[] {
+  const { P, phase, words } = line;
+  const last = [...words].reverse().find((x) => P - x >= 0.6 && P - x <= 2.5);
+  const first = opening(P, words, 1.5);
+  const pieces = [...(last === undefined ? [] : [cut(phase + last, P - last, last)]), ...(first < P || P <= 2.5 ? [cut(phase, first)] : [])];
+  if (!pieces.length) return hits;
+  const out: Hit[] = [];
+  let turn = 0;
+  hits.forEach((x, i) => {
+    out.push(x);
+    const next = hits[i + 1]?.at ?? total;
+    for (let end = x.at + x.len; next - end > RING; ) {
+      // Whichever piece is due, in its own place in the bar, after at least a beat of echo.
+      const fits = pieces.map((_, k) => pieces[(turn + k) % pieces.length]!).flatMap((p) => {
+        const at = p.at + 4 * Math.ceil((end + 1 - p.at) / 4);
+        return at + p.len <= next - 0.5 && at - end <= RING + 1 ? [{ ...p, at, gain: 0.8 }] : [];
+      });
+      const pick = fits[0];
+      if (!pick) break;
+      turn++;
+      out.push(pick);
+      end = pick.at + pick.len;
+    }
+  });
+  return out;
 }
 
 /** Into a drop with the line: said and answered, then its opening tighter and tighter, the last half beat empty. */

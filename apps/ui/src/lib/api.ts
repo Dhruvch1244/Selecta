@@ -95,6 +95,8 @@ export const api = {
   recordStart: (title: string, when: string, rate: number) => call<string>("record_start", { title, when, rate }),
   /** Raw IPC body: 16-bit PCM bytes go over as-is, not as JSON. */
   recordChunk: (pcm: Int16Array) => call<void>("record_chunk", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
+  /** The recording just stopped, as an MP3 with chapters (needs ffmpeg). */
+  recordMp3: () => call<string>("record_mp3"),
   recordStop: (entries: TracklistEntry[]) => call<RecordingDone>("record_stop", { entries }),
   aiTest: () => call<string>("ai_test"),
   tagLibrary: () => call<number>("library_tag"),
