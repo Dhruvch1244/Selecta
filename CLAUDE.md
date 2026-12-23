@@ -294,6 +294,9 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **A song needs room after its cue:** a cut wanted 8 bars before the drop it lands
   on, so a song dropping on bar 7 was always entered at its last drop and gone
   after 23 s. `room` and the play length count against such a move.
+- **Listen for holes inside a blend too:** `energy_hole` looks after the hand-off
+  only. A bass swap that began on the outgoing's own two-bar stop, the incoming
+  still faded down, was 4 s of near silence (9% of fader blends on a real library).
 - **Drum stems, not four stems:** a stem track is ~230 MB of samples in the
   app; four stereo stems would double it. Demucs already splits drums, so
   the worker keeps vocals and drums, and the engine derives music =

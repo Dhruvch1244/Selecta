@@ -2209,6 +2209,15 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             let clash = over.iter().map(|x| ((e_at(pa, *x).min(e_at(a, inc(*x))) - 0.7) / 0.3).max(0.0)).sum::<f64>() / n;
             q -= 0.5 * clash;
         }
+        // Nor a hole in the middle of it: the outgoing stops for two bars while
+        // the incoming is still faded down, and the room hears 4 s of nothing.
+        if matches!(t.kind, K::Blend | K::Filter | K::BassSwap | K::DrumSwap) {
+            let up = |x: u32| (2.0 * ((x - t.enter_at) as f64 + 0.5) / n).min(1.0);
+            let heard: Vec<f64> = over.iter().map(|x| e_at(pa, *x).max(e_at(a, inc(*x)) * up(*x))).collect();
+            let low = heard.windows(2).map(|w| (w[0] + w[1]) / 2.0).fold(1.0, f64::min);
+            let before = e_mean(pa, t.enter_at.saturating_sub(8), t.enter_at.max(1));
+            q -= 1.2 * ((before - low - 0.15) / 0.3).clamp(0.0, 1.0);
+        }
         // Two singers at once (the vocal guard mutes one, but it's still a cut-off line).
         if !t.kind.stems() && !matches!(t.kind, K::Trade | K::ChopIn) {
             let vc = over.iter().map(|x| vox(p.c, *x, x + 1).min(vox(w.c, inc(*x), inc(*x) + 1))).sum::<f64>() / n;
@@ -2916,6 +2925,26 @@ mod tests {
         assert!(p.est_total_sec >= 21.0 * 60.0, "asked for 25 min, got {:.1}", p.est_total_sec / 60.0);
         assert!(order.iter().all(|id| p.tracks.iter().any(|t| &t.id == id)), "the AI's own songs stay");
         assert_eq!(set("hip hop party").tracks.len(), 8, "no length asked for: the AI's own stands");
+    }
+
+    #[test]
+    fn a_blend_over_a_silence_scores_worse() {
+        let it = intent::parse("dnb set 20 min", &[]);
+        let mut lib = sung_dnb();
+        let score = |lib: &[Candidate], mv: Option<Placed>| {
+            let pool: Vec<_> = lib.iter().map(|c| (c, 0.9)).collect();
+            let w = make_works(&it, &pool, None);
+            let mv = mv.unwrap_or_else(|| place_move(TransitionKind::BassSwap, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1)).unwrap());
+            (quality(&mv, &w[0], &w[1], 0, 1.0), mv)
+        };
+        // (Steady, so that the silence is all that differs.)
+        lib[0].analysis.bar_energy.fill(0.8);
+        let (q, mv) = score(&lib, None);
+        // Two bars of nothing just as the incoming starts to fade up.
+        let at = mv.trans.enter_at as usize;
+        lib[0].analysis.bar_energy[at..at + 2].fill(0.0);
+        let (worse, _) = score(&lib, Some(mv));
+        assert!(worse < q - 0.5, "{worse:.2} against {q:.2}");
     }
 
     #[test]
