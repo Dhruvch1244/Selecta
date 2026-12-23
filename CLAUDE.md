@@ -358,6 +358,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   under a rising high-pass faded 15-25 dB into the drop, so each step is lifted to
   the level before it (`level.ts`). A bass cut leaves a song that is all sub 9 dB
   down, and isn't placed where the bass is already out (64% of them were).
+- **A sweep gives back what its filter takes:** `hp_sweep` to 5 kHz left the room
+  14-26 dB down for the last second before a drop. It stops at 2.5 kHz and is lifted
+  beat by beat (`makeup`). To tell a hole the mix made from a song's own stop, lay the
+  recording beside the original file at the same bar: half of them are the song's.
+- **The last song isn't filler:** it ran to its outro, over twice as long as the
+  others in a third of sets. `closing_bar` ends it after a drop, where a part ends.
 - **A vocal loop may cover a bar where the host is only its singer:** with that
   voice ducked the room fell 25 dB before a drop (8% of loops). `solo.ts` finds
   such bars on the stems: the host keeps its voice and the loop steps out.

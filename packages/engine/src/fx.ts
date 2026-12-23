@@ -212,6 +212,8 @@ export function rollSteps(bars: number): [number, number][] {
 const sweepHz = (top: number, x: number) => 30 * Math.pow(top / 30, x);
 /** A roll keeps its mids: thinned to 2.5 kHz only a tick was left of it. */
 const ROLL_TOP_HZ = 1200;
+/** ...and a sweep on its own: the song thins to its voice and snare, not to hiss. */
+const SWEEP_TOP_HZ = 2500;
 
 const F: Record<string, Impl> = {
   // The Low knob killed for the beat(s) before a drop and slammed back on
@@ -317,12 +319,30 @@ const F: Record<string, Impl> = {
   },
 
   hp_sweep: (fx, o) => insert(fx, o.deck, o.t0, o.t1, (i, k) => {
+    // (A roll holds its own level, and a switch-up isn't where the grid says.)
+    const alone = o.param !== "roll" && o.param !== "x";
+    const top = o.param === "roll" ? ROLL_TOP_HZ : SWEEP_TOP_HZ;
     const f = bq(fx.ctx, "highpass", 30, 2);
     f.frequency.setValueAtTime(30, o.t0);
-    f.frequency.exponentialRampToValueAtTime(o.param === "roll" ? ROLL_TOP_HZ : o.param === "x" ? 2500 : 5000, o.t1);
+    f.frequency.exponentialRampToValueAtTime(top, o.t1);
     i.connect(f);
     k.push(f);
-    return f;
+    const tr = o.deck.track;
+    if (!alone || !tr) return f;
+    // What the filter takes away, the level gives back, beat by beat: a sweep
+    // to 5 kHz left the room 23 dB down for the last second before a drop.
+    const g = fx.ctx.createGain();
+    g.gain.setValueAtTime(1, o.t0);
+    const n = Math.max(1, Math.round((o.t1 - o.t0) / o.beat));
+    const secs = o.beat * o.deck.rate;
+    for (let b = 0; b < n; b++) {
+      const from = o.deck.position(o.t0 + b * o.beat);
+      const lift = makeup(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, sweepHz(top, (b + 0.5) / n)));
+      g.gain.linearRampToValueAtTime(lift, o.t0 + ((b + 0.5) * (o.t1 - o.t0)) / n);
+    }
+    f.connect(g);
+    k.push(g);
+    return g;
   }),
   lp_sweep: (fx, o) => insert(fx, o.deck, o.t0, o.t1, (i, k) => {
     const f = bq(fx.ctx, "lowpass", 20000, 6);

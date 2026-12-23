@@ -2275,6 +2275,10 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
         let after: Vec<f64> = (0..16).map(|k| e_at(a, ib + k)).collect();
         q -= 0.9 * energy_hole(before, &after);
     }
+    // Nor a stop of the outgoing's own while the incoming is still coming up.
+    if t.kind.beatmatched() && !matches!(t.kind, K::DoubleDrop | K::Trade | K::ChopIn) {
+        q -= 0.4 * stops(pa, t.enter_at, moment).min(2) as f64;
+    }
     // Played about as long as intended.
     let played = p.secs(prev_in, moment, prev_rate);
     q -= 0.8 * ((played - p.est_play).abs() / p.est_play.max(1.0)).min(1.0);
@@ -2298,6 +2302,11 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
     q
 }
 
+/// Bars of [lo, hi) where the song stops: far under the bars around them.
+fn stops(a: &Analysis, lo: u32, hi: u32) -> usize {
+    (lo..hi.min(a.bars)).filter(|b| e_at(a, *b) < 0.45 * e_mean(a, b.saturating_sub(6), b + 6)).count()
+}
+
 /// How badly the first bars after a hand-off sag (0 none, 1 bad): `before` is
 /// the outgoing's level coming into the transition, `after` the incoming's
 /// bar energies from the hand-off on (16 bars). It's a hole when the
@@ -2313,6 +2322,28 @@ fn energy_hole(before: f64, after: &[f64]) -> f64 {
     let carry = before.min(peak);
     let sag = head.iter().map(|e| (carry - e - 0.15).max(0.0)).sum::<f64>() / head.len() as f64;
     (sag / 0.3).min(1.0)
+}
+
+/// Where the last song ends. It used to play to its outro whatever its length:
+/// over twice as long as the others in 53 of 140 real sets (4 minutes of the
+/// last song in a 15 minute one). Now a long one closes where a part of it ends,
+/// after a drop if it has one left to give; `end` is its own outro.
+fn closing_bar(w: &Work, in_bar: u32, end: u32, rate: f64) -> u32 {
+    let a = w.a();
+    let most = 1.6 * w.est_play;
+    if w.secs(in_bar, end, rate) <= most {
+        return end;
+    }
+    let dropped = a.drops.iter().find(|d| **d >= in_bar && **d + 16 <= end).map_or(in_bar + 16, |d| d + 16);
+    let want = 1.25 * w.est_play;
+    a.sections
+        .iter()
+        .map(|s| s.start)
+        .chain(a.breaks.iter().copied())
+        .filter(|b| *b >= dropped && *b < end && !a.drops.contains(b) && e_mean(a, *b, *b + 4) < e_mean(a, b.saturating_sub(4), *b) + 0.05)
+        .filter(|b| w.secs(in_bar, *b, rate) <= most)
+        .min_by(|x, y| (w.secs(in_bar, *x, rate) - want).abs().total_cmp(&(w.secs(in_bar, *y, rate) - want).abs()))
+        .unwrap_or(end)
 }
 
 fn script(
@@ -2582,7 +2613,8 @@ fn script(
         out.push(st);
     }
     if let (Some(last), Some(w)) = (out.last_mut(), seq.last()) {
-        last.out_bar = (last.in_bar + 16).max(w.a().bars.min(w.a().outro_bar + 8));
+        let end = (last.in_bar + 16).max(w.a().bars.min(w.a().outro_bar + 8));
+        last.out_bar = closing_bar(w, last.in_bar, end, last.rate);
     }
     out
 }
@@ -2668,6 +2700,40 @@ mod tests {
         assert!(b.analysis.drops.contains(&(r.in_bar + 8)));
         assert!(place(TransitionKind::ChopIn, &f, &g).is_some());
         assert!(place(TransitionKind::ChopIn, &f, &mapped("q", 126.0, "8A", &[("intro", 16), ("break", 64), ("outro", 16)])).is_none());
+    }
+
+    #[test]
+    fn the_last_song_closes_after_a_drop_not_at_its_outro() {
+        let it = intent::parse("house set", &[]);
+        let long: &[(&str, usize)] = &[
+            ("intro", 16),
+            ("drop", 32),
+            ("break", 16),
+            ("drop", 32),
+            ("break", 16),
+            ("drop", 32),
+            ("break", 16),
+            ("drop", 32),
+            ("outro", 16),
+        ];
+        let c = mapped("a", 126.0, "8A", long);
+        let pool: Vec<(&Candidate, f64)> = vec![(&c, 1.0)];
+        let mut w = make_works(&it, &pool, None).remove(0);
+        let end = c.analysis.bars;
+        w.est_play = 80.0;
+        // 48 bars are 91 s: the first drop has played, the break begins.
+        assert_eq!(closing_bar(&w, 0, end, 1.0), 48);
+        // Asked to play for long, it keeps its outro.
+        w.est_play = 300.0;
+        assert_eq!(closing_bar(&w, 0, end, 1.0), end);
+    }
+
+    #[test]
+    fn a_song_that_stops_for_a_bar_is_seen() {
+        let mut a = mapped("a", 126.0, "8A", &[("groove", 64)]).analysis;
+        assert_eq!(stops(&a, 16, 48), 0);
+        a.bar_energy[30] = 0.1;
+        assert_eq!((stops(&a, 16, 48), stops(&a, 32, 48)), (1, 0));
     }
 
     /// Analysed once for all tests: that is most of what they would spend their time on.
