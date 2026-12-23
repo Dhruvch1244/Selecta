@@ -251,6 +251,11 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   at, repeats of its opening keep the offset, and `findPhrase` cuts at breaths,
   not at whole beats. Word chops are one rhythm that comes back; octave-up
   hits and three rhythms in 8 bars sounded random.
+- **A vocal is finger-drummed (`drumPattern`):** measured on a DJ playing one on the hot
+  cues: the line's start hammered three sixteenths apart, dry, each hit cutting the last
+  off, then the line let run; two bars that come back, tightened every eighth bar. The
+  voice is there 84-99% of the time (called and answered: 68-76%, heard as holes).
+
 - **Cut a line between its words:** short repeats of a line ("push the-") were
   cut at a beat count, and 46% of them on 23 real hooks stopped inside a word.
   `Phrase.words` holds the voice's real gaps (6 dB dips, 11 dB under its loud

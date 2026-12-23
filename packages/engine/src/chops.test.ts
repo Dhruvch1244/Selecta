@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
+import { drumPattern, echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -183,6 +183,35 @@ describe("vocal chops", () => {
         }
       }
     }
+  });
+
+  it("finger drums: the line is hammered, let run, and never away for long", () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 200; seed++) {
+      for (const fast of [false, true]) {
+        for (const [P, phase, words] of [[1.5, 0, []], [2, 1.9, [1]], [3, 2.96, [1, 2]], [3.9, 1.4, [0.8, 2.7]], [4, 0.06, [2]], [6.5, 1, [2, 4.5]]] as const) {
+          const say = `P${P}@${phase} seed ${seed}${fast ? " fast" : ""}`;
+          const hits = drumPattern(8, seed, P, phase, fast, words);
+          hits.forEach((x, i) => {
+            const next = hits[i + 1]?.at ?? 32;
+            // One voice: every hit cuts off the last, inside the loop.
+            expect(x.at + x.len, say).toBeLessThanOrEqual(next + 1e-9);
+            expect(x.at, say).toBeGreaterThanOrEqual(0);
+            // Heard from the start of the line, or of one of its words.
+            expect([0, ...words], say).toContain(x.off ?? 0);
+            // Hits on the pads fall on sixteenths of the line's own place in the bar.
+            const d = (x.at - phase + 32) % 0.25;
+            expect(Math.min(d, 0.25 - d), say).toBeLessThan(1e-6);
+          });
+          const sung = hits.reduce((t, x) => t + Math.min(x.len, P), 0);
+          expect(sung / 32, say).toBeGreaterThan(P < 2 ? 0.7 : 0.75);
+          // It is let run, not only hammered: a listener can make out the words.
+          expect(hits.some((x) => x.len >= Math.min(P, 3) - 1e-6), say).toBe(true);
+          if (P === 3) seen.add(JSON.stringify(hits));
+        }
+      }
+    }
+    expect(seen.size).toBeGreaterThan(12);
   });
 
   it("a line keeps the place in the bar where it was sung", () => {
