@@ -580,6 +580,7 @@ fn role_energy(role: &str) -> Option<f64> {
     })
 }
 
+#[derive(Clone)]
 struct Work<'a> {
     c: &'a Candidate,
     fit: f64,
@@ -693,6 +694,22 @@ fn mood_energy(c: &Candidate) -> Option<f64> {
         "hype" => 0.9,
         _ => return None,
     })
+}
+
+/// `n` songs for a block away from the home tempo: those around the tempo most
+/// of the best of them share, then the nearest to it. (Taken by fit alone the
+/// block itself went 104, 115, 124, 130, 140, 152.)
+fn one_tempo(mut off: Vec<(&Candidate, f64)>, n: usize) -> Vec<(&Candidate, f64)> {
+    let away = |c: &Candidate, bpm: f64| (fold_ratio(bpm, c.analysis.bpm) - 1.0).abs();
+    let around = |bpm: f64| off.iter().filter(|(c, _)| away(c, bpm) <= 0.05).map(|x| x.1).sum::<f64>();
+    let centre = off.iter().map(|(c, _)| c.analysis.bpm).max_by(|a, b| around(*a).total_cmp(&around(*b)));
+    if let Some(bpm) = centre {
+        // (In steps of 5%: inside one, the better fit goes first.)
+        let step = |c: &Candidate| (away(c, bpm) / 0.05).ceil() as i32;
+        off.sort_by(|a, b| step(a.0).cmp(&step(b.0)).then(b.1.total_cmp(&a.1)));
+    }
+    off.truncate(n);
+    off
 }
 
 /// Per-track planning facts for a pool: energy (pool-relative, nudged by
@@ -1192,9 +1209,11 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     let mut thinned = false;
     if let Some(h) = home {
         let (mut on, off): (Vec<_>, Vec<_>) = pool.iter().cloned().partition(|(c, _)| at_home(&c.analysis, h));
-        let short = (need - on.len() as f64).ceil().max(0.0) as usize;
+        // (Not before the others have played half as long again: a 30-minute
+        // DnB set ended on four house songs to make up five minutes.)
+        let short = (need / 1.5 - on.len() as f64).ceil().max(0.0) as usize;
         if intent.duration_explicit && short > 0 {
-            let take: Vec<_> = off.into_iter().take(short).collect();
+            let take = one_tempo(off, short);
             detour = take.iter().map(|(c, _)| c.track.id.clone()).collect();
             on.extend(take);
         }
@@ -1377,6 +1396,34 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
             break;
         }
         (seq, out, total) = (s2, o2, t2);
+    }
+    // Out of songs that suit: the ones there are play for longer. (Each was
+    // still cut at its usual 70 s or so, and an hour of bollywood ran 36 min.)
+    if !opts.whole && intent.duration_explicit && target - total > 60.0 {
+        let usual: Vec<Work> = seq.iter().map(|w| (*w).clone()).collect();
+        let most = if intent.rapid { 1.4 } else { 2.5 };
+        let mut stretch = 1.0;
+
+        for _ in 0..4 {
+            if (target - total).abs() <= 45.0 || stretch >= most {
+                break;
+            }
+            stretch = (stretch * (target / total).max(1.05)).min(most);
+            let mut longer = usual.clone();
+            for w in longer.iter_mut() {
+                w.est_play = (w.est_play * stretch).min(0.85 * w.c.analysis.duration).max(w.est_play);
+            }
+            let refs: Vec<&Work> = longer.iter().collect();
+            let mut o2 = script(&refs, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
+            let t2 = finish(&mut o2, &refs, intent, &mut rng);
+            if (t2 - target).abs() < (total - target).abs() {
+                total = t2;
+                out = o2;
+            }
+        }
+        if target - total > 0.1 * target {
+            notes.push(format!("Your library has about {:.0} minutes that suit this prompt.", total / 60.0));
+        }
     }
     // 4. Layers: loops of other songs over these, on the extra decks. Tools
     // are tracks outside the set that still fit the prompt.
@@ -2049,7 +2096,11 @@ fn place_move(
             // filter sweep and riser on top, see `finish`) and, right where
             // its drop would hit, the incoming's drop hits instead. Cutting
             // into an intro at a random phrase sounded like a skipped track.
+            // (With 8 bars to build before it, unless that leaves too little of
+            // the song: one that drops on bar 7 was always cut into at its
+            // last drop, and gone 23 s later.)
             let in_drop = landings(a, 8).first().copied();
+            let in_drop = in_drop.filter(|d| room(w, *d) >= 0.5).or_else(|| landings(a, 0).first().copied()).or(in_drop);
             let out_drop = pa
                 .drops
                 .iter()
@@ -2067,6 +2118,11 @@ fn place_move(
             Some(Placed { in_bar: ib, out_bar: ob, trans: t })
         }
     }
+}
+
+/// How much of its play time a song has left from `bar` to its outro.
+fn room(w: &Work, bar: u32) -> f64 {
+    w.secs(bar, w.a().outro_bar.max(bar), 1.0) / w.est_play.max(1.0)
 }
 
 /// How a placed move would sound, from both tracks' analysis: what a DJ
@@ -2153,6 +2209,15 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             let clash = over.iter().map(|x| ((e_at(pa, *x).min(e_at(a, inc(*x))) - 0.7) / 0.3).max(0.0)).sum::<f64>() / n;
             q -= 0.5 * clash;
         }
+        // Nor a hole in the middle of it: the outgoing stops for two bars while
+        // the incoming is still faded down, and the room hears 4 s of nothing.
+        if matches!(t.kind, K::Blend | K::Filter | K::BassSwap | K::DrumSwap) {
+            let up = |x: u32| (2.0 * ((x - t.enter_at) as f64 + 0.5) / n).min(1.0);
+            let heard: Vec<f64> = over.iter().map(|x| e_at(pa, *x).max(e_at(a, inc(*x)) * up(*x))).collect();
+            let low = heard.windows(2).map(|w| (w[0] + w[1]) / 2.0).fold(1.0, f64::min);
+            let before = e_mean(pa, t.enter_at.saturating_sub(8), t.enter_at.max(1));
+            q -= 1.2 * ((before - low - 0.15) / 0.3).clamp(0.0, 1.0);
+        }
         // Two singers at once (the vocal guard mutes one, but it's still a cut-off line).
         if !t.kind.stems() && !matches!(t.kind, K::Trade | K::ChopIn) {
             let vc = over.iter().map(|x| vox(p.c, *x, x + 1).min(vox(w.c, inc(*x), inc(*x) + 1))).sum::<f64>() / n;
@@ -2170,6 +2235,10 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
     // Played about as long as intended.
     let played = p.secs(prev_in, moment, prev_rate);
     q -= 0.8 * ((played - p.est_play).abs() / p.est_play.max(1.0)).min(1.0);
+    // A song that has hardly begun when it's gone is a skipped track, whether
+    // the outgoing leaves too soon or the incoming comes in at its end.
+    q -= 2.0 * (0.5 - played / p.est_play.max(1.0)).max(0.0);
+    q -= 2.0 * (0.5 - room(w, ib)).max(0.0);
     // Entries on phrase lines, on both tracks.
     if !phrases(pa, t.from_bar, t.from_bar).contains(&t.from_bar) && !pa.drops.contains(&t.from_bar) {
         q -= 0.3;
@@ -2745,11 +2814,25 @@ mod tests {
             c.analysis.camelot = ["8A", "11A"][i % 2].into();
             c.analysis.key_conf = 0.9;
         }
-        let runs = [(sung_dnb(), intent::parse("dnb mashups and bootlegs 20 min", &[])), (clash, intent::parse("dnb set 20 min", &[]))];
+        let runs = [
+            (sung_dnb(), intent::parse("dnb mashups and bootlegs 20 min", &[])),
+            (clash, intent::parse("dnb set 20 min", &[])),
+            // (Asked for by the AI: left alone it is one of many.)
+            (sung_dnb(), intent::parse("dnb set 20 min", &[])),
+        ];
+        let ask = crate::llm::Curation {
+            moves: runs[2].0.iter().map(|c| (c.track.id.clone(), "vocal_out".to_string())).collect(),
+            ..Default::default()
+        };
         let mut seen = std::collections::BTreeSet::new();
-        for seed in 1..40 {
-            let (lib, it) = &runs[seed as usize % 2];
-            let p = plan(it, lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
+        for seed in 1..60 {
+            let (lib, it) = &runs[seed as usize % 3];
+            let p = plan(
+                it,
+                lib,
+                &Options { seed, exclude: vec![], curation: (seed % 3 == 2).then(|| ask.clone()), keylock: false, whole: false },
+            )
+            .unwrap();
             for w in p.tracks.windows(2) {
                 let (prev, t) = (&w[0], &w[1].trans);
                 if !t.kind.stems() {
@@ -2842,6 +2925,75 @@ mod tests {
         assert!(p.est_total_sec >= 21.0 * 60.0, "asked for 25 min, got {:.1}", p.est_total_sec / 60.0);
         assert!(order.iter().all(|id| p.tracks.iter().any(|t| &t.id == id)), "the AI's own songs stay");
         assert_eq!(set("hip hop party").tracks.len(), 8, "no length asked for: the AI's own stands");
+    }
+
+    #[test]
+    fn a_blend_over_a_silence_scores_worse() {
+        let it = intent::parse("dnb set 20 min", &[]);
+        let mut lib = sung_dnb();
+        let score = |lib: &[Candidate], mv: Option<Placed>| {
+            let pool: Vec<_> = lib.iter().map(|c| (c, 0.9)).collect();
+            let w = make_works(&it, &pool, None);
+            let mv = mv.unwrap_or_else(|| place_move(TransitionKind::BassSwap, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1)).unwrap());
+            (quality(&mv, &w[0], &w[1], 0, 1.0), mv)
+        };
+        // (Steady, so that the silence is all that differs.)
+        lib[0].analysis.bar_energy.fill(0.8);
+        let (q, mv) = score(&lib, None);
+        // Two bars of nothing just as the incoming starts to fade up.
+        let at = mv.trans.enter_at as usize;
+        lib[0].analysis.bar_energy[at..at + 2].fill(0.0);
+        let (worse, _) = score(&lib, Some(mv));
+        assert!(worse < q - 0.5, "{worse:.2} against {q:.2}");
+    }
+
+    #[test]
+    fn a_block_away_from_home_shares_a_tempo() {
+        let mut lib = mixed_tempos();
+        // The best fits are scattered; the 128s are more, and nearly as good.
+        for (c, bpm) in lib.iter_mut().zip([104.0, 115.0, 140.0, 152.0, 128.0, 126.0, 129.0, 128.0]) {
+            c.analysis.bpm = bpm;
+        }
+        let off: Vec<_> = lib[..8].iter().enumerate().map(|(i, c)| (c, 0.8 - 0.02 * i as f64)).collect();
+        let bpms = |n| one_tempo(off.clone(), n).iter().map(|(c, _)| c.analysis.bpm).collect::<Vec<_>>();
+        assert!(bpms(4).iter().all(|b| (125.0..130.0).contains(b)), "{:?}", bpms(4));
+        assert_eq!(bpms(20).len(), 8);
+    }
+
+    #[test]
+    fn songs_play_longer_when_there_are_too_few() {
+        let lib = mixed_tempos();
+        let set = |prompt: &str| plan(&intent::parse(prompt, &[]), &lib, &opts(1)).unwrap();
+        let most = lib.iter().map(|c| c.analysis.duration).sum::<f64>() / 60.0;
+        let usual = set("hip hop party 25 min");
+        let per = |p: &SetPlan| p.est_total_sec / p.tracks.len() as f64;
+        // More than all 24 songs fill at their usual length, less than they last.
+        let ask = (24.0 * per(&usual) / 60.0 * 1.25).round();
+        assert!(ask < 0.8 * most, "{ask} of {most:.0} min");
+        let p = set(&format!("hip hop party {ask} min"));
+        assert!((p.est_total_sec / 60.0 - ask).abs() < 0.1 * ask, "asked for {ask} min, got {:.1}", p.est_total_sec / 60.0);
+        assert!(per(&p) > 1.1 * per(&usual));
+        // And when there just isn't that much, it says so.
+        let p = set("hip hop party 180 min");
+        assert!(p.notes.iter().any(|n| n.starts_with("Your library has about")), "{:?}", p.notes);
+    }
+
+    #[test]
+    fn no_song_is_cut_into_at_its_end() {
+        // Two drops, an early one and a late one: 8 bars of build fit only before the late one.
+        let mut lib = mixed_tempos();
+        for c in &mut lib {
+            let a = &mut c.analysis;
+            a.drops = vec![a.start_bar + 6, a.outro_bar - 10];
+            a.sections.iter_mut().for_each(|s| s.energy = 0.5);
+        }
+        let it = intent::parse("hip hop party 25 min", &[]);
+        for seed in 0..4 {
+            let p = plan(&it, &lib, &opts(seed)).unwrap();
+            for w in p.tracks.windows(2).skip(1) {
+                assert!(w[0].est_sec >= 30.0, "#{seed}: {} plays {} s from bar {}", w[0].title, w[0].est_sec, w[0].in_bar);
+            }
+        }
     }
 
     #[test]
