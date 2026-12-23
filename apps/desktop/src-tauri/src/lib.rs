@@ -49,6 +49,10 @@ struct Settings {
     /// track's artist, title, album and length). Off until the user opts in.
     #[serde(default)]
     lyrics_online: bool,
+    /// Look up songs' own covers in Apple's iTunes search (sends artist and
+    /// title). Off until the user opts in: until then, the pictures in the files.
+    #[serde(default)]
+    covers_online: bool,
     /// The user's own Spotify app (developer.spotify.com). Empty: no Spotify.
     #[serde(default)]
     spotify_client_id: String,
@@ -217,6 +221,19 @@ async fn record_stop(rec: State<'_, Recorder>, entries: Vec<record::TracklistEnt
     .await
 }
 
+/// The cover drawn for the recording just finished (a JPEG, sent as raw bytes),
+/// kept next to the WAV. Asked for before the MP3, which carries it.
+#[tauri::command(async)]
+async fn record_cover(rec: State<'_, Recorder>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected a JPEG".into()) };
+    let (bytes, last) = (bytes.clone(), rec.1.clone());
+    blocking(move || {
+        let wav = last.lock().unwrap().as_ref().map(|r| r.wav.clone()).ok_or("nothing recorded")?;
+        std::fs::write(wav.with_extension("jpg"), bytes).map_err(err)
+    })
+    .await
+}
+
 /// The recording just finished as an MP3 with a chapter per song (about a
 /// minute for an hour's set, so it is its own step): returns its path.
 #[tauri::command(async)]
@@ -253,6 +270,13 @@ struct App {
     settings_path: PathBuf,
     stems: Arc<StemQueue>,
     stem_paths: StemPaths,
+    covers: Arc<CoverQueue>,
+}
+
+/// Songs whose own cover is still to be looked up, the last shown first.
+#[derive(Default)]
+struct CoverQueue {
+    wanted: Mutex<Vec<String>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -772,6 +796,65 @@ async fn track_drums(app: State<'_, App>, id: String) -> Res<Option<String>> {
     .await
 }
 
+/// Look up the wanted covers, one question at a time. Each found one is
+/// announced ("cover", the track's id), so what shows it can swap it in.
+fn drain_covers(handle: &tauri::AppHandle, app: &App, dir: std::path::PathBuf) {
+    let (lib, q, handle) = (app.lib.clone(), app.covers.clone(), handle.clone());
+    app.jobs.submit("covers-online", "covers", Priority::Idle, move |cancel| {
+        while !cancel.is_cancelled() {
+            let Some(id) = q.wanted.lock().unwrap().pop() else { return };
+            let Ok(Some((artist, title, _, seconds))) = lib.track_tags(&id) else { continue };
+            let to = selecta_core::art::web_path(&dir, &artist, &title);
+            if !to.exists() {
+                match selecta_core::art::look_up(&artist, &title, seconds) {
+                    // (An empty file: asked, and no store has it.)
+                    Ok(jpeg) => drop(std::fs::write(&to, jpeg.unwrap_or_default())),
+                    Err(e) => {
+                        // Offline, or asked too fast: leave the rest for the next time they show.
+                        eprintln!("covers: {e}");
+                        q.wanted.lock().unwrap().clear();
+                        return;
+                    }
+                }
+            }
+            if std::fs::metadata(&to).is_ok_and(|m| m.len() > 0) {
+                let _ = handle.emit("cover", id);
+            }
+        }
+    });
+}
+
+/// A track's cover as JPEG bytes; empty when it has none.
+#[tauri::command(async)]
+async fn track_cover(handle: tauri::AppHandle, app: State<'_, App>, id: String) -> Res<tauri::ipc::Response> {
+    let lib = app.lib.clone();
+    let dir = handle.path().app_cache_dir().map_err(err)?.join("covers");
+    if let Some((artist, title, ..)) = lib.track_tags(&id).map_err(err)? {
+        let own = selecta_core::art::web_path(&dir, &artist, &title);
+        match std::fs::read(&own) {
+            Ok(jpeg) if !jpeg.is_empty() => return Ok(tauri::ipc::Response::new(jpeg)),
+            Ok(_) => {}
+            Err(_) if app.settings.lock().unwrap().covers_online => {
+                std::fs::create_dir_all(&dir).map_err(err)?;
+                {
+                    let mut wanted = app.covers.wanted.lock().unwrap();
+                    wanted.retain(|w| *w != id);
+                    wanted.push(id.clone());
+                }
+                drain_covers(&handle, &app, dir.clone());
+            }
+            Err(_) => {}
+        }
+    }
+    blocking(move || {
+        let Some(path) = lib.path_of(&id).map_err(err)? else { return Ok(vec![]) };
+        let cover = selecta_core::art::cover(&path, &id, &dir).map_err(err)?;
+        cover.map_or(Ok(vec![]), |c| std::fs::read(c).map_err(err))
+    })
+    .await
+    .map(tauri::ipc::Response::new)
+}
+
 /// Path of a track's vocal stem, if separated.
 #[tauri::command(async)]
 async fn track_vocals(app: State<'_, App>, id: String) -> Res<Option<String>> {
@@ -917,6 +1000,7 @@ pub fn run() {
                     spotify_client_id: String::new(),
                     setup_done: false,
                     check_updates: false,
+                    covers_online: false,
                 });
             allow_dirs(app.handle(), &settings.music_dirs);
             let lib = Arc::new(Library::open(&data.join("library.db")).map_err(|e| e.to_string())?);
@@ -935,6 +1019,7 @@ pub fn run() {
                 settings_path,
                 stems: StemQueue::new(),
                 stem_paths,
+                covers: Arc::default(),
             });
             Ok(())
         })
@@ -963,11 +1048,13 @@ pub fn run() {
             stems_status,
             stems_install,
             stems_prioritise,
+            track_cover,
             track_vocals,
             track_drums,
             record_start,
             record_chunk,
             record_stop,
+            record_cover,
             record_mp3,
             cues_get,
             cues_set,

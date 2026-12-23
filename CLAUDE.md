@@ -80,6 +80,11 @@ The playable booth (`#play`) is one list of controls (`layout` in `desk.ts`): th
 all made from it, so add a control there, not in the picture. `Desk` lies over what
 the moves do (`Booth`) and only counts while that section is on screen. A finger's
 button fires when the tap ends: the desk fills a phone, and a swipe has to scroll.
+Its two decks share one position; a tempo fader with Sync off makes deck B's offset
+drift (`Desk.drift`), so everything else on the page can still count on one clock.
+Only the scene is anti-aliased (`ScenePass`): in the composer's own buffers the bloom
+paid for four samples a pixel. Weak GPUs lose resolution, smoothing, then bloom, never
+the last pass: the shaders write linear colours, which look too dark without it.
 In dev, `desk`, `transport`, `booth` and `scene()` are on `window` for CDP tests.
 
 ## Architecture rules
@@ -443,6 +448,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   plays it only shows the set's tempo: every scheduled move is timed on it. A loop has
   its own buffer and its own position line, so `setRate` and `swapBuffer` handle it
   apart (a swap in a loop was scheduled at `busyUntil`, which is Infinity there).
+- **A rip's cover is a video thumbnail:** the picture in the file is 16:9 (or 4:3 with
+  bars), so `art.rs` cuts its middle square, and names get cut in half. The release's
+  own cover comes from Apple's iTunes search (opt-in, sends artist and title), only for
+  a shared artist and the same title. It answers ~20 questions a minute, then 429:
+  keep `PACE`, one question at a time. Deezer's API answers empty lists in India.
+- **A mix's cover is a print:** the covers' own colours side by side were a mess (the
+  user's word was "nope"), so `mix-cover.ts` prints them all in two inks (`--sleeve-*`).
 
 - **Spotify's API changed in 2026:** `/playlists/{id}/items` with `items.item`
   (not `/tracks`), search capped at 10 hits, and an app stops working when its owner has

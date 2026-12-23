@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
-import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { FullScreenQuad, Pass } from "three/addons/postprocessing/Pass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { Console, type Shown } from "./console";
+import { CRATE_LIST } from "./crate-list";
 import { type Control, layout } from "./desk";
 import { BARS, COLS } from "./music";
 
@@ -129,6 +130,52 @@ function grooves(cols: number): THREE.InstancedBufferGeometry {
   return g;
 }
 
+/**
+ * The scene, smoothed (MSAA) in a buffer of its own, then handed on as a plain
+ * picture. With the composer's own buffers multisampled, the bloom was drawn
+ * into four samples a pixel and resolved again: a third of a frame's GPU time.
+ */
+class ScenePass extends Pass {
+  private readonly target: THREE.WebGLRenderTarget;
+  private readonly copy = new FullScreenQuad(
+    new THREE.ShaderMaterial({
+      uniforms: { t: { value: null } },
+      vertexShader: "varying vec2 v; void main(){ v = uv; gl_Position = vec4(position.xy, 0., 1.); }",
+      fragmentShader: "uniform sampler2D t; varying vec2 v; void main(){ gl_FragColor = texture2D(t, v); }",
+      depthTest: false, depthWrite: false, blending: THREE.NoBlending,
+    }),
+  );
+  constructor(private scene: THREE.Scene, private camera: THREE.Camera, private samples: number) {
+    super();
+    this.needsSwap = false;
+    this.target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples });
+    (this.copy.material as THREE.ShaderMaterial).uniforms.t!.value = this.target.texture;
+  }
+  /** Smoothing on or off: about as much of a frame as the bloom. */
+  set on(on: boolean) {
+    const n = on ? this.samples : 0;
+    if (this.target.samples === n) return;
+    this.target.samples = n;
+    this.target.dispose();
+  }
+  get on(): boolean {
+    return this.target.samples > 0;
+  }
+  override setSize(w: number, h: number) {
+    this.target.setSize(w, h);
+  }
+  override render(renderer: THREE.WebGLRenderer, _write: THREE.WebGLRenderTarget, read: THREE.WebGLRenderTarget) {
+    // Unsmoothed, it needs no buffer of its own. (The last pass stays whatever
+    // happens: the shaders here leave the colours linear, too dark for a screen.)
+    renderer.setRenderTarget(this.on ? this.target : read);
+    renderer.clear();
+    renderer.render(this.scene, this.camera);
+    if (!this.on) return;
+    renderer.setRenderTarget(read);
+    this.copy.render(renderer);
+  }
+}
+
 function label(rpm: number): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = 512;
@@ -183,12 +230,16 @@ export class Scene {
   private sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private beats: THREE.Group[] = [];
   private dust: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  /** Seconds of frames that ran long, and of frames on time. */
   private slow = 0;
   private fast = 0;
+  private stalls = 0;
+  private rough = false;
   /** Phones have 3x screens and a fraction of the GPU: they start lower. */
   private top = Math.min(innerWidth < 760 ? 1.5 : 1.75, devicePixelRatio || 1);
   private dpr = this.top;
   private glow = true;
+  private smooth: ScenePass;
   private eye = new THREE.Vector2();
   private ray = new THREE.Raycaster();
 
@@ -281,9 +332,9 @@ export class Scene {
     this.dust = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(p, 3)), new THREE.PointsMaterial({ color: "#8f7fc0", size: 1.7, sizeAttenuation: false, ...additive, opacity: 0.55 }));
     this.scene.add(this.dust);
 
-    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: small ? 2 : 4 });
-    this.composer = new EffectComposer(this.renderer, target);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    this.smooth = new ScenePass(this.scene, this.camera, small ? 2 : 4);
+    this.composer.addPass(this.smooth);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.4, 0.5, 0.3);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
@@ -298,7 +349,7 @@ export class Scene {
         this.scene.remove(this.console.group);
         this.console.dispose();
       }
-      this.console = new Console(layout(tall), this.env);
+      this.console = new Console(layout(tall, CRATE_LIST), this.env);
       this.scene.add(this.console.group);
       this.frame = null;
     }
@@ -312,10 +363,9 @@ export class Scene {
     if (this.frame?.key === key) return this.frame;
     const { plan } = c;
     const at = new THREE.Vector3(0, 0.2, plan.z - (plan.tall ? 0.4 : 0.6));
-    const up = plan.tall ? 1.16 : 1.04; // how steeply it is looked down on
+    const up = plan.tall ? 1.16 : 1.08; // how steeply it is looked down on
     const cam = new THREE.PerspectiveCamera(this.camera.fov, w / h, 0.1, 120);
-    const back = plan.z - plan.d / 2 - 0.3;
-    const corners = [-1, 1].flatMap((s) => [new THREE.Vector3((s * (plan.w + 0.5)) / 2, 0, plan.z + plan.d / 2 + 0.3), new THREE.Vector3((s * (plan.screen.w + 0.3)) / 2, plan.screen.h * 0.95 + 0.1, back - plan.screen.h * 0.42), new THREE.Vector3((s * (plan.w + 0.5)) / 2, 0, back)]);
+    const corners = c.corners();
     const box = (dist: number) => {
       cam.position.set(at.x, at.y + Math.sin(up) * dist, at.z + Math.cos(up) * dist);
       cam.lookAt(at);
@@ -343,8 +393,7 @@ export class Scene {
   control(x: number, y: number): { c: Control | null; x: number; z: number } | null {
     if (this.look.desk < 0.9 || !this.console) return null;
     this.ray.setFromCamera(new THREE.Vector2((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2), this.camera);
-    const hit = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.16), new THREE.Vector3());
-    return hit && { c: this.console.at(hit.x, hit.z), x: hit.x, z: hit.z };
+    return this.console.aim(this.ray.ray);
   }
 
   /** The label says what the platter is turning at. */
@@ -459,34 +508,43 @@ export class Scene {
     this.camera.setViewOffset(w, h, -shift[0] * w, -shift[1] * h, w, h);
     // (The booth has words to read: less glow.)
     this.bloom.strength = 0.42 * (1 - 0.72 * k.desk) + (this.calm ? 0 : s.punch * 0.35);
-    if (this.glow) this.composer.render(s.dt);
-    else this.renderer.render(this.scene, this.camera);
+    // At the booth, colours are the app's own: no glow to pay for, no film curve.
+    this.bloom.enabled = this.glow && k.desk < 0.5;
+    this.renderer.toneMapping = k.desk < 0.5 ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    this.composer.render(s.dt);
     this.adapt(s.dt);
   }
 
   /**
-   * Weak GPUs get fewer pixels, not fewer frames: resolution steps down
-   * while frames run long, and the bloom goes last (it is most of the GPU
-   * time; a throttled GPU still read ~10 fps at the lowest resolution with
-   * it on). A GPU that turns out fast enough gets them back.
+   * Weak GPUs get fewer pixels, not fewer frames: resolution and smoothing
+   * step down while frames run long, and the bloom goes last. Counted in
+   * seconds: in frames, the slowest GPUs waited longest for help. A GPU that turns out fast enough gets them back.
    */
   private adapt(dt: number) {
-    if (dt > 0.1) return; // a hidden tab or a stall, not the GPU
-    this.slow = dt > 0.024 ? this.slow + 1 : Math.max(0, this.slow - 0.5);
-    this.fast = dt < 0.0185 ? this.fast + 1 : 0;
-    if (this.slow > 30) {
+    // One very long frame is a hidden tab or a stall; one after another, a very slow GPU.
+    // (The page hands on 0.1 s at most.)
+    this.stalls = dt >= 0.1 ? this.stalls + 1 : 0;
+    if (this.stalls === 1) return;
+    this.slow = dt > 0.024 ? this.slow + dt : Math.max(0, this.slow - dt);
+    this.fast = dt < 0.0185 ? this.fast + dt : 0;
+    if (this.slow > 0.7) {
       this.slow = 0;
       this.fast = 0;
-      if (this.dpr > 0.65) {
+      // At the booth there are words to read: smoothing goes before sharpness.
+      if (this.smooth.on && (this.look.desk > 0.5 || this.dpr < 0.9 * (devicePixelRatio || 1))) this.smooth.on = false;
+      else if (this.dpr > 0.65) {
         // Never back up to a resolution that was too slow: no see-saw.
         this.top = Math.min(this.top, this.dpr * 0.99);
-        this.dpr = Math.max(0.65, this.dpr * 0.8);
+        this.dpr = Math.max(0.65, this.dpr * (dt > 0.05 ? 0.6 : 0.8));
         this.resize();
       } else this.glow = false;
-    } else if (this.fast > 240) {
+    } else if (this.fast > 4) {
       this.fast = 0;
       if (!this.glow) this.glow = true;
-      else if (this.dpr < this.top) {
+      else if (!this.smooth.on && !this.rough) {
+        this.smooth.on = true;
+        this.rough = true; // once: if it was too much, it stays off
+      } else if (this.dpr < this.top) {
         this.dpr = Math.min(this.top, this.dpr * 1.15);
         this.resize();
       }

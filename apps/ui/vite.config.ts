@@ -16,7 +16,7 @@ const devFixtures = (): Plugin => ({
     server.middlewares.use("/__fixtures__", (req, res, next) => {
       const file = normalize(join(fixturesDir, decodeURIComponent((req.url ?? "").split("?")[0] ?? "")));
       if (!file.startsWith(fixturesDir) || !existsSync(file)) return next();
-      res.setHeader("Content-Type", file.endsWith(".json") ? "application/json" : "audio/mpeg");
+      res.setHeader("Content-Type", file.endsWith(".json") ? "application/json" : file.endsWith(".jpg") ? "image/jpeg" : "audio/mpeg");
       createReadStream(file).pipe(res);
     });
   },

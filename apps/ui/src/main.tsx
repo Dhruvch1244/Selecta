@@ -145,6 +145,7 @@ async function runAutoplayIfAsked() {
     for (const e of useRecording.getState().entries) log(`tracklist ${e.at.toFixed(2)} ${e.how ?? ""} ${e.artist} - ${e.title}`);
   }
   useSet.getState().stop();
+  if (record) await useRecording.getState().mp3;
   log("autoplay done");
   await invoke("self_test_report", { lines: [], ok: true });
 }
