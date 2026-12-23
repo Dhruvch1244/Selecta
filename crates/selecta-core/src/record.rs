@@ -156,6 +156,18 @@ pub fn chapters(title: &str, entries: &[TracklistEntry], seconds: f64) -> String
     s
 }
 
+/// Half-made MP3s in `dir`: the app was closed while ffmpeg was at work. Only
+/// our own names, and only an hour old: another window may be making one now.
+pub fn clear_leftovers(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 3600));
+        if name.starts_with("Selecta ") && (name.ends_with(".part.mp3") || name.ends_with(".chapters")) && old {
+            std::fs::remove_file(e.path()).ok();
+        }
+    }
+}
+
 /// A 320 kbps MP3 next to the WAV, with a chapter per song. Needs ffmpeg.
 /// Written under another name first, so a failed one is never left behind.
 pub fn mp3(wav: &Path, title: &str, entries: &[TracklistEntry], seconds: f64) -> std::result::Result<PathBuf, String> {
@@ -221,6 +233,23 @@ mod tests {
         assert_eq!(u32::from_le_bytes(f[40..44].try_into().unwrap()), 480 * 4);
         assert_eq!(i16::from_le_bytes([f[44], f[45]]), 1000);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn only_old_half_made_mp3s_are_cleared() {
+        let dir = std::env::temp_dir().join(format!("selecta-leftovers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let names = ["Selecta a.part.mp3", "Selecta a.chapters", "Selecta a.mp3", "Selecta a.wav", "mine.part.mp3"];
+        for n in names {
+            std::fs::File::create(dir.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        std::fs::write(dir.join("Selecta b.part.mp3"), b"").unwrap();
+        clear_leftovers(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, ["Selecta a.mp3", "Selecta a.wav", "Selecta b.part.mp3", "mine.part.mp3"]);
     }
 
     #[test]

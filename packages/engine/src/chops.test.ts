@@ -174,6 +174,17 @@ describe("vocal chops", () => {
     expect(seen.size).toBeGreaterThan(5);
   });
 
+  it("a line loop never goes quiet for a bar: something answers before the echoes are gone", () => {
+    for (let seed = 0; seed < 100; seed++) {
+      for (const style of ["call", "bounce"] as const) {
+        for (const [P, phase, words, most] of [[1.5, 0, [], 3.1], [3, 0.65, [1, 2], 3.1], [3, 2, [1.2], 3.1], [3.85, 0.08, [0.8, 2.7], 4.3], [3, 0.65, [], 5.1], [6.5, 1, [2, 4.5], 3.1]] as const) {
+          const hits = linePattern(style, 8, seed, P, phase, false, words);
+          hits.forEach((x, i) => expect((hits[i + 1]?.at ?? 32) - x.at - x.len, `${style} ${P}@${phase} seed ${seed} beat ${x.at}`).toBeLessThanOrEqual(most));
+        }
+      }
+    }
+  });
+
   it("a line keeps the place in the bar where it was sung", () => {
     for (let seed = 0; seed < 60; seed++) {
       // Sung as a pickup, just after the "and" of 4; and a hair before the 2.

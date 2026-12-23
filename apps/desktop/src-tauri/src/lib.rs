@@ -176,6 +176,7 @@ async fn record_start(handle: tauri::AppHandle, rec: State<'_, Recorder>, title:
     let path = dir.join(format!("{}.wav", record::file_stem(&title, &when)));
     let slot = rec.0.clone();
     blocking(move || {
+        record::clear_leftovers(&dir);
         let w = record::WavWriter::create(&path, rate, 2).map_err(err)?;
         *slot.lock().unwrap() = Some((w, title));
         Ok(path.to_string_lossy().into_owned())
