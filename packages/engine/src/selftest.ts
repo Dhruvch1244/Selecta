@@ -89,8 +89,10 @@ async function renderFx(id: string, beats: number, at = 0.25): Promise<{ fired: 
   const ctx = new OfflineAudioContext(2, secs * SR, SR);
   await loadLimiter(ctx); // also loads the crusher worklet module
   const deck = new Deck(ctx, "A", ctx.destination);
+  // (A break cut lands up to 24 bars on.)
+  const len = secs + (id.startsWith("cut:") ? 60 : 4);
   // The track must outlast the render, or "silent afterwards" means the file ran out, not that the effect broke it.
-  deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, secs + 4), analysis: fakeAnalysis(secs + 4) });
+  deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, len), analysis: fakeAnalysis(len) });
   deck.play(0, 0.5);
   // 120 BPM: beat = 0.5 s. Effects start at 0.25 s; at most 2 s long here.
   const fired = fire({ ctx, master: ctx.destination }, id, { deck, at, beats: Math.min(beats, 4) });
@@ -182,6 +184,22 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       Math.abs(deck.timeOfBar(4) - 6), // a passed bar comes round again after the jump
     );
     add("pull-up keeps its line (s off)", err, fired && err < 1e-6, "< 1 µs, rewind fired");
+  }
+  // A break cut: the old line up to the downbeat, then 8 bars on, on the grid.
+  {
+    const ctx = new OfflineAudioContext(2, SR, SR);
+    const deck = new Deck(ctx, "A", ctx.destination);
+    deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, 60), analysis: fakeAnalysis(60) });
+    deck.play(0, 20);
+    const fired = fire({ ctx, master: ctx.destination }, "cut:8", { deck, at: 2, beats: 4 });
+    const err = Math.max(
+      Math.abs(deck.position(1) - 21),
+      Math.abs(deck.timeOfBar(10.75) - 1.5),
+      Math.abs(deck.position(2.5) - 38.5), // in the cut's own bar: bar 19 and a quarter
+      Math.abs(deck.position(5) - 41),
+      Math.abs(deck.timeOfBar(20) - 4),
+    );
+    add("break cut stays on the grid (s off)", err, fired && err < 1e-6, "< 1 µs, cut fired");
   }
   // Builds thin a song out but never empty it: a roll and a sweep hold their level
   // into the drop, and a bass cut leaves something of a song that is all sub.

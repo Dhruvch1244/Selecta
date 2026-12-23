@@ -49,7 +49,7 @@ export function FxPad() {
           <section key={cat} aria-label={name} className="mb-2.5 break-inside-avoid">
             <h3 className="mb-1 text-[11px] font-medium text-muted-foreground">{name}</h3>
             <div className="grid grid-cols-3 gap-1">
-              {catalog.filter((c) => c.category === cat).map((f) => (
+              {catalog.filter((c) => c.category === cat && c.family !== "cut").map((f) => (
                 <button
                   key={f.id}
                   type="button"

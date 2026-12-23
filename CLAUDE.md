@@ -362,6 +362,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   14-26 dB down for the last second before a drop. It stops at 2.5 kHz and is lifted
   beat by beat (`makeup`). To tell a hole the mix made from a song's own stop, lay the
   recording beside the original file at the same bar: half of them are the song's.
+- **A shape in the prompt is the arc:** "starts liquid and builds up" and "hard first
+  then calm down" both got their genre's rave curve. `intent::shape` reads them as `rise`
+  and `fall`; "crazy build ups" (before a drop) isn't one.
+- **Long breakdowns are cut, not avoided:** a dozen songs have 24-32 bars without bass
+  between their drops, and no exit point gets round that. `break_cuts` jumps 8-24 bars on
+  (`cut:N`, on a line of 8 bars), before the next song joins; not in a calm set, nor when
+  songs must last longer. Count only bars where the song is alone.
 - **The last song isn't filler:** it ran to its outro, over twice as long as the
   others in a third of sets. `closing_bar` ends it after a drop, where a part ends.
 - **A vocal loop may cover a bar where the host is only its singer:** with that
