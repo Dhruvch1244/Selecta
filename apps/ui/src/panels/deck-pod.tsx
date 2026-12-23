@@ -1,6 +1,7 @@
 import * as React from "react";
 import { type AnyDeckId, autoCues, barOfPos, CUE_SLOTS, type Cue, type Deck, fire, jumpToCue, mergeCues, snapToBeat } from "@selecta/engine";
 import type { Analysis } from "@selecta/protocol";
+import { Fader } from "@/components/studio/fader";
 import { Platter } from "@/components/studio/platter";
 import { OverviewWave } from "@/components/studio/waveform";
 import { api } from "@/lib/api";
@@ -9,7 +10,7 @@ import { cueTriggers, DECK_COLOR, DECK_KEYS, guarded, seekInPhase } from "@/lib/
 import { onFrame } from "@/lib/frame";
 import { hintProps, useHintStore } from "@/lib/hint";
 import { useSet } from "@/lib/set-store";
-import { getEngine, useApp } from "@/lib/store";
+import { getEngine, TEMPO_RANGE, useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 /**
@@ -61,10 +62,11 @@ export function DeckPod({ side }: { side: "left" | "right" }) {
         </p>
         <Tempo deck={deck} enabled={!!view.analysis} native={view.analysis?.bpm} />
       </header>
-      <div className={cn("flex min-h-0 flex-1 gap-3", side === "right" && "flex-row-reverse")}>
-        <div className="hidden aspect-square h-full max-h-[190px] shrink-0 self-center min-[1360px]:block">
+      <div className={cn("flex min-h-0 flex-1 gap-2", side === "right" && "flex-row-reverse")}>
+        <div className="hidden aspect-square h-full max-h-[184px] shrink-0 self-center min-[1360px]:block">
           <Platter deck={deck} color={color} cover={cover} playing={view.playing} enabled={!!view.analysis} onToggle={() => void useApp.getState().togglePlay(id)} />
         </div>
+        <TempoFader id={id} deck={deck} color={color} enabled={!!view.analysis} />
         <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5">
           <OverviewWave deck={deck} color={color} className="h-7 shrink-0" cues={cues} onSeek={(pos) => seekInPhase(deck, pos)} />
           <Transport id={id} deck={deck} color={color} enabled={!!view.analysis} playing={view.playing} />
@@ -114,6 +116,34 @@ function Tempo({ deck, enabled, native }: { deck: Deck; enabled: boolean; native
       <span className="text-[17px] leading-none text-foreground">{t.bpm.toFixed(1)}</span>
       <span className="text-[10px] text-muted-foreground">{t.pct ? `${t.pct > 0 ? "+" : ""}${t.pct.toFixed(1)}%` : "BPM"}</span>
     </span>
+  );
+}
+
+const ownTempo = (v: number) => Math.abs(v - 1) < 0.0015;
+
+/**
+ * The tempo fader: up is faster, a double click is the song's own tempo. While
+ * a set plays it follows what the set does: its moves are timed on that tempo.
+ */
+function TempoFader({ id, deck, color, enabled }: { id: AnyDeckId; deck: Deck; color: string; enabled: boolean }) {
+  const setPlaying = useSet((s) => s.playing);
+  const live = React.useCallback(() => deck.rate, [deck]);
+  return (
+    <div className={cn("flex w-6 shrink-0 flex-col items-center gap-1", !enabled && "pointer-events-none opacity-35")}>
+      <Fader
+        className="min-h-0 w-6 flex-1"
+        color={color}
+        label={`Deck ${id} tempo`}
+        min={1 - TEMPO_RANGE}
+        max={1 + TEMPO_RANGE}
+        defaultValue={1}
+        value={deck.rate}
+        live={live}
+        onChange={(v) => enabled && !setPlaying && useApp.getState().setTempo(id, ownTempo(v) ? 1 : v)}
+        format={(v) => (setPlaying ? "The set rides it. Stop the set to take over" : ownTempo(v) ? "The song's own" : `${v > 1 ? "+" : "−"}${(Math.abs(v - 1) * 100).toFixed(1)}%`)}
+      />
+      <span className="text-[10px] leading-none text-muted-foreground">Tempo</span>
+    </div>
   );
 }
 
@@ -245,7 +275,7 @@ function HotCues({ id, deck, color, cues, setMine, locked }: { id: AnyDeckId; de
               ...(k ? { keys: k } : {}),
             })}
             className={cn(
-              "flex min-h-[26px] min-w-0 items-center gap-1.5 truncate rounded-md border px-2 text-left text-[11px] font-medium disabled:opacity-35 active:translate-y-px",
+              "flex min-h-[26px] min-w-0 items-center gap-1 truncate rounded-md border px-1 text-left text-[11px] font-medium disabled:opacity-35 active:translate-y-px",
               c ? (c.auto ? "text-foreground" : "border-transparent text-background") : "border-dashed border-border text-[var(--ink-faint)]",
             )}
             style={c ? (c.auto ? { borderColor: `color-mix(in srgb, ${color} 55%, transparent)`, background: `color-mix(in srgb, ${color} 14%, transparent)` } : { background: color }) : undefined}

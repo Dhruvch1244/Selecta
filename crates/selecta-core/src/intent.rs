@@ -321,6 +321,7 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
             }
         }
     };
+    let arc = shape(&text, energy).map_or(arc, String::from);
     let dur = duration(&text);
     let mut it = Intent {
         prompt: prompt.trim().to_string(),
@@ -346,6 +347,56 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
     }
     it.title = title_for(&it, top.as_deref());
     it
+}
+
+/// The set's shape, when the prompt says it. ("Starts liquid and builds up to jump
+/// up" and "hard first, then calm down" both got their genre's usual rave.)
+fn shape(text: &str, energy: Energy) -> Option<&'static str> {
+    // (Not "build up" alone: "crazy build ups" are the ones before a drop.)
+    const RISE: &[&str] = &[
+        "builds up",
+        "build it up",
+        "build up to",
+        "builds to",
+        "builds from",
+        "build from",
+        "slowly build",
+        "slowly builds",
+        "slowly building",
+        "gradually build",
+        "gradually builds",
+        "rising energy",
+        "end with bangers",
+        "ends with bangers",
+        "end on a high",
+        "ends on a high",
+    ];
+    const FALL: &[&str] = &[
+        "calm down",
+        "calms down",
+        "calm it down",
+        "cool down",
+        "cools down",
+        "wind down",
+        "winds down",
+        "bring it down",
+        "comedown",
+        "come down",
+    ];
+    const SOFT: &[&str] = &["chill", "slow", "calm", "soft", "liquid", "mellow", "smooth", "deep", "easy", "low", "melodic"];
+    const HARD: &[&str] = &["hard", "heavy", "crazy", "big", "loud", "banging", "strong", "high"];
+    let any = |ws: &[&str]| ws.iter().any(|p| has_phrase(text, p));
+    let at = |verbs: &[&str], how: &[&str]| verbs.iter().any(|v| how.iter().any(|h| has_phrase(text, &format!("{v} {h}"))));
+    let (start, end) = (["start", "starts", "starting", "begin", "begins"], ["end", "ends", "ending", "finish", "finishes"]);
+    let rise = any(RISE) || at(&start, SOFT) || at(&end, HARD);
+    // A set that is chill anyway only winds down as it always does.
+    let fall = (any(FALL) && energy != Energy::Chill) || at(&start, HARD) || at(&end, SOFT) || any(&["hard first", "bangers first"]);
+    match (rise, fall) {
+        (true, false) => Some("rise"),
+        (false, true) => Some("fall"),
+        (true, true) => Some("journey"),
+        _ => None,
+    }
 }
 
 fn title_for(it: &Intent, top: Option<&str>) -> String {
@@ -402,6 +453,19 @@ mod tests {
         assert_eq!(it.energy, Energy::Crazy);
         assert_eq!(it.arc, "rave");
         assert!(!it.duration_explicit);
+    }
+
+    #[test]
+    fn a_shape_in_words_is_the_sets_shape() {
+        let arc = |p: &str| parse(p, &[]).arc;
+        assert_eq!(arc("dnb set that starts liquid and builds up to jump up"), "rise");
+        assert_eq!(arc("start chill and end with bangers, edm 30 min"), "rise");
+        assert_eq!(arc("hard dnb first then calm down at the end"), "fall");
+        assert_eq!(arc("start hard, end chill"), "fall");
+        assert_eq!(arc("starts slow, goes crazy, then cools down"), "journey");
+        // Build-ups before drops, and sets that are simply calm, aren't a shape.
+        assert_eq!(arc("dnb with crazy build ups"), "rave");
+        assert_eq!(arc("chill set to wind down"), "chill");
     }
 
     #[test]
