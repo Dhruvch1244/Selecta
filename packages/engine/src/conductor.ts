@@ -18,7 +18,7 @@ import { setWaveform, waveformAsync } from "./waveform";
 import { chopsOf, readChannels, writeChannels } from "./offload";
 import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
-import { type ChopStyle, renderChops } from "./chops";
+import { echoStep, type ChopStyle, renderChops } from "./chops";
 import { floorPlan, SLOT_BARS, SLOTS, type Weight, weigh } from "./answers";
 import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
@@ -431,8 +431,8 @@ export class Conductor {
    * rate is taken from what the host is really doing, so it can't drift.
    * Vocals come in through a quick high-pass sweep with the host's own
    * vocal ducked; riffs slam in on the one with the host's bass swapped
-   * out. Both end dry on the phrase line: an echo tail on every loop, on top
-   * of the throws, was heard as echo all set long.
+   * out. A vocal echoes out in time when it ends (its last beat only: an echo
+   * over every loop was heard as echo all set long); a riff ends dry.
    */
   private playLayer(index: number, host: Deck, l: Layer, audio: LayerAudio, t0: number, t1: number): void {
     const now = this.engine.ctx.currentTime;
@@ -476,6 +476,8 @@ export class Conductor {
     }
     d.automate(moves);
     d.playLoop(t0, audio.a, audio.len, t1);
+    // (Not where the host sings on alone, or the loop has stepped out already.)
+    if (vocal && !solos.some(([, b]) => b >= t1 - 0.05)) d.echo(t1 - hostBeat, t1, echoStep(hostBeat));
     // The host makes room: its bass for a riff, its vocal for a vocal.
     // Its mids dip into a pocket for the vocal, and its own singer ducks.
     const pocket: Parameters<Deck["automate"]>[0] = [

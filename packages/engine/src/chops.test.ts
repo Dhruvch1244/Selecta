@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, type Slice } from "./chops";
+import { echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -91,6 +91,35 @@ describe("vocal chops", () => {
     let step = 0;
     for (let i = 1; i < o!.length; i++) step = Math.max(step, Math.abs(o![i]! - o![i - 1]!));
     expect(step).toBeLessThan(0.04); // the tone's own slope is 0.031
+  });
+
+  it("a chop rings on, on the beat, until the next one", () => {
+    // Half a beat of tone on the one and on the 4: two and a half beats between them.
+    const beat = (n: number) => Math.round(n * BEAT * SR);
+    const hits = [{ at: 0, len: 0.5, src: 0 }, { at: 3, len: 0.5, src: 0 }];
+    const dry = new Float32Array(beat(4));
+    for (const x of hits) for (let i = 0; i < beat(x.len); i++) dry[beat(x.at) + i] = 0.5 * Math.sin((2 * Math.PI * 700 * i) / SR) * Math.min(1, i / 60, (beat(x.len) - i) / 60);
+    const wet = dry.slice();
+    ringOn([wet], SR, hits, BEAT, echoStep(BEAT));
+    const level = (o: Float32Array, a: number, b: number) => Math.sqrt(o.subarray(beat(a), beat(b)).reduce((s, x) => s + x * x, 0) / (beat(b) - beat(a)));
+    // No hole up to the next word, each echo quieter than the last.
+    const steps = [0.5, 1, 1.5, 2, 2.5].map((b) => level(wet, b, b + 0.5));
+    expect(steps[0]! / level(dry, 0, 0.5)).toBeGreaterThan(0.3);
+    for (let i = 1; i < steps.length; i++) {
+      expect(steps[i]!).toBeLessThan(0.8 * steps[i - 1]!);
+      expect(steps[i]!).toBeGreaterThan(0.4 * steps[i - 1]!);
+    }
+    // The words themselves are untouched.
+    expect(wet.subarray(0, beat(0.5))).toEqual(dry.subarray(0, beat(0.5)));
+    expect(wet.subarray(beat(3), beat(3.5))).toEqual(dry.subarray(beat(3), beat(3.5)));
+    let step = 0;
+    for (let i = 1; i < wet.length; i++) step = Math.max(step, Math.abs(wet[i]! - wet[i - 1]!));
+    expect(step).toBeLessThan(0.11); // the tone's own slope is 0.1
+  });
+
+  it("at a fast tempo it echoes on whole beats", () => {
+    expect(echoStep(60 / 128)).toBeCloseTo(30 / 128);
+    expect(echoStep(60 / 175)).toBeCloseTo(60 / 175);
   });
 
   it("finds the song's line, where it starts and how long it runs", () => {

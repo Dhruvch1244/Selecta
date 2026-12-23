@@ -399,6 +399,48 @@ export function renderChops(src: ChannelBuffer, slices: readonly Slice[], hits: 
   });
 }
 
+/** Seconds between a chop's echoes: half a beat, a whole one where that is a flutter. */
+export const echoStep = (beat: number): number => (beat < 0.4 ? beat : beat / 2);
+
+/** First echo, and each one against the one before (gone after ~3 beats). */
+const ECHO = 0.45;
+const ECHO_BACK = 0.62;
+
+/**
+ * Let every hit ring on in time until the next one: its last beat comes back
+ * every `step` seconds, quieter and darker each time. Cut dry, chops left
+ * holes in the bar and the loop kept falling off the beat. In place, and
+ * never over a word: the next hit silences it.
+ */
+export function ringOn(chs: Float32Array[], sr: number, hits: readonly Hit[], beat: number, step: number): void {
+  const D = Math.round(step * sr);
+  const order = [...hits].sort((a, b) => a.at - b.at);
+  const [lpK, hpK] = [3200, 250].map((f) => 1 - Math.exp((-2 * Math.PI * f) / sr)) as [number, number];
+  const fade = Math.round(0.02 * sr);
+  for (const o of chs) {
+    // (Downwards: a gap is filled from its own hit, never from another's echo.)
+    for (let k = order.length - 1; k >= 0; k--) {
+      const x = order[k]!;
+      const end = Math.min(o.length, Math.round((x.at + x.len) * beat * sr));
+      const to = Math.min(o.length, k + 1 < order.length ? Math.round(order[k + 1]!.at * beat * sr) : o.length);
+      if (to - end < D / 2) continue;
+      const from = Math.max(Math.round(x.at * beat * sr), end - Math.round(beat * sr));
+      // What goes round: the end of the hit, faded in, then its own echoes.
+      const n = to - from;
+      const wet = new Float32Array(n);
+      let [lp, low] = [0, 0];
+      for (let i = D; i < n; i++) {
+        const j = i - D;
+        const dry = from + j < end ? o[from + j]! * Math.min(1, j / fade) * ECHO : 0;
+        lp += lpK * (dry + ECHO_BACK * wet[j]! - lp);
+        low += hpK * (lp - low);
+        wet[i] = lp - low;
+      }
+      for (let i = end - from; i < n; i++) o[from + i]! += wet[i]! * Math.min(1, (i - (end - from)) / fade, (n - 1 - i) / fade);
+    }
+  }
+}
+
 // ---------- lines: the song's own words, played like a DJ plays them ----------
 //
 // A line keeps the place in the bar where it was sung. Singers come in
@@ -441,9 +483,9 @@ function turn(k: number, line: { P: number; phase: number; words: readonly numbe
   return [1, 0.85, 0.7].map((gain, i) => ({ ...cut(lq + i * step, P - last, last), gain })).filter((x) => x.at < 7);
 }
 
-/** 4 slots (of 2 bars, or 4 for a long line): L the line, H its opening alone, "." the host, T a turn. */
+/** 4 slots (of 2 bars, or 4 for a long line): L the line, H its opening alone, T a turn. (Left empty, a slot was 2 bars of nothing.) */
 const LINE_FORMS: Record<"call" | "bounce", string[]> = {
-  call: ["L.LT", "LHLT", "LL.T"],
+  call: ["LHLT", "LLHT", "LTLH"],
   bounce: ["LHLT", "LTLT", "LLLT"],
 };
 

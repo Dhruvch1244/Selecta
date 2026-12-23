@@ -150,7 +150,15 @@ async fn cues_set(app: State<'_, App>, id: String, cues: Vec<HotCue>) -> Res<()>
 
 /// The recording in progress (the master mix streaming to a WAV), and its set title.
 #[derive(Default)]
-struct Recorder(Arc<Mutex<Option<(record::WavWriter, String)>>>);
+struct Recorder(Arc<Mutex<Option<(record::WavWriter, String)>>>, Arc<Mutex<Option<Recorded>>>);
+
+/// The last finished recording, for its MP3.
+struct Recorded {
+    wav: std::path::PathBuf,
+    title: String,
+    entries: Vec<record::TracklistEntry>,
+    seconds: f64,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,7 +201,7 @@ async fn record_chunk(rec: State<'_, Recorder>, request: tauri::ipc::Request<'_>
 /// Finish the WAV and write the tracklist next to it (.cue and .txt).
 #[tauri::command(async)]
 async fn record_stop(rec: State<'_, Recorder>, entries: Vec<record::TracklistEntry>) -> Res<RecordingDone> {
-    let slot = rec.0.clone();
+    let (slot, last) = (rec.0.clone(), rec.1.clone());
     blocking(move || {
         let (w, title) = slot.lock().unwrap().take().ok_or("not recording")?;
         let seconds = w.seconds();
@@ -201,7 +209,21 @@ async fn record_stop(rec: State<'_, Recorder>, entries: Vec<record::TracklistEnt
         let txt = wav.with_extension("txt");
         std::fs::write(&txt, record::tracklist_text(&title, &entries)).map_err(err)?;
         std::fs::write(wav.with_extension("cue"), record::cue_sheet(&wav, &title, &entries)).map_err(err)?;
-        Ok(RecordingDone { wav: wav.to_string_lossy().into_owned(), tracklist: txt.to_string_lossy().into_owned(), seconds })
+        let done = RecordingDone { wav: wav.to_string_lossy().into_owned(), tracklist: txt.to_string_lossy().into_owned(), seconds };
+        *last.lock().unwrap() = Some(Recorded { wav, title, entries, seconds });
+        Ok(done)
+    })
+    .await
+}
+
+/// The recording just finished as an MP3 with a chapter per song (about a
+/// minute for an hour's set, so it is its own step): returns its path.
+#[tauri::command(async)]
+async fn record_mp3(rec: State<'_, Recorder>) -> Res<String> {
+    let last = rec.1.clone();
+    blocking(move || {
+        let r = last.lock().unwrap().take().ok_or("nothing recorded")?;
+        record::mp3(&r.wav, &r.title, &r.entries, r.seconds).map(|p| p.to_string_lossy().into_owned())
     })
     .await
 }
@@ -945,6 +967,7 @@ pub fn run() {
             record_start,
             record_chunk,
             record_stop,
+            record_mp3,
             cues_get,
             cues_set,
             spotify_status,

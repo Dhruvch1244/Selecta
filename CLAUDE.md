@@ -280,8 +280,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   (`home_tempo`), or plays them as one block when an asked length needs them.
   The AI scattered 135-160 BPM songs through a DnB set (7 jumps in 26 songs).
 - **Echo adds up:** throws, a tail on every loop and echo outs together were
-  "too much". Loops end dry, `finish` keeps a ringing effect to one song in
+  "too much". Riff loops end dry, a vocal echoes out its last beat only, `finish` keeps a ringing effect to one song in
   four, and the deck echo's feedback is 0.42.
+- **Dry chops fall off the beat:** cut dry, with whole bars empty, vocal loops were
+  heard as stopping and starting. `ringOn` fills each gap with the last beat of the
+  word, every half beat (a whole one under 0.4 s), quieter and darker, and stops at
+  the next word; the deck's echo carries the last one past the loop's end. A build
+  stays dry: the drop hits out of silence.
 - **The AI's notes are checked, not trusted:** `true_of` drops a note that names
   a song not heard there or a tempo nobody plays at. A loop over a double drop
   is stored on the outgoing track: say so in the prompt's rows.
