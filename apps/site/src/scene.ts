@@ -3,6 +3,8 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { Console, type Shown } from "./console";
+import { type Control, layout } from "./desk";
 import { BARS, COLS } from "./music";
 
 /**
@@ -22,6 +24,8 @@ export interface Look {
   at: [number, number, number];
   /** Where on screen the record sits: a shift by this share of the width / height. */
   shift: [number, number];
+  /** 0 = the record, 1 = the booth (which frames itself: the camera above is ignored). */
+  desk: number;
 }
 
 const RINGS = BARS * 2;
@@ -165,7 +169,7 @@ function label(rpm: number): THREE.CanvasTexture {
 const additive = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide } as const;
 
 export class Scene {
-  readonly look: Look = { unroll: 0, explode: 0, relief: 0.4, cam: [0, 5, 8], at: [0, 0, 0], shift: [0, 0] };
+  readonly look: Look = { unroll: 0, explode: 0, relief: 0.4, cam: [0, 5, 8], at: [0, 0, 0], shift: [0, 0], desk: 0 };
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
@@ -173,6 +177,7 @@ export class Scene {
   private bloom: UnrealBloomPass;
   private mat: THREE.ShaderMaterial;
   private bodies: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
+  private mesh: THREE.Mesh;
   private hub: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private needle: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private sweep: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
@@ -188,6 +193,10 @@ export class Scene {
   private ray = new THREE.Raycaster();
 
   private env: THREE.DataTexture[];
+  private console: Console | null = null;
+  /** Page above the booth that its heading needs, and below it for the page's own bar (px). */
+  room: [number, number] = [150, 70];
+  private frame: { key: string; cam: THREE.Vector3; at: THREE.Vector3; shift: [number, number] } | null = null;
 
   constructor(canvas: HTMLCanvasElement, envelopes: [Uint8Array, Uint8Array], private calm: boolean) {
     const small = innerWidth < 760;
@@ -218,7 +227,7 @@ export class Scene {
         uCyan: { value: CYAN }, uMagenta: { value: MAGENTA }, uViolet: { value: VIOLET }, uWarm: { value: WARM },
       },
     });
-    const mesh = new THREE.Mesh(grooves(small ? 300 : 600), this.mat);
+    const mesh = (this.mesh = new THREE.Mesh(grooves(small ? 300 : 600), this.mat));
     mesh.frustumCulled = false;
     mesh.renderOrder = 2;
     this.scene.add(mesh);
@@ -281,6 +290,63 @@ export class Scene {
     this.resize();
   }
 
+  /** The booth, built the first time it comes near; a phone turned on its side gets the other layout. */
+  private booth(): Console {
+    const tall = innerWidth / innerHeight < 0.95;
+    if (this.console?.plan.tall !== tall) {
+      if (this.console) {
+        this.scene.remove(this.console.group);
+        this.console.dispose();
+      }
+      this.console = new Console(layout(tall), this.env);
+      this.scene.add(this.console.group);
+      this.frame = null;
+    }
+    return this.console!;
+  }
+
+  /** The camera that fits the whole booth between the heading and the page's bar, on any screen. */
+  private framing(c: Console) {
+    const [w, h] = [innerWidth, innerHeight];
+    const key = [w, h, ...this.room, c.plan.tall].join();
+    if (this.frame?.key === key) return this.frame;
+    const { plan } = c;
+    const at = new THREE.Vector3(0, 0.2, plan.z - (plan.tall ? 0.4 : 0.6));
+    const up = plan.tall ? 1.16 : 1.04; // how steeply it is looked down on
+    const cam = new THREE.PerspectiveCamera(this.camera.fov, w / h, 0.1, 120);
+    const back = plan.z - plan.d / 2 - 0.3;
+    const corners = [-1, 1].flatMap((s) => [new THREE.Vector3((s * (plan.w + 0.5)) / 2, 0, plan.z + plan.d / 2 + 0.3), new THREE.Vector3((s * (plan.screen.w + 0.3)) / 2, plan.screen.h * 0.95 + 0.1, back - plan.screen.h * 0.42), new THREE.Vector3((s * (plan.w + 0.5)) / 2, 0, back)]);
+    const box = (dist: number) => {
+      cam.position.set(at.x, at.y + Math.sin(up) * dist, at.z + Math.cos(up) * dist);
+      cam.lookAt(at);
+      cam.updateMatrixWorld();
+      const p = corners.map((v) => v.clone().project(cam));
+      const [xs, ys] = [p.map((v) => v.x), p.map((v) => v.y)];
+      return { wide: Math.max(...xs) - Math.min(...xs), high: Math.max(...ys) - Math.min(...ys), mid: (Math.max(...ys) + Math.min(...ys)) / 2 };
+    };
+    const [top, bottom] = this.room;
+    const free = { wide: 2 * (1 - (w < 760 ? 0.02 : 0.05)), high: (2 * (h - top - bottom)) / h };
+    let [near, far] = [4, 60];
+    for (let i = 0; i < 24; i++) {
+      const d = (near + far) / 2;
+      const b = box(d);
+      if (b.wide <= free.wide && b.high <= free.high) far = d;
+      else near = d;
+    }
+    const b = box(far);
+    // Middle of the free space, in the page's down-is-positive share of the height.
+    const want = (top + (h - top - bottom) / 2) / h - 0.5;
+    return (this.frame = { key, cam: cam.position.clone(), at, shift: [0, want + b.mid / 2] });
+  }
+
+  /** The booth's control under a pointer, and where on the desk that is. */
+  control(x: number, y: number): { c: Control | null; x: number; z: number } | null {
+    if (this.look.desk < 0.9 || !this.console) return null;
+    this.ray.setFromCamera(new THREE.Vector2((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2), this.camera);
+    const hit = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.16), new THREE.Vector3());
+    return hit && { c: this.console.at(hit.x, hit.z), x: hit.x, z: hit.z };
+  }
+
   /** The label says what the platter is turning at. */
   setRpm(rpm: number) {
     this.hub.material.map?.dispose();
@@ -306,7 +372,7 @@ export class Scene {
 
   /** Where a pointer touches the record's plane: angle and radius, or null off the vinyl. */
   touch(x: number, y: number): { angle: number; r: number } | null {
-    if (this.look.unroll > 0.2) return null;
+    if (this.look.unroll > 0.2 || this.look.desk > 0.1) return null;
     this.ray.setFromCamera(new THREE.Vector2((x / innerWidth) * 2 - 1, 1 - (y / innerHeight) * 2), this.camera);
     const hit = this.ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
     if (!hit) return null;
@@ -319,7 +385,7 @@ export class Scene {
   }
   private drift = new THREE.Vector2();
 
-  render(s: { pos: number; offset: number; deck: number[]; stems: number[][]; punch: number; melt: number; time: number; dt: number; fade: number }) {
+  render(s: { pos: number; offset: number; deck: number[]; stems: number[][]; punch: number; melt: number; time: number; dt: number; fade: number; booth: Shown }) {
     const { look: k } = this;
     const u = this.mat.uniforms as Record<string, THREE.IUniform>;
     const set = (n: string, v: number) => (u[n]!.value = v);
@@ -328,7 +394,10 @@ export class Scene {
     set("uOffset", s.offset);
     set("uMelt", s.melt);
     set("uPunch", this.calm ? 0 : s.punch);
-    set("uFade", s.fade);
+    // The record is gone by the time the booth is half way up.
+    const seen = s.fade * Math.max(0, 1 - k.desk * 2.2);
+    set("uFade", seen);
+    this.mesh.visible = seen > 0;
     set("uUnroll", k.unroll);
     set("uExplode", k.explode);
     set("uRelief", k.relief);
@@ -342,14 +411,15 @@ export class Scene {
     const flat = Math.max(0, 1 - k.unroll * 3);
     this.bodies.forEach((m, i) => {
       m.position.y = (i - 1.5) * k.explode * 1.45 - 0.03;
-      m.material.uniforms.uAlpha!.value = flat * (i === 0 ? 1 - k.explode * 0.35 : k.explode * 0.5) * s.fade;
-      m.visible = flat > 0 && (i === 0 || k.explode > 0.02);
+      m.material.uniforms.uAlpha!.value = flat * (i === 0 ? 1 - k.explode * 0.35 : k.explode * 0.5) * seen;
+      m.visible = flat * seen > 0 && (i === 0 || k.explode > 0.02);
     });
     this.hub.position.y = 1.5 * k.explode * 1.45 + 0.01;
     this.hub.rotation.y = -s.pos * Math.PI * 2;
-    this.hub.material.opacity = flat * s.fade;
+    this.hub.material.opacity = flat * seen;
+    this.hub.visible = this.needle.visible = flat * seen > 0;
     this.needle.position.set((R + HUB) / 2 + 0.2, 0.02 + 1.5 * k.explode * 1.45, 0);
-    this.needle.material.opacity = flat * s.fade * (0.75 + s.punch * 0.4);
+    this.needle.material.opacity = flat * seen * (0.75 + s.punch * 0.4);
     const land = Math.max(0, k.unroll * 2 - 1);
     this.sweep.position.set(0, 0.03, (0.5 - (s.pos % 1)) * LONG);
     this.sweep.material.opacity = land;
@@ -362,6 +432,7 @@ export class Scene {
         m.material.color.copy(d ? MAGENTA : CYAN).lerp(WARM, lit).multiplyScalar(0.8 + lit * 0.25 + s.punch * 0.8);
       }
     });
+    this.dust.visible = k.desk < 0.5;
     if (!this.calm) this.dust.rotation.y = s.time * 0.012;
 
     this.drift.lerp(this.calm ? new THREE.Vector2() : this.eye, 1 - Math.exp(-s.dt * 3));
@@ -370,10 +441,24 @@ export class Scene {
     const cam = new THREE.Vector3(...k.cam).sub(at).multiplyScalar(far).add(at);
     this.camera.position.set(cam.x + this.drift.x * 0.55, cam.y - this.drift.y * 0.35, cam.z);
     if (!this.calm) this.camera.position.y += s.punch * 0.12;
+    const shift: [number, number] = [...k.shift];
+    if (k.desk > 0.001) {
+      const c = this.booth();
+      const f = this.framing(c);
+      // It rises into place as the camera comes round to it. Settled, it stays
+      // put: a control that sways under the pointer is hard to grab.
+      this.camera.position.lerp(f.cam, k.desk);
+      at.lerp(f.at, k.desk);
+      for (const i of [0, 1] as const) shift[i] += (f.shift[i] - shift[i]) * k.desk;
+      c.group.visible = true;
+      c.group.position.y = -9 * (1 - k.desk) ** 2;
+      c.update(s.booth, s.dt);
+    } else if (this.console) this.console.group.visible = false;
     this.camera.lookAt(at);
     const [w, h] = [innerWidth, innerHeight];
-    this.camera.setViewOffset(w, h, -k.shift[0] * w, -k.shift[1] * h, w, h);
-    this.bloom.strength = 0.42 + (this.calm ? 0 : s.punch * 0.35);
+    this.camera.setViewOffset(w, h, -shift[0] * w, -shift[1] * h, w, h);
+    // (The booth has words to read: less glow.)
+    this.bloom.strength = 0.42 * (1 - 0.72 * k.desk) + (this.calm ? 0 : s.punch * 0.35);
     if (this.glow) this.composer.render(s.dt);
     else this.renderer.render(this.scene, this.camera);
     this.adapt(s.dt);

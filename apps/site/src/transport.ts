@@ -1,4 +1,5 @@
 import workletUrl from "./deck-worklet.js?url";
+import { eqDb, filterHz } from "./desk";
 import { BAR, BARS, LEN, RATE, type Song } from "./music";
 
 /**
@@ -23,6 +24,9 @@ export class Transport {
   private delay: DelayNode | null = null;
   private node: AudioWorkletNode | null = null;
   private filter: BiquadFilterNode | null = null;
+  /** Per deck: high, mid, low, then the filter knob's low-pass and high-pass. */
+  private eq: BiquadFilterNode[][] = [];
+  private knobs: number[][] = [[0, 0, 0, 0], [0, 0, 0, 0]];
   private send: GainNode | null = null;
   private master: GainNode | null = null;
   private heard: { pos: number; rate: number; t: number } | null = null;
@@ -41,7 +45,7 @@ export class Transport {
       void ctx.resume();
       const [songs] = await Promise.all([this.songs ?? this.load?.() ?? Promise.reject(new Error("no songs")), ctx.audioWorklet.addModule(workletUrl)]);
       this.songs ??= songs;
-      const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, outputChannelCount: [2] });
+      const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
       this.node = node;
       node.port.onmessage = (e) => (this.heard = e.data);
       this.filter = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 20000, Q: 1 });
@@ -51,7 +55,14 @@ export class Transport {
       const back = new GainNode(ctx, { gain: 0.62 });
       this.master = new GainNode(ctx, { gain: 0 });
       const glue = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 4, attack: 0.004, release: 0.16 });
-      node.connect(this.filter).connect(glue);
+      this.eq = [0, 1].map((d) => {
+        const chain = ([["highshelf", 2500], ["peaking", 900], ["lowshelf", 250], ["lowpass", 20000], ["highpass", 20]] as const).map(([type, frequency]) => new BiquadFilterNode(ctx, { type, frequency, Q: type === "peaking" ? 0.6 : 1 }));
+        node.connect(chain[0]!, d);
+        chain.reduce((a, b) => (a.connect(b), b)).connect(this.filter!);
+        return chain;
+      });
+      this.knobs.forEach((k, d) => this.turn(d, k));
+      this.filter.connect(glue);
       this.send.connect(delay).connect(back).connect(delay);
       this.filter.connect(this.send);
       delay.connect(glue);
@@ -122,6 +133,19 @@ export class Transport {
     if (key === this.sent) return;
     this.sent = key;
     this.node?.port.postMessage({ gains: this.gains });
+  }
+  /** The mixer's knobs for a deck: high, mid, low and filter, each -1..1. */
+  setKnobs(d: number, k: readonly number[]) {
+    if (k.every((v, i) => v === this.knobs[d]![i])) return;
+    this.knobs[d] = [...k];
+    this.turn(d, k);
+  }
+  private turn(d: number, k: readonly number[]) {
+    const nodes = this.eq[d];
+    if (!nodes || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const i of [0, 1, 2]) nodes[i]!.gain.setTargetAtTime(eqDb(k[i]!), now, 0.015);
+    filterHz(k[3]!).forEach((f, i) => nodes[3 + i]!.frequency.setTargetAtTime(f, now, 0.02));
   }
   /** Low-pass cutoff (20 kHz = open) and echo send, both glided. */
   setFx(cutoff: number, echo: number, glide = 0.05) {

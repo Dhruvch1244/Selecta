@@ -75,6 +75,12 @@ three screens, snapping at each): snapping to the middle of the words left the
 last section's tail on screen. Content must fit one screen down to 1280x720 and
 390x844; check that every resting point is a section top after a layout change.
 `vercel.json` sets the CSP: check a production build under it, not only dev.
+The playable booth (`#play`) is one list of controls (`layout` in `desk.ts`): the
+3D desk (`console.ts`), the pointer and the plain buttons (keyboard, no WebGL) are
+all made from it, so add a control there, not in the picture. `Desk` lies over what
+the moves do (`Booth`) and only counts while that section is on screen. A finger's
+button fires when the tap ends: the desk fills a phone, and a swipe has to scroll.
+In dev, `desk`, `transport`, `booth` and `scene()` are on `window` for CDP tests.
 
 ## Architecture rules
 

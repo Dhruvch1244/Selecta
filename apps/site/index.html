@@ -28,7 +28,7 @@
 <header>
   <a class="brand" href="#top"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1a1522" stroke="#3a3347"/><path d="M12 2A10 10 0 0 1 22 12" fill="none" stroke="#f5a04b" stroke-width="2.5" stroke-linecap="round"/><circle cx="12" cy="12" r="3" fill="#f5a04b"/></svg>Selecta</a>
   <nav aria-label="Main">
-    <a href="#ask">Sets</a><a href="#grid">Beats</a><a href="#moves">Moves</a><a href="#app">App</a>
+    <a href="#ask">Sets</a><a href="#grid">Beats</a><a href="#moves">Moves</a><a href="#play">Play</a><a href="#app">App</a>
     <a class="btn small" href="#get">Download</a>
   </nav>
 </header>
@@ -84,6 +84,14 @@
       <div class="pads" id="pads"></div>
       <p class="note" id="what" aria-live="polite">&nbsp;</p>
     </div>
+  </section>
+
+  <section class="play-it" id="play" data-scene="play">
+    <div class="copy full">
+      <h2>Play <span class="out">the booth.</span></h2>
+      <p id="touched" aria-live="polite">The app's booth, wired to this page's record. Grab anything.</p>
+    </div>
+    <div class="desk" id="desk" role="group" aria-label="The booth's controls"></div>
   </section>
 
   <section class="app" id="app" data-scene="app">
