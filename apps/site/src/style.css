@@ -38,7 +38,8 @@ b { font-weight: 700; }
 .still body { background: radial-gradient(60vmax 60vmax at 78% 40%, #2a1230, transparent 60%), radial-gradient(50vmax 50vmax at 60% 70%, #0c2a33, transparent 60%), var(--void); background-attachment: fixed; }
 .still .hint { display: none; }
 /* Text needs a quiet ground; the record needs none. Its side follows the copy. */
-.scrim { position: fixed; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgb(9 7 14 / 0.9), rgb(9 7 14 / 0.68) 32%, transparent 60%); transition: opacity 0.6s var(--ease-fluid); }
+.scrim { position: fixed; inset: 0; pointer-events: none; }
+.scrim::before { content: ""; position: absolute; inset: 0; opacity: var(--side, 1); background: linear-gradient(90deg, rgb(9 7 14 / 0.9), rgb(9 7 14 / 0.68) 32%, transparent 60%); }
 .scrim::after { content: ""; position: absolute; inset: 0; background: rgb(9 7 14 / 0.62); opacity: var(--dim, 0); }
 
 header { position: fixed; inset: 0 0 auto; z-index: 10; display: flex; align-items: center; justify-content: space-between; padding: 16px var(--gut); background: linear-gradient(rgb(9 7 14 / 0.85), transparent); }
@@ -125,6 +126,21 @@ h2 { font-size: clamp(54px, min(7.4vw, 11.5vh), 112px); line-height: 0.88; margi
 .pads button.on { border-color: var(--accent); background: var(--accent); color: #160d02; box-shadow: 0 0 44px -6px var(--accent); }
 .pads button.on kbd { color: #5c3508; }
 
+/* The booth: the heading on top, the 3D desk in the rest of the screen. */
+section.play-it { align-items: flex-start; }
+.play-it .copy { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 30px; flex-wrap: wrap; }
+.play-it h2 { margin: 0; font-size: clamp(36px, min(4.6vw, 7.5vh), 68px); }
+.play-it h2 .out { display: inline; }
+.play-it .copy > p { margin: 0; min-height: 1.55em; max-width: none; }
+/* Reachable by keyboard and screen reader; the picture shows where the focus is. */
+.desk { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.still .play-it { flex-wrap: wrap; align-content: center; gap: 18px; }
+.still .desk { position: static; width: 100%; height: auto; clip-path: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; max-width: 1240px; margin-inline: auto; pointer-events: auto; }
+.still .desk button { padding: 9px 4px; border: 1px solid var(--rule); border-top: 3px solid var(--c); border-radius: 4px; background: #141019; color: var(--ink); font: 600 13px var(--font-sans); }
+.still .desk button[aria-pressed="true"] { background: color-mix(in srgb, var(--c) 30%, #141019); }
+.still .desk label { display: flex; flex-direction: column; color: var(--ink-soft); font: 600 13px/1.3 var(--font-sans); }
+.still .desk input { width: 100%; accent-color: var(--c); }
+
 figure { margin: 10px 0 44px; perspective: 1500px; }
 .tilt { transform: rotateX(var(--rx, 24deg)) scale(var(--sc, 0.92)); transform-origin: 50% 100%; border-radius: 8px; overflow: hidden; border: 1px solid rgb(255 255 255 / 0.16); box-shadow: 0 40px 120px -30px #000, 0 0 90px -40px var(--accent); }
 .tilt img { display: block; width: 100%; height: auto; }
@@ -199,7 +215,7 @@ footer a:hover { color: var(--ink); }
   header { padding-block: 12px; }
   nav a:not(.btn) { display: none; }
   /* The record moves to the top of the screen, the words to the bottom. */
-  .scrim { background: linear-gradient(transparent 22%, rgb(9 7 14 / 0.72) 52%, rgb(9 7 14 / 0.9)); }
+  .scrim::before { background: linear-gradient(transparent 22%, rgb(9 7 14 / 0.72) 52%, rgb(9 7 14 / 0.9)); }
   /* The words sit at the bottom here, under the record, just above the booth. */
   section { align-items: flex-end; padding-bottom: calc(var(--booth) + 4vh); }
   .pin { align-items: flex-end; padding-bottom: calc(var(--booth) + 4vh); }
