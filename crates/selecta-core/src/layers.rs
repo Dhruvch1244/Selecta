@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::intent::Intent;
-use crate::planner::{camelot_score, phrases, pull_up_of, shift_camelot, vocal_hook, vox, Candidate, Rng, SetTrack, TransitionKind};
+use crate::planner::{
+    break_cut_of, camelot_score, phrases, pull_up_of, shift_camelot, vocal_hook, vox, Candidate, Rng, SetTrack, TransitionKind,
+};
 
 #[derive(Serialize, Deserialize, TS, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -260,7 +262,10 @@ pub fn place(
                 let len = len_for(part);
                 // (Not across the host's own tempo switch: the loop is locked to one tempo.)
                 // Nor over a pull-up: the host jumps back under it.
-                let pulled = |b: u32| tracks[i].fx.iter().filter_map(pull_up_of).any(|(at, back)| b < at + 1 && b + len > back);
+                let pulled = |b: u32| {
+                    let cut = tracks[i].fx.iter().filter_map(break_cut_of).any(|(at, to)| b < to && b + len > at);
+                    cut || tracks[i].fx.iter().filter_map(pull_up_of).any(|(at, back)| b < at + 1 && b + len > back)
+                };
                 let starts: Vec<u32> = phrases(ha, lo, hi.saturating_sub(len))
                     .into_iter()
                     .filter(|b| b + len <= hi && ha.bpm_over(*b, b + len).is_some() && !pulled(*b))

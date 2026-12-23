@@ -346,6 +346,9 @@ const ARCS: &[(&str, &[(f64, f64)])] = &[
     ("journey", &[(0.0, 0.35), (0.3, 0.6), (0.6, 0.85), (0.8, 0.95), (1.0, 0.6)]),
     ("hype", &[(0.0, 0.7), (0.2, 0.9), (0.5, 0.95), (0.7, 0.85), (0.9, 1.0), (1.0, 0.85)]),
     ("chill", &[(0.0, 0.3), (0.4, 0.5), (0.7, 0.45), (1.0, 0.3)]),
+    // Asked for in words (`intent::shape`).
+    ("rise", &[(0.0, 0.1), (0.5, 0.5), (0.85, 0.95), (1.0, 1.0)]),
+    ("fall", &[(0.0, 0.95), (0.25, 1.0), (0.6, 0.6), (1.0, 0.15)]),
 ];
 
 pub fn arc_at(name: &str, x: f64) -> f64 {
@@ -852,8 +855,10 @@ impl Flow {
     fn score_on(&self, seq: &[usize], shape: &[(f64, f64)]) -> f64 {
         let near = |a: f64, b: f64| 1.0 - (2.0 * (a - b).abs()).min(1.0);
         let mut s = 0.0;
+        // A shape that was asked for is what the set is about.
+        let keep = if matches!(self.arc.as_str(), "rise" | "fall") { 2.4 } else { 1.2 };
         for (i, &t) in seq.iter().enumerate() {
-            s += 1.3 * self.fit[t] + 0.5 * near(self.energy[t], shape[i].0) + 1.2 * near(self.energy[t], shape[i].1);
+            s += 1.3 * self.fit[t] + 0.5 * near(self.energy[t], shape[i].0) + keep * near(self.energy[t], shape[i].1);
             if i > 0 {
                 let k = seq[i - 1] * self.n + t;
                 s += self.edge[k] - if self.jump[k] { 1.2 * self.strict } else { 0.0 };
@@ -992,7 +997,8 @@ impl Flow {
 }
 
 /// Director cues, energies and play times for scripted tracks. Returns the total seconds.
-fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng) -> f64 {
+/// `cuts`: long breakdowns may be cut short (not when songs are wanted whole or longer).
+fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: bool, rng: &mut Rng) -> f64 {
     // FX direction last: it needs every track's final cue points.
     for i in 0..tracks.len() {
         let until = tracks.get(i + 1).map(|n| n.trans.from_bar).unwrap_or(tracks[i].out_bar);
@@ -1031,6 +1037,9 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng
         }
     }
     pull_ups(tracks, seq, intent, rng);
+    if cuts {
+        break_cuts(tracks, seq, intent);
+    }
     let mut total = 0.0;
     for i in 0..tracks.len() {
         let end_bar = tracks.get(i + 1).map(|n| n.trans.enter_at).unwrap_or(tracks[i].out_bar);
@@ -1041,10 +1050,84 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng
             .filter_map(pull_up_of)
             .map(|(at, back)| seq[i].secs(back, at, tracks[i].rate) + seq[i].secs(at, at + 1, tracks[i].rate))
             .sum();
-        tracks[i].est_sec = ((seq[i].secs(tracks[i].in_bar, end_bar, tracks[i].rate) + again) * 10.0).round() / 10.0;
+        let cut: f64 = tracks[i].fx.iter().filter_map(break_cut_of).map(|(at, to)| seq[i].secs(at, to, tracks[i].rate)).sum();
+        tracks[i].est_sec = ((seq[i].secs(tracks[i].in_bar, end_bar, tracks[i].rate) + again - cut) * 10.0).round() / 10.0;
         total += tracks[i].est_sec;
     }
     total
+}
+
+/// (bar it leaves, bar it goes on from) of a break cut.
+pub fn break_cut_of(c: &crate::fx::FxCue) -> Option<(u32, u32)> {
+    let n: u32 = c.fx.strip_prefix("cut:")?.parse().ok()?;
+    Some((c.bar as u32, c.bar as u32 + n))
+}
+
+/// Long breakdowns cut short. A dozen songs of a real library have 24-32 bars
+/// without a bassline between their drops, and any set that plays both drops
+/// sits through them (over 32 s in one song of ten). The DJ's edit: the start
+/// of it, then straight to the bars that build into the drop.
+fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent) {
+    // A calm set is there for its breakdowns.
+    if intent.energy == crate::intent::Energy::Chill || intent.smooth {
+        return;
+    }
+    for i in 0..tracks.len() {
+        let (lo, hi) = crate::layers::solo_range(tracks, i);
+        let (w, t) = (seq[i], &tracks[i]);
+        let a = w.a();
+        let sec = |x: u32, y: u32| w.secs(x, y, t.rate);
+        // (Leaves a song its minute: a short one has no time to lose.)
+        let end = tracks.get(i + 1).map_or(t.out_bar, |n| n.trans.enter_at);
+        let spare = sec(t.in_bar, end) - 60.0;
+        let (mut from, mut best) = (lo, None::<(f64, u32, u32)>);
+        while from < hi {
+            let len = a.bar_bass[(from as usize).min(a.bar_bass.len())..(hi as usize).min(a.bar_bass.len())]
+                .iter()
+                .take_while(|b| **b < 0.35)
+                .count() as u32;
+            let to = from + len;
+            // It has to come back with its bass: a song winding down isn't waiting for a drop.
+            if len > 0 && to < hi && sec(from, to) > 26.0 {
+                for n in [24u32, 16, 8] {
+                    // What is left still breathes, and the build into the drop stays whole.
+                    if n + 8 > len || sec(from, to) - sec(from, from + n) < 14.0 || sec(from, from + n) > spare {
+                        continue;
+                    }
+                    // On a phrase line counted back from the drop, where the fewest words are cut.
+                    let words = |b: u32| vox(w.c, b.saturating_sub(1), b + 1) + vox(w.c, b + n - 1, b + n + 1);
+                    let cost = |b: u32| if (to - b).is_multiple_of(8) { words(b).min(1.1) } else { words(b) };
+                    let at = (from..=to - n - 8)
+                        .filter(|b| (to - b).is_multiple_of(4) && b + n + 2 <= hi && a.bpm_over(b.saturating_sub(1), b + n + 1).is_some())
+                        .filter(|b| t.ramp.is_none_or(|r| b + n < r.from_bar || *b > r.to_bar))
+                        .min_by(|x, y| cost(*x).total_cmp(&cost(*y)));
+                    // (Sung throughout, as most are: only between two eights, where its lines end.)
+                    if let Some(b) = at.filter(|b| (to - b).is_multiple_of(8) || words(*b) < 1.2) {
+                        let saved = sec(b, b + n);
+                        if best.is_none_or(|(s, ..)| saved > s) {
+                            best = Some((saved, b, n));
+                        }
+                        break;
+                    }
+                }
+            }
+            from = to.max(from + 1);
+        }
+        let Some((_, at, n)) = best else { continue };
+        // A song that is pulled up has had its edit.
+        if t.fx.iter().any(|c| pull_up_of(c).is_some()) {
+            continue;
+        }
+        let t = &mut tracks[i];
+        t.fx.retain(|c| c.bar + c.beats / 4.0 <= at as f64 || c.bar >= (at + n + 1) as f64);
+        t.fx.push(crate::fx::FxCue {
+            bar: at as f64,
+            fx: format!("cut:{n}"),
+            beats: 4.0,
+            reason: format!("Breakdown cut {n} bars short: on to the drop"),
+        });
+        t.fx.sort_by(|x, y| x.bar.total_cmp(&y.bar));
+    }
 }
 
 pub const PULL_UP: &str = "Pull up!";
@@ -1155,7 +1238,7 @@ pub fn rescript(
     let work = make_works(intent, &pool, None);
     let seq: Vec<&Work> = work.iter().collect();
     let mut tracks = script(&seq, intent, Some(from), keylock, None, &mut rng);
-    finish(&mut tracks, &seq, intent, &mut rng);
+    finish(&mut tracks, &seq, intent, true, &mut rng);
     Ok(tracks)
 }
 
@@ -1368,7 +1451,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
 
     // 3. Script.
     let mut out = script(&seq, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-    let mut total = finish(&mut out, &seq, intent, &mut rng);
+    let mut total = finish(&mut out, &seq, intent, !opts.whole, &mut rng);
     // The track count came from a guess at each song's play time, and moves
     // cut songs shorter than that: "20 min" sets ran 16-18 min, "15 min" 12.
     // Count again from what the script really plays and order once more,
@@ -1392,7 +1475,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let mut s2: Vec<&Work> = order(again, &mut rng).iter().map(|i| &work[*i]).collect();
         one_block(&mut s2);
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-        let t2 = finish(&mut o2, &s2, intent, &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
         if (t2 - target).abs() < (total - target).abs() {
             (seq, out, total) = (s2, o2, t2);
         }
@@ -1410,7 +1493,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let mut s2: Vec<&Work> = ix.iter().map(|i| &work[*i]).collect();
         one_block(&mut s2);
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-        let t2 = finish(&mut o2, &s2, intent, &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
         if (t2 - target).abs() >= (total - target).abs() {
             break;
         }
@@ -1421,20 +1504,26 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     if !opts.whole && intent.duration_explicit && target - total > 60.0 {
         let usual: Vec<Work> = seq.iter().map(|w| (*w).clone()).collect();
         let most = if intent.rapid { 1.4 } else { 2.5 };
-        let mut stretch = 1.0;
-
-        for _ in 0..4 {
-            if (target - total).abs() <= 45.0 || stretch >= most {
+        // (The longest that came out short, and the shortest that came out long: the
+        // answer is between them. It only went up, from 5 minutes under to 7 over.)
+        let (mut under, mut over) = ((1.0, total), None::<f64>);
+        for _ in 0..5 {
+            if (target - total).abs() <= 45.0 || under.0 >= most {
                 break;
             }
-            stretch = (stretch * (target / total).max(1.05)).min(most);
+            let stretch = over.map_or((under.0 * (target / under.1).max(1.05)).min(most), |o| (under.0 + o) / 2.0);
             let mut longer = usual.clone();
             for w in longer.iter_mut() {
                 w.est_play = (w.est_play * stretch).min(0.85 * w.c.analysis.duration).max(w.est_play);
             }
             let refs: Vec<&Work> = longer.iter().collect();
             let mut o2 = script(&refs, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-            let t2 = finish(&mut o2, &refs, intent, &mut rng);
+            let t2 = finish(&mut o2, &refs, intent, false, &mut rng);
+            if t2 < target {
+                under = (stretch, t2);
+            } else {
+                over = Some(stretch);
+            }
             if (t2 - target).abs() < (total - target).abs() {
                 total = t2;
                 out = o2;
@@ -2734,6 +2823,29 @@ mod tests {
         assert_eq!(stops(&a, 16, 48), 0);
         a.bar_energy[30] = 0.1;
         assert_eq!((stops(&a, 16, 48), stops(&a, 32, 48)), (1, 0));
+    }
+
+    #[test]
+    fn a_long_breakdown_is_cut_short_before_its_drop() {
+        let layout: &[(&str, usize)] = &[("groove", 24), ("drop", 32), ("break", 32), ("drop", 48), ("outro", 16)];
+        let c = mapped("a", 126.0, "8A", layout);
+        let run = |prompt: &str| {
+            let it = intent::parse(prompt, &[]);
+            let pool: Vec<(&Candidate, f64)> = vec![(&c, 1.0), (&c, 1.0)];
+            let w = make_works(&it, &pool, None);
+            let seq: Vec<&Work> = w.iter().collect();
+            let mut t = script(&seq[..1], &it, None, true, None, &mut Rng::new(1));
+            t[0].out_bar = 136;
+            let whole = seq[0].secs(t[0].in_bar, 136, 1.0);
+            finish(&mut t, &seq[..1], &it, true, &mut Rng::new(1));
+            (t[0].clone(), whole)
+        };
+        let (t, whole) = run("house party");
+        let (at, to) = t.fx.iter().find_map(break_cut_of).expect("a 61 s breakdown is cut");
+        assert!(at >= 56 && to + 8 <= 88 && (88 - to) % 4 == 0, "{at}-{to}");
+        assert!((whole - t.est_sec - c.analysis.secs(at, to)).abs() < 0.2, "its time is taken off");
+        assert!(t.fx.iter().all(|c| break_cut_of(c).is_some() || c.bar + c.beats / 4.0 <= at as f64 || c.bar >= to as f64), "{:?}", t.fx);
+        assert!(run("chill house").0.fx.iter().all(|c| break_cut_of(c).is_none()), "a calm set keeps its breakdowns");
     }
 
     /// Analysed once for all tests: that is most of what they would spend their time on.
