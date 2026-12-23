@@ -264,6 +264,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   order and improves it. Its noise is what makes two seeds two sets: a last
   pass without noise ended in the same order every time, so plain faults are
   weighed heavier (`strict`) instead. Check variety as well as jumps after a change.
+- **Songs at one tempo move together:** moved one by one, a few songs on the wrong
+  side of a tempo step cost a jump each on the way, so the order got stuck
+  (`Flow::improve` moves runs of up to 6). What jumps are left are a switch-up's
+  place: it lost to slams on the same bar because its ride, 8 bars back from a drop,
+  began off a phrase line. In `plan_db` the seed is the prompt's *position* in the
+  call: pass 30 prompts in one call, not 6 calls of 5 (that is 5 seeds, 6 times).
 - **8A and 2A don't clash:** keylock shifts a song by a semitone, which is seven
   steps on the wheel. Keys that need two semitones (8A and 11A) do: only stem moves
   shift that far, so double drops there become trades and drum swaps.
