@@ -6,6 +6,7 @@ import { Input } from "@/components/dsgn/input";
 import { Knob } from "@/components/studio/knob";
 import { MOVE_LABEL } from "@/lib/decks";
 import { onFrame } from "@/lib/frame";
+import { useCover } from "@/lib/covers";
 import { hintProps } from "@/lib/hint";
 import { getConductor, useSet } from "@/lib/set-store";
 import { switchesTempo } from "@selecta/engine";
@@ -244,6 +245,18 @@ function Notes({ notes }: { notes: string[] }) {
 
 const switches = (t: SetTrack) => switchesTempo({ beat: 60 / t.bpm, change: t.change });
 
+/** A song's block in the timeline: its cover, tinted by its deck and dark enough under the words. */
+function Clip({ id, deck, on, height }: { id: string; deck: string; on: boolean; height: number }) {
+  const cover = useCover(id);
+  const tint = (strong: number) => `color-mix(in srgb, ${deck} ${strong}%, var(--card))`;
+  return (
+    <span aria-hidden className="absolute inset-x-0 bottom-0 overflow-hidden" style={{ height: `${height}%`, background: tint(on ? 46 : 20), borderTop: `2px solid ${deck}` }}>
+      {cover && <img src={cover} alt="" draggable={false} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: on ? 0.95 : 0.6 }} />}
+      {cover && <span className="absolute inset-0" style={{ background: `linear-gradient(to top, ${tint(on ? 30 : 12)} 38%, color-mix(in srgb, ${tint(on ? 30 : 12)} 82%, transparent) 64%, transparent)` }} />}
+    </span>
+  );
+}
+
 function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: string[]; current: number }) {
   const total = tracks.reduce((s, t) => s + Math.max(20, t.estSec), 0);
   const head = React.useRef<HTMLDivElement>(null);
@@ -290,7 +303,7 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
             })}
           >
             {/* The arc: each song stands as tall as its energy. */}
-            <span aria-hidden className="absolute inset-x-0 bottom-0" style={{ height: `${46 + 54 * t.energy}%`, background: `color-mix(in srgb, ${deck} ${on ? 46 : 20}%, var(--card))`, borderTop: `2px solid ${deck}` }} />
+            <Clip id={t.id} deck={deck} on={on} height={46 + 54 * t.energy} />
             {(t.layers ?? []).map((l, k) => {
               // Where the loop rides this track, along the clip.
               const span = Math.max(1, (tracks[i + 1]?.trans.enterAt ?? t.outBar) - t.inBar);

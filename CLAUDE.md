@@ -367,6 +367,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   14-26 dB down for the last second before a drop. It stops at 2.5 kHz and is lifted
   beat by beat (`makeup`). To tell a hole the mix made from a song's own stop, lay the
   recording beside the original file at the same bar: half of them are the song's.
+- **A shape in the prompt is the arc:** "starts liquid and builds up" and "hard first
+  then calm down" both got their genre's rave curve. `intent::shape` reads them as `rise`
+  and `fall`; "crazy build ups" (before a drop) isn't one.
+- **Long breakdowns are cut, not avoided:** a dozen songs have 24-32 bars without bass
+  between their drops, and no exit point gets round that. `break_cuts` jumps 8-24 bars on
+  (`cut:N`, on a line of 8 bars), before the next song joins; not in a calm set, nor when
+  songs must last longer. Count only bars where the song is alone.
 - **The last song isn't filler:** it ran to its outro, over twice as long as the
   others in a third of sets. `closing_bar` ends it after a drop, where a part ends.
 - **A vocal loop may cover a bar where the host is only its singer:** with that
@@ -430,6 +437,19 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   scheduled from `timeOfBar` on a steady grid, and loops on C/D are locked
   to the host's rate. A ramp ends 2 bars before the next move, and layers
   are kept out of its bars (`solo_range`).
+
+- **A tempo fader is for hands:** `setTempo` turns the deck at once and re-renders
+  keylock 350 ms after the hand rests (a whole song is seconds of work). While a set
+  plays it only shows the set's tempo: every scheduled move is timed on it. A loop has
+  its own buffer and its own position line, so `setRate` and `swapBuffer` handle it
+  apart (a swap in a loop was scheduled at `busyUntil`, which is Infinity there).
+- **A rip's cover is a video thumbnail:** the picture in the file is 16:9 (or 4:3 with
+  bars), so `art.rs` cuts its middle square, and names get cut in half. The release's
+  own cover comes from Apple's iTunes search (opt-in, sends artist and title), only for
+  a shared artist and the same title. It answers ~20 questions a minute, then 429:
+  keep `PACE`, one question at a time. Deezer's API answers empty lists in India.
+- **A mix's cover is a print:** the covers' own colours side by side were a mess (the
+  user's word was "nope"), so `mix-cover.ts` prints them all in two inks (`--sleeve-*`).
 
 - **Spotify's API changed in 2026:** `/playlists/{id}/items` with `items.item`
   (not `/tracks`), search capped at 10 hits, and an app stops working when its owner has

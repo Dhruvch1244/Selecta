@@ -168,16 +168,20 @@ pub fn clear_leftovers(dir: &Path) {
     }
 }
 
-/// A 320 kbps MP3 next to the WAV, with a chapter per song. Needs ffmpeg.
+/// A 320 kbps MP3 next to the WAV, with a chapter per song, and the mix's cover
+/// inside when its picture lies next to the WAV (`.jpg`). Needs ffmpeg.
 /// Written under another name first, so a failed one is never left behind.
 pub fn mp3(wav: &Path, title: &str, entries: &[TracklistEntry], seconds: f64) -> std::result::Result<PathBuf, String> {
     let (out, part, meta) = (wav.with_extension("mp3"), wav.with_extension("part.mp3"), wav.with_extension("chapters"));
     std::fs::write(&meta, chapters(title, entries, seconds)).map_err(|e| e.to_string())?;
-    let ran = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-nostdin", "-y", "-i"])
-        .arg(wav)
-        .args(["-f", "ffmetadata", "-i"])
-        .arg(&meta)
+    let cover = wav.with_extension("jpg");
+    let mut ffmpeg = std::process::Command::new("ffmpeg");
+    ffmpeg.args(["-v", "error", "-nostdin", "-y", "-i"]).arg(wav).args(["-f", "ffmetadata", "-i"]).arg(&meta);
+    if cover.exists() {
+        ffmpeg.arg("-i").arg(&cover).args(["-map", "2:v", "-c:v", "copy", "-disposition:v", "attached_pic"]);
+        ffmpeg.args(["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"]);
+    }
+    let ran = ffmpeg
         .args(["-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"])
         .arg(&part)
         .output();
@@ -263,17 +267,23 @@ mod tests {
         let mut w = WavWriter::create(&dir.join("t.wav"), 48000, 2).unwrap();
         w.append_bytes(&vec![0; 2 * 48000 * 4]).unwrap();
         let wav = w.finish().unwrap();
+        std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1"])
+            .arg(wav.with_extension("jpg"))
+            .output()
+            .ok();
         let out = match mp3(&wav, "Set", &e, 2.0) {
             Ok(p) => p,
             Err(why) => return eprintln!("skipping: {why}"),
         };
-        let probe = std::process::Command::new("ffprobe").args(["-v", "error", "-show_chapters"]).arg(&out).output();
+        let probe = std::process::Command::new("ffprobe").args(["-v", "error", "-show_chapters", "-show_streams"]).arg(&out).output();
         if let Ok(p) = probe {
             let p = String::from_utf8_lossy(&p.stdout).into_owned();
             assert_eq!(p.matches("[CHAPTER]").count(), 2, "{p}");
             assert!(p.contains("TAG:title=A=B - Two; #2"), "{p}");
+            assert!(p.contains("DISPOSITION:attached_pic=1"), "the cover is inside: {p}");
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "only the WAV and the MP3");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "only the WAV, its cover and the MP3");
         std::fs::remove_dir_all(dir).ok();
     }
 

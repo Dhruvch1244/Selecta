@@ -8,6 +8,9 @@ import { create } from "zustand";
 import { api, type AudioOutput, type Settings } from "./api";
 import { loadTrackAudio } from "./track-audio";
 
+/** How far a tempo fader goes: past 8% keylock starts to smear a voice. */
+export const TEMPO_RANGE = 0.08;
+
 let engine: Engine | null = null;
 /** Each deck's track as decoded, before any keylock render (what keylock re-shifts from). */
 const originals: Record<AnyDeckId, AudioBuffer | null> = { A: null, B: null, C: null, D: null };
@@ -71,6 +74,7 @@ interface State {
   togglePlay: (deck: AnyDeckId) => Promise<void>;
   cue: (deck: AnyDeckId) => void;
   sync: (deck: AnyDeckId) => void;
+  setTempo: (deck: AnyDeckId, rate: number) => void;
   /** Mirror the engine's play state into the deck views (sets and loop decks start and stop decks too). */
   syncPlaying: () => void;
   setStatus: (s: string) => void;
@@ -78,6 +82,29 @@ interface State {
 
 export const useApp = create<State>((set, get) => {
   const patchDeck = (id: AnyDeckId, p: Partial<DeckView>) => set((s) => ({ decks: { ...s.decks, [id]: { ...s.decks[id], ...p } } }));
+  const settling: Partial<Record<AnyDeckId, ReturnType<typeof setTimeout>>> = {};
+
+  /** Keylock: re-render the deck at the pitch its tempo took away, then swap that in seamlessly. */
+  const keepKey = (id: AnyDeckId, done?: () => void) => {
+    const me = getEngine().all[id];
+    const [orig, rate, trackId] = [originals[id], me.rate, me.track?.id];
+    if (get().settings?.keylock === false || !orig || !me.track) return;
+    const semis = keylockSemitones(rate);
+    // Back at the song's own speed: nothing to do, unless it plays from a shifted copy.
+    if (Math.abs(semis) < 0.01 && me.track.buffer === orig) return;
+    const pos = me.position();
+    const current = () => me.track?.id === trackId && Math.abs(me.rate - rate) < 1e-6; // not moved on meanwhile
+    // Two stages so keylock engages in seconds: the next 45 s first, then the whole track.
+    void (async () => {
+      const soon = await shiftPitch(orig, semis, { from: pos - 2, to: pos + 45 });
+      if (!current()) return;
+      me.swapBuffer(soon);
+      done?.();
+      if (soon === orig) return;
+      const all = await shiftPitch(orig, semis, { from: pos - 2, to: orig.duration });
+      if (current()) me.swapBuffer(all);
+    })().catch((e) => console.warn("keylock render failed:", e));
+  };
 
   return {
     settings: null,
@@ -223,23 +250,19 @@ export const useApp = create<State>((set, get) => {
       patchDeck(id, { rate, playing: me.playing });
       const pct = `${rate >= 1 ? "+" : ""}${((rate - 1) * 100).toFixed(2)}%`;
       get().setStatus(`Deck ${id} synced to deck ${other.id}: ${other.bpm.toFixed(2)} BPM (${pct}).`);
-      // Keylock: re-render the next few minutes at the corrected pitch, then swap it in seamlessly.
-      const orig = originals[id];
-      if (get().settings?.keylock !== false && orig && me.track && Math.abs(keylockSemitones(rate)) >= 0.01) {
-        const trackId = me.track.id;
-        const pos = me.position();
-        const semis = keylockSemitones(rate);
-        const current = () => me.track?.id === trackId && Math.abs(me.rate - rate) < 1e-6; // not moved on meanwhile
-        // Two stages so keylock engages in seconds: the next 45 s first, then the whole track.
-        void (async () => {
-          const soon = await shiftPitch(orig, semis, { from: pos - 2, to: pos + 45 });
-          if (!current()) return;
-          me.swapBuffer(soon);
-          get().setStatus(`Deck ${id} synced (${pct}), keylock on: original key.`);
-          const all = await shiftPitch(orig, semis, { from: pos - 2, to: orig.duration });
-          if (current()) me.swapBuffer(all);
-        })().catch((e) => console.warn("keylock render failed:", e));
-      }
+      keepKey(id, () => get().setStatus(`Deck ${id} synced (${pct}), keylock on: original key.`));
+    },
+
+    /** A hand on the tempo fader. The key follows with the speed until it rests, then keylock puts it back. */
+    setTempo: (id, rate) => {
+      const d = getEngine().all[id];
+      const now = getEngine().ctx.currentTime;
+      // (An effect that has taken over playback ends on the old tempo's beat.)
+      if (!d.track || (d.busyUntil !== Infinity && d.busyUntil > now)) return;
+      d.setRate(Math.min(1 + TEMPO_RANGE, Math.max(1 - TEMPO_RANGE, rate)));
+      patchDeck(id, { rate: d.rate });
+      clearTimeout(settling[id]);
+      settling[id] = setTimeout(() => keepKey(id), 350);
     },
   };
 });

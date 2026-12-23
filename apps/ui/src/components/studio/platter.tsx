@@ -15,7 +15,7 @@ const TURN = 1.8;
  * transforms and opacity change per frame: the drawing itself changes when
  * the needle crosses a degree.
  */
-export function Platter({ deck, color, playing, enabled, onToggle }: { deck: Deck; color: string; playing: boolean; enabled: boolean; onToggle: () => void }) {
+export function Platter({ deck, color, cover, playing, enabled, onToggle }: { deck: Deck; color: string; cover: string | null; playing: boolean; enabled: boolean; onToggle: () => void }) {
   const cv = React.useRef<HTMLCanvasElement>(null);
   const label = React.useRef<HTMLDivElement>(null);
   const glow = React.useRef<HTMLDivElement>(null);
@@ -115,7 +115,12 @@ export function Platter({ deck, color, playing, enabled, onToggle }: { deck: Dec
       <canvas ref={cv} aria-hidden className="absolute inset-1 h-[calc(100%-0.5rem)] w-[calc(100%-0.5rem)]" />
       <div className="absolute inset-[29%]">
         <div ref={label} aria-hidden className={cn("relative h-full w-full rounded-full will-change-transform", !enabled && "opacity-40")} style={{ background: color }}>
-          <span className="absolute left-1/2 top-[6%] h-[22%] w-[3px] -translate-x-1/2 rounded-full bg-background" />
+          {cover ? (
+            // The song's cover is the label, with a ring of the deck's colour round it.
+            <img src={cover} alt="" draggable={false} className="absolute inset-[3px] h-[calc(100%-6px)] w-[calc(100%-6px)] rounded-full object-cover" />
+          ) : (
+            <span className="absolute left-1/2 top-[6%] h-[22%] w-[3px] -translate-x-1/2 rounded-full bg-background" />
+          )}
           <span className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-background" />
         </div>
       </div>

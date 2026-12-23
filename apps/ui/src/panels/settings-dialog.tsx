@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/dsgn/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/dsgn/select";
 import { Switch } from "@/components/dsgn/switch";
+import { refreshCovers } from "@/lib/covers";
 import { api } from "@/lib/api";
 import { onFrame } from "@/lib/frame";
 import { getEngine, outputDelayMs, useApp } from "@/lib/store";
@@ -146,6 +147,12 @@ export function SettingsDialog({ open: isOpen, onOpenChange }: { open: boolean; 
             hint="Show synced lyrics in the stage view (P), looked up on lrclib.net. This sends each played track's artist, title, album and length to lrclib.net; answers are cached in your library."
           >
             <Switch checked={settings.lyricsOnline ?? false} onCheckedChange={(v) => void saveSettings({ ...settings, lyricsOnline: v })} aria-label="Look up stage lyrics on lrclib.net" />
+          </Row>
+          <Row
+            label="Album covers"
+            hint="Look up each song's own cover in Apple's iTunes search, instead of the picture inside its file (a video's thumbnail, in a rip). This sends the artist and title to Apple; covers are kept on this computer."
+          >
+            <Switch checked={settings.coversOnline ?? false} onCheckedChange={(v) => void saveSettings({ ...settings, coversOnline: v }).then(refreshCovers)} aria-label="Look up album covers on iTunes" />
           </Row>
         </Section>
 

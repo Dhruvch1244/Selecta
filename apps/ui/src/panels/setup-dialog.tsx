@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Button } from "@/components/dsgn/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/dsgn/dialog";
 import { Switch } from "@/components/dsgn/switch";
+import { refreshCovers } from "@/lib/covers";
 import { api } from "@/lib/api";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -110,9 +111,15 @@ export function SetupDialog() {
 
         {step === 3 && (
           <div className="flex flex-col gap-3">
-            <p className="text-[12px] text-muted-foreground">Selecta works offline. These two go online only if you turn them on.</p>
+            <p className="text-[12px] text-muted-foreground">Selecta works offline. These go online only if you turn them on.</p>
             <Row label="Stage lyrics" hint="Look up synced lyrics on lrclib.net (sends each played track's artist, title, album and length).">
               <Switch checked={settings.lyricsOnline} onCheckedChange={(v) => void saveSettings({ ...settings, lyricsOnline: v })} aria-label="Look up stage lyrics on lrclib.net" />
+            </Row>
+            <Row
+              label="Album covers"
+              hint="Look up each song's own cover in Apple's iTunes search, instead of the picture inside its file (a video's thumbnail, in a rip). This sends the artist and title to Apple; covers are kept on this computer."
+            >
+              <Switch checked={settings.coversOnline ?? false} onCheckedChange={(v) => void saveSettings({ ...settings, coversOnline: v }).then(refreshCovers)} aria-label="Look up album covers on iTunes" />
             </Row>
             <Row label="Check for updates" hint="Once a day, ask GitHub whether a newer Selecta is out. Nothing about you or your music is sent.">
               <Switch checked={settings.checkUpdates} onCheckedChange={(v) => void saveSettings({ ...settings, checkUpdates: v })} aria-label="Check for updates" />

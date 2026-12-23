@@ -5,6 +5,7 @@ import catalog from "@selecta/protocol/fx-catalog.json";
 import { fit, resolveColor } from "@/components/studio/waveform";
 import { onFrame, setText } from "@/lib/frame";
 import { api } from "@/lib/api";
+import { useCover } from "@/lib/covers";
 import { hintProps } from "@/lib/hint";
 import { leadDeck } from "@/lib/now-playing";
 import { getConductor, useSet } from "@/lib/set-store";
@@ -125,6 +126,7 @@ export function StageView({ onClose }: { onClose: () => void }) {
   }, [id]);
 
   const color = id ? DECK_COLOR[id] : "var(--ink-faint)";
+  const cover = useCover(view?.trackId);
   const title = view?.title || "Nothing playing";
   const artist = view?.artist || (id ? "" : "Start a set or play a deck");
 
@@ -157,10 +159,15 @@ export function StageView({ onClose }: { onClose: () => void }) {
               {cur ? (cur.trans.kind === "start" ? " · Opening track" : ` · Came in on ${withArticle((MOVE_LABEL[cur.trans.kind] ?? cur.trans.kind).toLowerCase())}`) : ""}
             </span>
           </div>
-          <h1 className="truncate pb-2 font-display text-7xl font-semibold leading-none" style={{ color }}>
-            {title}
-          </h1>
-          <p className="truncate text-3xl text-muted-foreground">{artist}</p>
+          <div className="flex items-center gap-6">
+            {cover && <img src={cover} alt="" className="h-40 w-40 shrink-0 rounded-md border-2 object-cover [@media(max-height:700px)]:h-24 [@media(max-height:700px)]:w-24" style={{ borderColor: color }} />}
+            <div className="min-w-0">
+              <h1 className="truncate pb-2 font-display text-7xl font-semibold leading-none" style={{ color }}>
+                {title}
+              </h1>
+              <p className="truncate text-3xl text-muted-foreground">{artist}</p>
+            </div>
+          </div>
           {view?.analysis && (
             <div className="flex items-baseline gap-6 font-mono text-xl tabular-nums text-muted-foreground">
               <span>

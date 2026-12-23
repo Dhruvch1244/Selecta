@@ -381,8 +381,14 @@ export class Deck {
 
   /** Change playback rate at a grid-safe instant, re-anchoring the base line so the grid stays continuous. */
   setRate(rate: number, at = this.ctx.currentTime): void {
-    const when = Math.max(at, this.ctx.currentTime);
+    // (A loop that starts on the next beat takes the new rate with it.)
+    const when = Math.max(at, this.ctx.currentTime, this.loop ? (this.ov?.t0 ?? 0) : 0);
     const pos = this.position(when);
+    if (this.loop && this.ov) {
+      // Round the loop from where it is, at the new rate.
+      const { a, len } = this.loop;
+      this.ov = { ...this.ov, posFn: (t) => a + ((((pos - a + (t - when) * rate) % len) + len) % len) };
+    }
     const b = this.before;
     if (b && when < b.until) {
       // Before a scheduled jump: both lines take the new rate, the jump stays.
@@ -493,14 +499,21 @@ export class Deck {
     if (!t || buffer.length !== t.buffer.length) return;
     this.track = { ...t, buffer };
     if (!this.src || this.stoppedAt !== Infinity) return;
-    const at = Math.max(this.ctx.currentTime + 0.05, this.busyUntil);
-    const pos = posAt(this.base, at);
+    const loop = this.loop;
+    const at = Math.max(this.ctx.currentTime + 0.05, loop ? (this.ov?.t0 ?? 0) : this.busyUntil);
+    const pos = loop ? this.position(at) - loop.a : posAt(this.base, at);
     this.vca.gain.cancelScheduledValues(at - DECLICK);
     this.vca.gain.setValueAtTime(1, at - DECLICK);
     this.vca.gain.linearRampToValueAtTime(0, at);
     this.vca.gain.linearRampToValueAtTime(1, at + DECLICK);
     this.src.stop(at);
-    const s = this.source(buffer);
+    // (A loop plays from a buffer of its own: cut from the new one, it goes on where it was.)
+    const s = this.source(loop ? loopBuffer(this.ctx, buffer, loop.a, loop.len) : buffer);
+    if (loop) {
+      s.loop = true;
+      s.loopStart = 0;
+      s.loopEnd = loop.len;
+    }
     s.start(at, Math.max(0, pos));
     s.onended = () => {
       if (this.src === s) {
