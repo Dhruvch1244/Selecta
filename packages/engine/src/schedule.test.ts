@@ -1,5 +1,6 @@
 import type { Transition } from "@selecta/protocol";
 import { describe, expect, it } from "vitest";
+import type { Floor } from "./answers";
 import { KILL_DB, scheduleTransition, type Move } from "./schedule";
 
 const barSec = 1.379; // 174 BPM
@@ -103,6 +104,59 @@ describe("scheduleTransition", () => {
         expect(at).toEqual([...at].sort((a, b) => a - b));
       }
     }
+  });
+
+  const value = (moves: Move[], side: string, target: string, t: number, start: number) =>
+    moves.filter((m) => m.side === side && m.target === target && (m.until ?? m.at) <= t + 1e-9).sort((a, b) => a.at - b.at).at(-1)?.value ?? start;
+
+  it("a trade's first cut is the incoming's drop, a quarter of the way in, after a beat without bass", () => {
+    for (const len of [8, 16]) {
+      for (let from = 32; from < 160; from += 8) {
+        for (const kits of [false, true]) {
+          const s = scheduleTransition(tr({ kind: "trade", fromBar: from, len, enterAt: from, swapAt: from + len }), barTime, barSec, { kits });
+          const first = s.moves.filter((m) => m.side === "in" && m.target === "fader" && m.value === 1 && m.until !== undefined)[0]!;
+          expect(first.until).toBeCloseTo(barTime(from + len / 4), 6);
+          expect(value(s.moves, "out", "low", barTime(from + len / 4 - 0.1), 0)).toBe(KILL_DB);
+          expect(value(s.moves, "out", "low", barTime(from + len / 4 + 0.1), 0)).toBe(0);
+          // Whatever the shape, one bassline and one kit at any moment, and the incoming alone at the end.
+          for (let e = 0.5; e < len * 8; e++) {
+            const t = barTime(from + e / 8);
+            const heard = (side: string, part: string) => value(s.moves, side, "fader", t, side === "out" ? 1 : 0) * value(s.moves, side, part, t, 1);
+            for (const part of ["music", "drums", "vox"]) expect(heard("out", part) + heard("in", part), `${part} at ${e / 8}`).toBe(1);
+          }
+          for (const [side, v] of [["in", 1], ["out", 0]] as const) expect(value(s.moves, side, "fader", s.outEndsAt, 1)).toBe(v);
+          for (const part of ["music", "vox", "drums"]) expect(value(s.moves, "in", part, s.outEndsAt, 1)).toBe(1);
+        }
+      }
+    }
+  });
+
+  it("double drop with drum stems: one kit and one bassline at a time, and the basslines answer each other", () => {
+    const seen = new Set<string>();
+    const floors: Floor[][] = [
+      ["in", "in", "in", "in", "answer", "in", "answer", "in"],
+      ["bass", "bass", "in", "answer", "thin", "thin", "in", "in"],
+      ["thin", "in", "answer", "bass", "in", "in", "answer", "in"],
+    ];
+    for (let from = 32; from < 160; from += 8) {
+      const swap = from + 16;
+      const floor = floors[(from / 8) % 3]!;
+      const s = scheduleTransition(tr({ kind: "double_drop", fromBar: from, len: 32, enterAt: from, swapAt: swap }), barTime, barSec, { kits: true, floor });
+      for (let b = from + 0.5; b < swap + 16; b += 0.5) {
+        const t = barTime(b) + 0.05;
+        expect(value(s.moves, "out", "drums", t, 1) + value(s.moves, "in", "drums", t, 1), `kit at ${b}`).toBe(1);
+        // (The beat before the drop has none.)
+        const bass = (side: string) => (value(s.moves, side, "low", t, 0) === 0 && value(s.moves, side, "music", t, 1) === 1 ? 1 : 0);
+        const f = b < swap ? "before" : floor[Math.floor((b - swap) / 2)]!;
+        seen.add(f);
+        // Before the drop the outgoing's; then the incoming's, unless its bass is missing (it has none to clash) or being answered.
+        expect(bass("out"), `${f} at ${b}`).toBe(f === "in" ? 0 : 1);
+        expect(bass("in"), `${f} at ${b}`).toBe(f === "answer" || f === "before" ? 0 : 1);
+      }
+      expect(value(s.moves, "in", "music", s.outEndsAt, 1)).toBe(1);
+      expect(value(s.moves, "out", "fader", s.outEndsAt, 1)).toBe(0);
+    }
+    expect(seen.size).toBe(5);
   });
 
   it("melt and roll in: the incoming runs under the outgoing and its bass lands on the drop", () => {

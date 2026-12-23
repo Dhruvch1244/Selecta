@@ -435,7 +435,7 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          - beatmatched (need BPMs within 10% of each other, or half/double): blend (long), bassswap, double_drop (both have drops),\n\
            filter, mashup (both drops at once, one vocal: both need vocals% > 20), bootleg (its vocal rides the previous beat for\n\
            16-32 bars: it needs a 'hook'), acapella_build (its vocal over the previous track's last phrase: it needs vocals%),\n\
-           trade (both have drops: they swap 2 bars, 1 bar, then beats; keys may clash), chop_in (its groove stabbed in closer and\n\
+           trade (both have drops: they swap 4 or 2 bars, then 1, then beats; keys may clash), chop_in (its groove stabbed in closer and\n\
            closer: grooves without big drops), melt (it rises out of the previous track's breakdown; keys must fit),\n\
            roll_in (the previous track rolls up over its build), vocal_out (the previous track's singer finishes the line over\n\
            this one's beat for 4-8 bars: the previous one needs vocals% at its end; keys must fit), drum_swap (its drums take\n\

@@ -100,7 +100,7 @@ async function runAutoplayIfAsked() {
   const info = console.info.bind(console);
   console.info = (...args: unknown[]) => {
     info(...args);
-    if (typeof args[0] === "string" && args[0].includes("vocal: ")) log(args[0]);
+    if (typeof args[0] === "string" && /vocal: |double drop floor/.test(args[0])) log(args[0]);
   };
   useSet.subscribe((s, p) => {
     for (const [d, l] of Object.entries(s.layers)) if (l && p.layers[d as "C"] !== l) log(`layer on ${d}: ${l.layer.part} of ${l.layer.title}`);

@@ -82,8 +82,8 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   let unit = beat;
   // Where in its bar the line was sung (`from` is a downbeat), in beats of `u`.
   const phase = (u: number) => ((((line!.at + 0.008 - from) / u) % 4) + 4) % 4;
-  if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4);
-  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb)), cb];
+  if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4, line.words);
+  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb))), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
   const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
   return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };

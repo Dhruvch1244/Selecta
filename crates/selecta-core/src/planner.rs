@@ -57,9 +57,9 @@ pub enum TransitionKind {
     /// Stems: double drop with one singer. Both drops land together, the
     /// outgoing keeps the bass, the incoming brings its vocal and top end.
     Mashup,
-    /// Both drops run in sync and the crossfader trades them: two bars each,
-    /// one bar each, then beats, until the incoming keeps it. They are never
-    /// heard together, so the keys don't have to fit.
+    /// Two drops traded on the crossfader, the incoming's landing on the first
+    /// cut: two or four bars each, then one, then beats, until the incoming
+    /// keeps it. They are never heard together, so the keys don't have to fit.
     Trade,
     /// The incoming's groove is cut in over the outgoing in short stabs that
     /// come closer and closer, then stays. For two grooves without a drop.
@@ -1616,15 +1616,27 @@ fn place_move(
             Some(Placed { in_bar: idrop - lead, out_bar: od + 16, trans: blank(od - lead, lead + 16, od - lead, Some(od)) })
         }
         TransitionKind::Trade => {
-            // Two drops that each keep going for the whole exchange.
-            let idrop = a.drops.iter().cloned().find(|d| d + 24 < a.bars && grooves(a, *d, d + 8))?;
-            let od = pa
-                .drops
-                .iter()
-                .cloned()
-                .filter(|d| *d >= prev_in + 16 && *d >= free && d + 9 < pa.bars && grooves(pa, *d, d + 8))
-                .min_by(|x, y| target(*x).total_cmp(&target(*y)))?;
-            Some(Placed { in_bar: idrop, out_bar: od + 8, trans: blank(od, 8, od, Some(od + 8)) })
+            // Two drops that each keep going for the whole exchange: 16 bars at
+            // drum and bass tempos (8 are over in 11 s), 8 where a bar is longer.
+            // The incoming's drop is the first cut to it, a quarter of the way in
+            // (`TRADES` in schedule.ts): starting both at once, the outgoing was
+            // heard first and the incoming's slam went by on a closed fader.
+            let lens: &[u32] = if pa.beat * 64.0 <= 25.0 { &[16, 8] } else { &[8] };
+            lens.iter().find_map(|&len| {
+                let first = len / 4;
+                let idrop = a
+                    .drops
+                    .iter()
+                    .cloned()
+                    .find(|d| *d >= a.start_bar + first && d + len + 16 < a.bars && grooves(a, *d, d + len - first))?;
+                let od = pa
+                    .drops
+                    .iter()
+                    .cloned()
+                    .filter(|d| *d >= prev_in + 16 && *d >= free && d + len + 1 < pa.bars && grooves(pa, *d, d + len))
+                    .min_by(|x, y| target(*x).total_cmp(&target(*y)))?;
+                Some(Placed { in_bar: idrop - first, out_bar: od + len, trans: blank(od, len, od, Some(od + len)) })
+            })
         }
         TransitionKind::ChopIn => {
             // The incoming is already grooving in the 8 bars that get chopped.
@@ -1782,8 +1794,8 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
     };
     let ib = inc(moment);
     let mut q = 0.0;
-    // (Traded drops meet at the start: that is where the incoming's has to land.)
-    let ib = if t.kind == K::Trade { inc(t.from_bar) } else { ib };
+    // (A traded drop is the first cut to the incoming.)
+    let ib = if t.kind == K::Trade { inc(t.from_bar + t.len / 4) } else { ib };
     // The incoming arrives on its drop (or at least a lift), not mid-phrase.
     q += if a.drops.contains(&ib) {
         1.0
@@ -2227,7 +2239,7 @@ mod tests {
         };
         // Trade: from both drops at once.
         let t = place(TransitionKind::Trade, &a, &b).expect("two drops can be traded");
-        assert!(a.analysis.drops.contains(&t.trans.from_bar) && b.analysis.drops.contains(&t.in_bar));
+        assert!(a.analysis.drops.contains(&t.trans.from_bar) && b.analysis.drops.contains(&(t.in_bar + t.trans.len / 4)));
         assert!(place(TransitionKind::Trade, &f, &g).is_none(), "no drops, nothing to trade");
         // Melt: over the outgoing's breakdown, into the incoming's drop.
         let m = place(TransitionKind::Melt, &a, &b).expect("a has a breakdown");

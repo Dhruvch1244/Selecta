@@ -163,6 +163,39 @@ describe("vocal chops", () => {
     }
   });
 
+  it("repeats of a line are cut between its words, or not at all", () => {
+    // Four words over two bars' worth of line, with clear gaps after 0.8, 1.9 and 2.7 beats.
+    const [P, words] = [3.6, [0.8, 1.9, 2.7]] as const;
+    const shapes = new Set<string>();
+    for (let seed = 0; seed < 80; seed++) {
+      for (const style of ["call", "bounce"] as const) {
+        for (const fast of [false, true]) {
+          const hits = linePattern(style, 8, seed, P, 0.25, fast, words);
+          // Each piece starts at a word and ends at one: a hit is the line, its opening, or its last words.
+          for (const x of hits) {
+            const [a, z] = [x.off ?? 0, (x.off ?? 0) + x.len];
+            expect([0, ...words]).toContain(a);
+            expect([...words, P].some((w) => Math.abs(w - z) < 1e-6), `${style} ${seed}: ends at ${z}`).toBe(true);
+            shapes.add(a ? "last word" : z === P ? "line" : "opening");
+          }
+          // Sung in one breath: only ever the whole line.
+          for (const x of linePattern(style, 8, seed, P, 0.25, fast)) expect(x.len).toBe(P);
+        }
+      }
+    }
+    expect([...shapes].sort()).toEqual(["last word", "line", "opening"]);
+  });
+
+  it("finds the gaps between a line's words", () => {
+    const words: [number, number, number, number][] = [];
+    for (const t of [1, 5, 9, 13]) words.push([t, 0.35, 320, 0.3], [t + 0.5, 0.35, 900, 0.3], [t + 1, 0.4, 500, 0.3]);
+    const found = findPhrase(vocal(words), SR, 0, 16, BEAT)!;
+    expect(found).not.toBeNull();
+    // Each word is over 0.35 s in; the gap runs to the next at 0.5 s.
+    const at = found.words.map((w) => w * BEAT);
+    for (const k of [0, 0.5]) expect(at.some((t) => t > k + 0.33 && t < k + 0.52), JSON.stringify(at)).toBe(true);
+  });
+
   it("a cut from the middle of a line starts there", () => {
     const tone = Float32Array.from({ length: 8 * SR }, (_, i) => (i < 1.5 * SR ? 0.5 * Math.sin((2 * Math.PI * 220 * i) / SR) : 0.5 * Math.sin((2 * Math.PI * 660 * i) / SR)));
     const src = { numberOfChannels: 1, sampleRate: SR, length: tone.length, getChannelData: () => tone };

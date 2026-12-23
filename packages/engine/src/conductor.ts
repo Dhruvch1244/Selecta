@@ -19,6 +19,7 @@ import { chopsOf, readChannels, writeChannels } from "./offload";
 import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
 import { type ChopStyle, renderChops } from "./chops";
+import { floorPlan, SLOT_BARS, SLOTS, type Weight, weigh } from "./answers";
 import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
@@ -98,6 +99,19 @@ interface Pending {
   handedOver: boolean;
   /** A skip already brought its end forward. */
   rushed?: boolean;
+}
+
+/** How hard a stem track's bassline, top and kit hit in the 16 bars from `bar`; copies two bars at a time. */
+function slotWeights(track: LoadedTrack, bar: number): Weight[] {
+  const [g, b] = [gridOf(track.analysis), track.buffer];
+  return Array.from({ length: SLOTS }, (_, i) => i).flatMap((i) => {
+    const [a, z] = [i, i + 1].map((k) => Math.round(posOfBar(g, bar + k * SLOT_BARS) * b.sampleRate)) as [number, number];
+    if (z > b.length) return [];
+    const [music, drums] = [new Float32Array(z - a), new Float32Array(z - a)];
+    b.copyFromChannel(music, 0, a);
+    b.copyFromChannel(drums, 4, a);
+    return [weigh(music, drums, b.sampleRate, track.analysis.gainDb)];
+  });
 }
 
 export class Conductor {
@@ -754,7 +768,17 @@ export class Conductor {
         trans = { ...trans, kind: "echo_out", fromBar: end - 1, len: 1, enterAt: end, echoDiv: 0.25 };
       } else rate = r;
     }
-    const sched = scheduleTransition(trans, (b) => out.timeOfBar(b), 4 * out.beatSec(trans.fromBar));
+    const kits = out.hasDrums && track.buffer.numberOfChannels >= 6;
+    // (Under a triple drop the third song's lead has the outgoing's place; under a voice nobody answers.)
+    const over = (plan.tracks[index - 1]?.layers ?? []).filter((l) => l.overMix);
+    const floor = kits && trans.kind === "double_drop" && trans.swapAt !== null && !over.some((l) => l.part === "drop")
+      ? floorPlan(slotWeights(out.track!, trans.swapAt), slotWeights(track, next.inBar + trans.swapAt - trans.enterAt), !over.length)
+      : [];
+    if (floor.some((f) => f !== "in")) console.info(`double drop floor: ${floor.join(" ")}`);
+    const sched = scheduleTransition(trans, (b) => out.timeOfBar(b), 4 * out.beatSec(trans.fromBar), {
+      kits,
+      floor,
+    });
     inn.load(track);
     inn.resetMix();
     inn.setRate(rate);
