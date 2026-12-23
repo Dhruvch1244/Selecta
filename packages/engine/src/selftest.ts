@@ -443,6 +443,46 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     }
     add("layer loop on the host grid, 40 beats (max ms off)", worst, n > 35 && worst < 1, "< 1 ms");
   }
+  // The tempo fader inside a loop: a click on every beat, looped for a bar,
+  // sped up 6%, keylock's buffer swapped in, then out of the loop. Every click
+  // must sound where the deck says it is.
+  {
+    const secs = 12;
+    const ctx = new OfflineAudioContext(2, 9 * SR, SR);
+    const b = ctx.createBuffer(2, secs * SR, SR);
+    for (let c = 0; c < 2; c++) for (let k = 0; k < secs * 2; k++) b.getChannelData(c).fill(0.8, Math.round(k * 0.5 * SR), Math.round(k * 0.5 * SR) + 48);
+    const deck = new Deck(ctx, "A", ctx.destination);
+    deck.load({ id: "tl", artist: "", title: "", buffer: b, analysis: fakeAnalysis(secs) });
+    deck.play(0, 1);
+    deck.setLoop(4);
+    const said: number[] = [];
+    // What the deck says between two hands on it (it takes one up to a beat to act).
+    const listen = (from: number, to: number) => {
+      for (let t = from; t < to; t += 0.0005) if (Math.floor(deck.position(t) / 0.5) !== Math.floor(deck.position(t + 0.0005) / 0.5)) said.push(t);
+    };
+    const copy = ctx.createBuffer(2, b.length, SR);
+    for (let c = 0; c < 2; c++) copy.copyToChannel(b.getChannelData(c), c);
+    const steps: [at: number, act: () => void, from: number, to: number][] = [
+      [3.1, () => deck.setRate(1.06), 3.15, 5],
+      [5.05, () => deck.swapBuffer(copy), 5.2, 6.7],
+      [6.75, () => deck.setLoop(null), 7.4, 8.9],
+    ];
+    for (const [at, act, from, to] of steps)
+      void ctx.suspend(at).then(() => {
+        act();
+        listen(from, to);
+        void ctx.resume();
+      });
+    const d = (await ctx.startRendering()).getChannelData(0);
+    let worst = 0;
+    for (const t of said) {
+      let i = Math.round((t - 0.1) * SR);
+      const end = i + 0.2 * SR;
+      while (i < end && Math.abs(d[i] ?? 0) < 0.4) i++;
+      worst = Math.max(worst, Math.abs(i / SR - t) * 1000);
+    }
+    add("tempo changed inside a loop: clicks where the deck says (max ms off)", worst, said.length >= 9 && worst < 1.5, `< 1.5 ms, ${said.length} clicks`);
+  }
   add("stem kills: both / vox off / inst off (amplitude)", both, stemOk, `0.75 / 0.50 / 0.25, got ${both.toFixed(2)} / ${noVox.toFixed(2)} / ${noInst.toFixed(2)}`);
   // Isolation lift: a vocal 6 dB under VOCAL_ALONE_LUFS comes up 6 dB when
   // the instrumental is muted (by hand or by a set's automation), and not at
