@@ -245,6 +245,20 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   at, repeats of its opening keep the offset, and `findPhrase` cuts at breaths,
   not at whole beats. Word chops are one rhythm that comes back; octave-up
   hits and three rhythms in 8 bars sounded random.
+- **Cut a line between its words:** short repeats of a line ("push the-") were
+  cut at a beat count, and 46% of them on 23 real hooks stopped inside a word.
+  `Phrase.words` holds the voice's real gaps (6 dB dips, 11 dB under its loud
+  parts); `opening` and `turn` cut only there, and a line sung in one breath
+  is called whole.
+- **`barBass` hears the kick:** a bar with a kick and no bassline reads 1.0. To
+  ask who has the bassline, weigh the music stem (`engine/answers.ts`): judged
+  by `barBass`, a double drop's "answer" was a bare kick 30 dB down.
+- **A double drop has one kit:** with drum stems the incoming builds without its
+  drums and its kit takes over on the drop; then `floorPlan` decides every two
+  bars: the outgoing's bassline answers where it hits as hard, and plays on where
+  the incoming's drop has no bass or kit of its own (12 of 28 real pairs). A **trade**'s first cut lands on
+  the incoming's drop (a quarter of the way in, `in_bar = drop - len / 4`), and
+  once the cuts are under a bar one kit plays through and only the music swaps.
 - **One home tempo:** a one-genre set drops songs more than 7% off its tempo
   (`home_tempo`), or plays them as one block when an asked length needs them.
   The AI scattered 135-160 BPM songs through a DnB set (7 jumps in 26 songs).

@@ -4,6 +4,7 @@
 // AudioContext. The conductor applies the events to real AudioParams.
 
 import type { Transition, TransitionKind } from "@selecta/protocol";
+import { type Floor, SLOT_BARS, SLOTS } from "./answers";
 import { seedOf } from "./rng";
 
 /** `music` and `drums` are the instrumental's two parts, on tracks with a drum stem. */
@@ -87,27 +88,47 @@ const STABS = [STABS_A, STABS_B, STABS_C].map((shape) => shape.flatMap((bar, i) 
  * "trade": the same for two drops, in beats over 8 bars. Every trade cut on
  * the same beats was heard as the same trick each time, so there are a few:
  * halving (2 bars each, 1, half a bar, beats), call and answer (a bar each,
- * then beats), and a syncopated one that pushes on the off-beats.
+ * then beats), and a syncopated one that pushes on the off-beats. All of them
+ * first cut to the incoming on beat 8.
  */
 const TRADES: [number, number][][] = [
   [[8, 16], [20, 24], [26, 28], [29, 30], [31, 32]],
-  [[4, 8], [12, 16], [20, 22], [24, 26], [28, 29], [30, 31], [31.5, 32]],
-  [[6, 8], [14, 16], [18, 20], [22, 24], [25, 26], [27, 28], [28.5, 29], [29.5, 30], [30.5, 32]],
+  [[8, 12], [16, 20], [22, 24], [26, 28], [29, 30], [31, 32]],
+  [[8, 16], [18, 20], [22, 24], [25, 26], [27, 28], [28.5, 29], [29.5, 30], [30.5, 32]],
   [[8, 12], [16, 18], [20, 22], [24, 25], [26, 27], [28, 28.5], [29, 29.5], [30, 32]],
 ];
 /** Crossfader cut: fast enough to sound like a cut, slow enough not to click. */
 const CUT = 0.004;
+/**
+ * A trade over `len` bars. The incoming's drop is the first cut to it (a
+ * quarter of the way in: see `Placed` for Trade in planner.rs), so it slams
+ * out of the outgoing's instead of passing by on a closed fader.
+ */
+const LONG_TRADES: [number, number][][] = [
+  [[16, 32], [40, 48], [52, 56], [58, 60], [61, 62], [63, 64]],
+  [[16, 24], [32, 40], [44, 48], [52, 56], [58, 60], [61, 62], [62.5, 64]],
+  [[16, 32], [40, 44], [48, 52], [54, 56], [58, 60], [61, 61.5], [62, 62.5], [63, 64]],
+];
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
 /** The outgoing's vocal over the incoming's beat in a vocal out: a touch back, so the new record leads. */
 const VOX_OVER = 0.8;
 
+/** What the two decks have to work with beyond the plan. */
+export interface Hands {
+  /** Both have a drum stem: one kit can play under two songs. */
+  kits?: boolean;
+  /** Who holds the floor after a shared drop, two bars at a time (see `answers.ts`). */
+  floor?: readonly Floor[];
+}
+/** In a double drop with one kit the outgoing's top is only its synths: it steps back less. */
+const DD_LEAD_DB = -3;
 /**
  * @param t        transition from the plan, in outgoing-track bars
  * @param barTime  context time of an outgoing-track bar
  * @param barSec   outgoing bar length in seconds (after its playback rate)
  */
-export function scheduleTransition(t: Transition, barTime: (bar: number) => number, barSec: number): TransitionSchedule {
+export function scheduleTransition(t: Transition, barTime: (bar: number) => number, barSec: number, hands: Hands = {}): TransitionSchedule {
   const tFrom = barTime(t.fromBar);
   const tEnter = barTime(t.enterAt);
   const tEnd = barTime(t.fromBar + t.len);
@@ -168,8 +189,49 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
         if (t.kind === "double_drop") {
           // Two full drops are two sets of hats and synths: the outgoing
           // steps back once its bass is gone, so it reads as one record.
-          m("out", "high", swap, DD_HIGH_DB);
+          m("out", "high", swap, hands.kits ? DD_LEAD_DB : DD_HIGH_DB);
           m("out", "mid", swap, POCKET_DB);
+          // A beat without bass before it, so the drop lands from somewhere.
+          m("out", "low", swap - beatSec, KILL_DB);
+          if (hands.kits) {
+            // One kit at a time, always: the incoming builds without its
+            // drums, and on the drop its kit takes over from the outgoing's.
+            // Two kits a few ms apart smeared every double drop.
+            m("in", "drums", tEnter, 0);
+            m("in", "drums", swap, 1);
+            m("out", "drums", swap, 0);
+          }
+          const bars = Math.round((tEnd - swap) / barSec);
+          if (hands.kits && hands.floor?.some((f) => f !== "in") && bars >= SLOTS * SLOT_BARS) {
+            const step = (side: Side, target: Target, at: number, was: number, to: number) => {
+              if (was === to) return;
+              if (at > swap && (target === "music" || target === "drums")) {
+                m(side, target, at - CUT, was);
+                m(side, target, at - CUT, to, at);
+              } else m(side, target, at, to);
+            };
+            const mix = (f: Floor) => ({
+              bass: f === "in" ? KILL_DB : 0,
+              mid: f === "answer" ? 0 : POCKET_DB,
+              high: f === "answer" ? 0 : DD_LEAD_DB,
+              kit: f === "thin" ? 1 : 0,
+              music: f === "answer" ? 0 : 1,
+            });
+            let was = mix("in");
+            for (const [i, f] of [...hands.floor, "in" as const].entries()) {
+              const [at, to] = [swap + i * SLOT_BARS * barSec, mix(f)];
+              step("out", "low", at, was.bass, to.bass);
+              step("out", "mid", at, was.mid, to.mid);
+              step("out", "high", at, was.high, to.high);
+              step("out", "drums", at, was.kit, to.kit);
+              step("in", "drums", at, 1 - was.kit, 1 - to.kit);
+              step("in", "music", at, was.music, to.music);
+              was = to;
+            }
+            m("out", "fader", tEnd - 2 * barSec, 1);
+            m("out", "fader", tEnd - 2 * barSec, 0, tEnd);
+            return { kind: t.kind, startIn: tEnter, handoverAt: swap, outEndsAt: tEnd, moves };
+          }
         }
       }
       const fadeLen = Math.min(L * 0.35, 8 * barSec);
@@ -257,23 +319,48 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       // Both decks run locked together and the crossfader cuts between them,
       // so exactly one is heard at any moment: no mud, no clash of keys.
       // Which shape: fixed by where the move is, so a set plays the same way twice.
-      const shapes = t.kind === "trade" ? TRADES : STABS;
-      const beats = shapes[seedOf(t.kind, t.fromBar, t.enterAt, t.len) % shapes.length]!;
-      const at = (beat: number) => barTime(t.enterAt + beat / 4);
       const total = t.len * 4;
+      const shapes = t.kind === "chop_in" ? STABS : total >= 64 ? LONG_TRADES : TRADES;
+      const beats = shapes[seedOf(t.kind, t.fromBar, t.enterAt, t.len) % shapes.length]!.filter(([, b]) => b <= total);
+      const at = (beat: number) => barTime(t.enterAt + beat / 4);
       m("in", "fader", tEnter, 0);
-      const cut = (when: number, toIn: boolean) => {
-        m("out", "fader", when - CUT, toIn ? 1 : 0);
-        m("out", "fader", when - CUT, toIn ? 0 : 1, when);
-        m("in", "fader", when - CUT, toIn ? 0 : 1);
-        m("in", "fader", when - CUT, toIn ? 1 : 0, when);
+      const cut = (when: number, toIn: boolean, over: Target[]) => {
+        for (const x of over) {
+          m("out", x, when - CUT, toIn ? 1 : 0);
+          m("out", x, when - CUT, toIn ? 0 : 1, when);
+          m("in", x, when - CUT, toIn ? 0 : 1);
+          m("in", x, when - CUT, toIn ? 1 : 0, when);
+        }
       };
-      for (const [a, b] of beats) {
-        if (b > total) break;
-        cut(at(a), true);
-        // A stab that runs into the end is the incoming staying.
-        if (b < total) cut(at(b), false);
+      // Once a trade is down to cuts under a bar, one kit (the incoming's)
+      // plays through and only the basslines, leads and voices swap: whole
+      // records cut every beat lost the groove just before the hand-over.
+      const quick = t.kind === "trade" && hands.kits ? beats.findIndex(([a, b]) => b - a < 4) : -1;
+      const joint = quick > 0 ? beats[quick - 1]![1] : Infinity;
+      if (t.kind === "trade" && beats[0]) {
+        // The outgoing holds its breath for a beat before the other drop hits.
+        const first = beats[0][0];
+        m("out", "low", at(first - 1), KILL_DB);
+        m("out", "low", at(first), 0);
       }
+      for (const [a, b] of beats) {
+        const parts: Target[] = a > joint ? ["music", "vox"] : ["fader"];
+        cut(at(a), true, parts);
+        // A stab that runs into the end is the incoming staying.
+        if (b === joint) {
+          // The incoming stays up from here, as its kit alone.
+          const when = at(b);
+          for (const x of ["music", "vox"] as const) {
+            m("in", x, when - CUT, 1);
+            m("in", x, when - CUT, 0, when);
+          }
+          m("out", "drums", when - CUT, 0);
+          m("out", "fader", when - CUT, 0);
+          m("out", "fader", when - CUT, 1, when);
+        } else if (b < total) cut(at(b), false, parts);
+      }
+      m("out", "fader", tEnd, 0);
+      moves.sort((x, y) => x.at - y.at);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves };
     }
     case "vocal_out": {
