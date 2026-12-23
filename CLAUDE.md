@@ -264,6 +264,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   order and improves it. Its noise is what makes two seeds two sets: a last
   pass without noise ended in the same order every time, so plain faults are
   weighed heavier (`strict`) instead. Check variety as well as jumps after a change.
+- **Songs at one tempo move together:** moved one by one, a few songs on the wrong
+  side of a tempo step cost a jump each on the way, so the order got stuck
+  (`Flow::improve` moves runs of up to 6). What jumps are left are a switch-up's
+  place: it lost to slams on the same bar because its ride, 8 bars back from a drop,
+  began off a phrase line. In `plan_db` the seed is the prompt's *position* in the
+  call: pass 30 prompts in one call, not 6 calls of 5 (that is 5 seeds, 6 times).
 - **8A and 2A don't clash:** keylock shifts a song by a semitone, which is seven
   steps on the wheel. Keys that need two semitones (8A and 11A) do: only stem moves
   shift that far, so double drops there become trades and drum swaps.
@@ -341,6 +347,9 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **A vocal loop may cover a bar where the host is only its singer:** with that
   voice ducked the room fell 25 dB before a drop (8% of loops). `solo.ts` finds
   such bars on the stems: the host keeps its voice and the loop steps out.
+- **An acapella needs a bed that plays:** the outgoing's own voice is muted under
+  it, so a two-bar stop there left chopped words over nothing (22-34 dB down; 31 of
+  80 such moves). `bare` counts those bars; the move shifts to full ones or loses.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

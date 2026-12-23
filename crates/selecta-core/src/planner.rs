@@ -873,6 +873,8 @@ impl Flow {
     fn improve(&self, seq: &mut Vec<usize>, swap_in: bool) {
         /// Song placements scored at most: about a quarter of a second.
         const BUDGET: usize = 20_000_000;
+        /// Songs moved together at most.
+        const BLOCK: usize = 6;
         let mut left = BUDGET / seq.len().max(1);
         let mut shape = self.shape(seq);
         let mut now = self.score_on(seq, &shape);
@@ -902,7 +904,24 @@ impl Flow {
                         }
                     }
                 }
-                left = left.saturating_sub(2 * seq.len());
+                // Or a few songs together: three at 90 BPM on the wrong side of a
+                // tempo step cost a jump each on the way, moved one by one.
+                for len in 2..=BLOCK.min(seq.len().saturating_sub(i + 1)) {
+                    for j in 0..=seq.len() - len {
+                        if j == i {
+                            continue;
+                        }
+                        let (lo, mid, hi) = if j < i { (j, i, i + len) } else { (i, i + len, j + len) };
+                        seq[lo..hi].rotate_left(mid - lo);
+                        let s = self.score_on(seq, &shape);
+                        if s > now + 1e-6 {
+                            now = s;
+                        } else {
+                            seq[lo..hi].rotate_right(mid - lo);
+                        }
+                    }
+                }
+                left = left.saturating_sub((1 + BLOCK) * seq.len());
                 if swap_in {
                     for t in 0..self.n {
                         if seq.contains(&t) {
@@ -1581,6 +1600,13 @@ pub(crate) fn vocal_hook(c: &Candidate) -> Option<(u32, u32)> {
     None
 }
 
+/// Bars of [lo, hi) where the song has no bass and little else: with its voice
+/// muted for another singer, next to nothing is left of it. (Checked on stems:
+/// finds 4 in 5 bars that fall 12 dB without the voice.)
+fn bare(a: &Analysis, lo: u32, hi: u32) -> usize {
+    (lo..hi.min(a.bars)).filter(|b| a.bar_bass.get(*b as usize).is_some_and(|x| *x < 0.2) && e_at(a, *b) < 0.7).count()
+}
+
 /// Bars where a track is a good instrumental bed for someone else's vocal:
 /// drops and energetic sections, else any phrase whose next 16 bars are hot.
 fn beds(a: &Analysis) -> Vec<u32> {
@@ -1660,9 +1686,17 @@ fn place_stem_move(
             for lead in [16u32, 8] {
                 // A sung phrase of the incoming that ends exactly on one of its landings.
                 let Some(land) = landings(a, lead).into_iter().find(|l| vox(w.c, l - lead, *l) >= 0.35) else { continue };
-                let ob = choose_out(p, prev_in, prev_rate, lead);
+                let mut ob = choose_out(p, prev_in, prev_rate, lead);
                 if ob < prev_in + 8 + lead {
                     continue;
+                }
+                // The bed keeps playing: a two-bar stop in it left chopped
+                // vocals over nothing (a third of these moves on a real library).
+                if bare(pa, ob - lead, ob) > 0 {
+                    let first = (prev_in + 8 + lead).max(ob.saturating_sub(24));
+                    let line = phrases(pa, first, (ob + 24).min(pa.bars.saturating_sub(1)));
+                    let full = line.into_iter().filter(|b| *b >= first && bare(pa, b - lead, *b) == 0);
+                    ob = full.min_by(|x, y| near(x).total_cmp(&near(y))).unwrap_or(ob);
                 }
                 let from = ob - lead;
                 let mute = (vox(p.c, from, ob) > 0.12).then_some(from);
@@ -1678,8 +1712,11 @@ fn place_stem_move(
             let land = landings(a, lead).into_iter().find(|l| hook || vox(w.c, l - lead, *l) >= 0.4)?;
             // The bed: a drop, or (hip hop rarely has EDM drops) any energetic
             // section or phrase of the outgoing.
-            let od =
-                beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| near(x).total_cmp(&near(y)))?;
+            let od = beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| {
+                let key = |d: &u32| (bare(pa, *d, d + lead).min(2), near(d));
+                let (x, y) = (key(x), key(y));
+                x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
+            })?;
             Some((land - lead, od + lead, hooked(t(od, lead, od, od + lead, Some(od)))))
         }
         TransitionKind::VocalOut => {
@@ -1778,9 +1815,11 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
             weights = vec![(TransitionKind::EchoOut, 2.0), (TransitionKind::Slam, 1.0)];
         }
         // The one move that carries the room across tempos instead of cutting.
+        // The order leaves a jump or two a set: those are its place (slams took
+        // 28 of 72 on a real library, switch-ups 17). A calm set echoes out.
         let asked = asks_switch_ups(&it.prompt);
-        let again = 0.6f64.powi(used.get(&TransitionKind::SwitchUp).copied().unwrap_or(0) as i32);
-        weights.push((TransitionKind::SwitchUp, if asked { 9.0 } else { (1.0 + 2.5 * chaos) * again }));
+        let again = 0.8f64.powi(used.get(&TransitionKind::SwitchUp).copied().unwrap_or(0) as i32);
+        weights.push((TransitionKind::SwitchUp, if asked { 9.0 } else { (0.5 + 7.0 * chaos) * again }));
     }
     let beat_genre = prof.is_some_and(|g| g.beatmatch);
     // A calm set leaves a song gently: hard cuts and turntable stops are rare
@@ -2224,6 +2263,10 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             q -= 0.4 * vc;
         }
     }
+    // Nobody sings over an empty bed (nor is it a break: its voice is muted).
+    if matches!(t.kind, K::AcapellaBuild | K::Bootleg) {
+        q -= 0.5 * bare(pa, t.enter_at, moment).min(2) as f64;
+    }
     // No dead air waiting for a drop: once the outgoing has gone, the incoming
     // must carry the room. A filter fade that hands over 6 bars before the
     // incoming's drop left a 10 LU hole in a real set.
@@ -2240,7 +2283,10 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
     q -= 2.0 * (0.5 - played / p.est_play.max(1.0)).max(0.0);
     q -= 2.0 * (0.5 - room(w, ib)).max(0.0);
     // Entries on phrase lines, on both tracks.
-    if !phrases(pa, t.from_bar, t.from_bar).contains(&t.from_bar) && !pa.drops.contains(&t.from_bar) {
+    // (A switch-up is heard where it lands: its ride counts back from a drop,
+    // and 8 bars before one is often no phrase line.)
+    let from = if t.kind == K::SwitchUp { t.enter_at } else { t.from_bar };
+    if !phrases(pa, from, from).contains(&from) && !pa.drops.contains(&from) {
         q -= 0.3;
     }
     if !phrases(a, mv.in_bar, mv.in_bar).contains(&mv.in_bar)
@@ -3235,6 +3281,61 @@ mod tests {
     }
 
     #[test]
+    fn nobody_sings_over_an_empty_bed() {
+        let base = library().remove(0);
+        let song: &[(&str, usize)] =
+            &[("intro", 16), ("build", 16), ("drop", 32), ("break", 16), ("build", 16), ("drop", 32), ("outro", 16)];
+        let (mut x, mut y) = (mapped_on(&base, "x", 128.0, "8A", song), mapped_on(&base, "y", 128.0, "8A", song));
+        for c in [&mut x, &mut y] {
+            c.vocals = Some(vec![0.9; c.analysis.bars as usize]);
+            c.analysis.bar_bass.fill(0.9);
+            c.analysis.bar_energy.fill(0.8);
+        }
+        let it = intent::parse("house party", &[]);
+        let place = |x: &Candidate| {
+            let w = make_works(&it, &[(x, 1.0), (&y, 1.0)], None);
+            let mv = place_move(TransitionKind::AcapellaBuild, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1)).unwrap();
+            let q = quality(&mv, &w[0], &w[1], 0, 1.0);
+            (mv, q)
+        };
+        let (mv, full) = place(&x);
+        // The bed stops for two bars in the middle: the move goes elsewhere.
+        let stop = mv.trans.enter_at + 6;
+        for b in stop..stop + 2 {
+            x.analysis.bar_bass[b as usize] = 0.0;
+            x.analysis.bar_energy[b as usize] = 0.3;
+        }
+        let (moved, _) = place(&x);
+        assert_eq!(bare(&x.analysis, moved.trans.enter_at, moved.out_bar), 0, "{:?}", moved.trans);
+        // Nowhere to go: any other move is better.
+        x.analysis.bar_bass.fill(0.0);
+        x.analysis.bar_energy.fill(0.3);
+        assert!(place(&x).1 < full - 0.8);
+    }
+
+    #[test]
+    fn songs_at_one_tempo_move_together() {
+        // Songs 0-6 mix, each best into the next; so do 7-9, at another tempo.
+        let n = 10;
+        let slow = |t: usize| t >= 7;
+        let pairs = || (0..n * n).map(|k| (k / n, k % n));
+        let flow = Flow {
+            n,
+            fit: vec![1.0; n],
+            energy: vec![0.5; n],
+            edge: pairs().map(|(a, b)| if b == a + 1 { 0.5 } else { 0.0 }).collect(),
+            jump: pairs().map(|(a, b)| slow(a) != slow(b)).collect(),
+            artist: vec![String::new(); n],
+            arc: "steady".into(),
+            strict: 1.0,
+        };
+        // One by one, each of the three costs a jump on its way out of the middle.
+        let mut seq = vec![0, 1, 2, 7, 8, 9, 3, 4, 5, 6];
+        flow.improve(&mut seq, false);
+        assert_eq!(seq.windows(2).filter(|w| slow(w[0]) != slow(w[1])).count(), 1, "{seq:?}");
+    }
+
+    #[test]
     fn a_switch_up_rides_a_build_across_tempos_onto_both_drops() {
         let base = library().remove(0);
         let song: &[(&str, usize)] = &[("intro", 16), ("build", 8), ("drop", 32), ("break", 8), ("build", 8), ("drop", 32), ("outro", 8)];
@@ -3252,6 +3353,15 @@ mod tests {
             assert_eq!(mv.in_bar, 24);
             assert_eq!((mv.trans.enter_at, mv.trans.from_bar + mv.trans.len), (mv.out_bar, mv.out_bar));
         }
+        // Its ride starts wherever 8 bars before the drop is: that's no fault.
+        let odd: &[(&str, usize)] = &[("intro", 16), ("build", 14), ("drop", 32), ("break", 8), ("outro", 8)];
+        let (x, y) = (mapped_on(&base, "x", 140.0, "8A", odd), mapped_on(&base, "y", 174.0, "8A", song));
+        let it = intent::parse("wild drum and bass", &[]);
+        let w = make_works(&it, &[(&x, 1.0), (&y, 1.0)], None);
+        let at = |k| place_move(k, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1)).unwrap();
+        let (ride, cut) = (at(TransitionKind::SwitchUp), at(TransitionKind::Slam));
+        assert_eq!((ride.out_bar, cut.out_bar), (30, 30));
+        assert!(quality(&ride, &w[0], &w[1], 0, 1.0) >= quality(&cut, &w[0], &w[1], 0, 1.0) - 1e-9);
         // 122 to 174 is 7 semitones either way: a cut, not a ride.
         assert!(place(122.0, 174.0, "wild drum and bass").is_none());
         assert!(!TransitionKind::SwitchUp.beatmatched(), "the incoming plays at its own tempo");
