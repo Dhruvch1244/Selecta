@@ -133,6 +133,69 @@ pub fn tracklist_text(title: &str, entries: &[TracklistEntry]) -> String {
     s
 }
 
+/// ffmpeg's metadata file: the set's title and a chapter per song.
+pub fn chapters(title: &str, entries: &[TracklistEntry], seconds: f64) -> String {
+    let q = |s: &str| {
+        s.chars().fold(String::new(), |mut o, c| {
+            match c {
+                '=' | ';' | '#' | '\\' => o.extend(['\\', c]),
+                '\n' | '\r' => o.push(' '),
+                _ => o.push(c),
+            }
+            o
+        })
+    };
+    let ms = |at: f64| (at.clamp(0.0, seconds) * 1000.0).round() as u64;
+    let mut s = format!(";FFMETADATA1\ntitle={}\nartist=Selecta\n", q(title));
+    for (i, e) in entries.iter().enumerate() {
+        let (from, to) = (ms(e.at), entries.get(i + 1).map_or(ms(seconds), |n| ms(n.at)));
+        if to > from {
+            s += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={from}\nEND={to}\ntitle={}\n", q(&format!("{} - {}", e.artist, e.title)));
+        }
+    }
+    s
+}
+
+/// Half-made MP3s in `dir`: the app was closed while ffmpeg was at work. Only
+/// our own names, and only an hour old: another window may be making one now.
+pub fn clear_leftovers(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > 3600));
+        if name.starts_with("Selecta ") && (name.ends_with(".part.mp3") || name.ends_with(".chapters")) && old {
+            std::fs::remove_file(e.path()).ok();
+        }
+    }
+}
+
+/// A 320 kbps MP3 next to the WAV, with a chapter per song. Needs ffmpeg.
+/// Written under another name first, so a failed one is never left behind.
+pub fn mp3(wav: &Path, title: &str, entries: &[TracklistEntry], seconds: f64) -> std::result::Result<PathBuf, String> {
+    let (out, part, meta) = (wav.with_extension("mp3"), wav.with_extension("part.mp3"), wav.with_extension("chapters"));
+    std::fs::write(&meta, chapters(title, entries, seconds)).map_err(|e| e.to_string())?;
+    let ran = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-y", "-i"])
+        .arg(wav)
+        .args(["-f", "ffmetadata", "-i"])
+        .arg(&meta)
+        .args(["-map", "0:a", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "libmp3lame", "-b:a", "320k", "-id3v2_version", "3"])
+        .arg(&part)
+        .output();
+    std::fs::remove_file(&meta).ok();
+    let done = match ran {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err("ffmpeg isn't installed".to_string()),
+        Err(e) => Err(e.to_string()),
+        Ok(o) if !o.status.success() => {
+            Err(String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("ffmpeg failed").chars().take(200).collect())
+        }
+        Ok(_) => std::fs::rename(&part, &out).map_err(|e| e.to_string()),
+    };
+    if done.is_err() {
+        std::fs::remove_file(&part).ok();
+    }
+    done.map(|()| out)
+}
+
 /// A file name safe on every OS from a set title and a timestamp.
 pub fn file_stem(title: &str, when: &str) -> String {
     let clean: String = title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { ' ' }).collect();
@@ -169,6 +232,48 @@ mod tests {
         assert_eq!(u32::from_le_bytes(f[24..28].try_into().unwrap()), 48000);
         assert_eq!(u32::from_le_bytes(f[40..44].try_into().unwrap()), 480 * 4);
         assert_eq!(i16::from_le_bytes([f[44], f[45]]), 1000);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn only_old_half_made_mp3s_are_cleared() {
+        let dir = std::env::temp_dir().join(format!("selecta-leftovers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let names = ["Selecta a.part.mp3", "Selecta a.chapters", "Selecta a.mp3", "Selecta a.wav", "mine.part.mp3"];
+        for n in names {
+            std::fs::File::create(dir.join(n)).unwrap().set_modified(old).unwrap();
+        }
+        std::fs::write(dir.join("Selecta b.part.mp3"), b"").unwrap();
+        clear_leftovers(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(left, ["Selecta a.mp3", "Selecta a.wav", "Selecta b.part.mp3", "mine.part.mp3"]);
+    }
+
+    #[test]
+    fn an_mp3_carries_a_chapter_per_song() {
+        let entry = |at: f64, title: &str| TracklistEntry { at, artist: "A=B".into(), title: title.into(), how: None };
+        let e = [entry(0.0, "One"), entry(1.0, "Two; #2")];
+        let text = chapters("Set", &e, 2.0);
+        assert!(text.contains("START=0\nEND=1000\ntitle=A\\=B - One\n"), "{text}");
+        assert!(text.contains("START=1000\nEND=2000\ntitle=A\\=B - Two\\; \\#2\n"), "{text}");
+        let dir = std::env::temp_dir().join(format!("selecta-mp3-{}", std::process::id()));
+        let mut w = WavWriter::create(&dir.join("t.wav"), 48000, 2).unwrap();
+        w.append_bytes(&vec![0; 2 * 48000 * 4]).unwrap();
+        let wav = w.finish().unwrap();
+        let out = match mp3(&wav, "Set", &e, 2.0) {
+            Ok(p) => p,
+            Err(why) => return eprintln!("skipping: {why}"),
+        };
+        let probe = std::process::Command::new("ffprobe").args(["-v", "error", "-show_chapters"]).arg(&out).output();
+        if let Ok(p) = probe {
+            let p = String::from_utf8_lossy(&p.stdout).into_owned();
+            assert_eq!(p.matches("[CHAPTER]").count(), 2, "{p}");
+            assert!(p.contains("TAG:title=A=B - Two; #2"), "{p}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "only the WAV and the MP3");
         std::fs::remove_dir_all(dir).ok();
     }
 

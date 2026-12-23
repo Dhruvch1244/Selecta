@@ -68,7 +68,14 @@ export const useRecording = create<RecordingState>((set, get) => {
         const done = await api.recordStop(get().entries);
         set({ last: done });
         const min = Math.floor(done.seconds / 60);
-        useApp.getState().setStatus(`Saved ${min}:${String(Math.floor(done.seconds % 60)).padStart(2, "0")} of mix to ${done.wav} (tracklist alongside).`);
+        const saved = `Saved ${min}:${String(Math.floor(done.seconds % 60)).padStart(2, "0")} of mix to ${done.wav}`;
+        const say = useApp.getState().setStatus;
+        say(`${saved} (tracklist alongside). Making the MP3…`);
+        // The WAV is safe already: the MP3 takes up to a minute, and nothing waits for it.
+        api.recordMp3().then(
+          () => say(`${saved}, with an MP3 (a chapter per song) and the tracklist.`),
+          (e) => say(`${saved} (tracklist alongside). No MP3: ${e instanceof Error ? e.message : String(e)}`),
+        );
         return done;
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });

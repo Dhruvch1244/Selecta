@@ -258,7 +258,7 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   // Gates, stutters and rolls only change gain or loop the audio: none may
   // click (a gain step mid-waveform, or a loop wrap that jumps).
   {
-    const gated = catalog.filter((f) => ["gate", "stutter", "roll", "roll_build"].includes(f.family));
+    const gated = catalog.filter((f) => ["gate", "stutter", "roll", "roll_build", "scratch"].includes(f.family));
     let worst = 0;
     const clicky: string[] = [];
     for (const f of gated) {

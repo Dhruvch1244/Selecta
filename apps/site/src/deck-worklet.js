@@ -43,10 +43,12 @@ class Decks extends AudioWorkletProcessor {
       }
     };
   }
-  process(_, [out]) {
+  process(_, [outA, outB]) {
     const s = this.stems;
     if (!s) return true;
-    const [L, R] = out;
+    const [L, R] = outA;
+    // Deck B has its own output: each deck goes through its own EQ.
+    const [LB, RB] = outB;
     const n = this.len;
     const step = 44100 / sampleRate; // the songs are at 44.1 kHz
     for (let i = 0; i < L.length; i++) {
@@ -66,6 +68,8 @@ class Decks extends AudioWorkletProcessor {
       this.offsetNow += (this.offset - this.offsetNow) * 0.0004;
       let l = 0;
       let r = 0;
+      let lb = 0;
+      let rb = 0;
       for (let k = 0; k < 8; k++) {
         this.gain[k] += (this.want[k] - this.gain[k]) * 0.004;
         const g = this.gain[k];
@@ -75,13 +79,22 @@ class Decks extends AudioWorkletProcessor {
         const a = p | 0;
         const f = p - a;
         const b = a + 1 >= n ? 0 : a + 1;
-        l += g * (s[k].l[a] * (1 - f) + s[k].l[b] * f);
-        r += g * (s[k].r[a] * (1 - f) + s[k].r[b] * f);
+        const x = g * (s[k].l[a] * (1 - f) + s[k].l[b] * f);
+        const y = g * (s[k].r[a] * (1 - f) + s[k].r[b] * f);
+        if (k < 4) {
+          l += x;
+          r += y;
+        } else {
+          lb += x;
+          rb += y;
+        }
       }
       // A stopped record is silent, not a held sample.
       const move = Math.min(1, Math.abs(this.rate) * 6) * this.dip;
       L[i] = l * move;
       R[i] = r * move;
+      LB[i] = lb * move;
+      RB[i] = rb * move;
     }
     if ((this.tick = (this.tick + 1) % 4) === 0) this.port.postMessage({ pos: this.pos, rate: this.rate, t: currentTime });
     return true;

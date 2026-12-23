@@ -4,6 +4,7 @@ import "@fontsource/space-mono/latin-700.css";
 import "@fontsource-variable/hanken-grotesk/index.css";
 import "./style.css";
 import { CRATE_LIST as CRATES } from "./crate-list";
+import { type Control, Desk, layout } from "./desk";
 import { type Booth, MOVES, Performer } from "./moves";
 import type { Song } from "./music";
 import type { Look, Scene } from "./scene";
@@ -27,13 +28,14 @@ const layers = [1, 1, 1, 1];
 // ---------- the camera's cue sheet, one look per section ----------
 
 const LOOKS: Record<string, Look> = {
-  hero: { unroll: 0, explode: 0, relief: 0.42, cam: [0, 5.6, 7.4], at: [0, 0, 0.2], shift: [0.2, -0.02] },
-  ask: { unroll: 0, explode: 0, relief: 0.62, cam: [3.4, 1.5, 5.6], at: [0.4, 0.1, 0], shift: [0.24, 0.05] },
-  grid: { unroll: 1, explode: 0, relief: 0.5, cam: [0, 5.2, 14.5], at: [0, 0.2, 0], shift: [0.17, 0] },
-  stems: { unroll: 0, explode: 1, relief: 0.62, cam: [3.5, 4.4, 10.6], at: [0, 0, 0], shift: [0.22, 0] },
-  moves: { unroll: 0, explode: 0, relief: 0.45, cam: [0, 8.6, 3.6], at: [0, 0, 0.1], shift: [0.23, -0.01] },
-  app: { unroll: 0, explode: 0, relief: 0.5, cam: [-5, 4, 9], at: [0, 0, 0], shift: [0, 0] },
-  get: { unroll: 0, explode: 0, relief: 1.5, cam: [0, 0.75, 8.4], at: [0, 0.55, 0], shift: [0, -0.12] },
+  hero: { unroll: 0, explode: 0, relief: 0.42, cam: [0, 5.6, 7.4], at: [0, 0, 0.2], shift: [0.2, -0.02], desk: 0 },
+  ask: { unroll: 0, explode: 0, relief: 0.62, cam: [3.4, 1.5, 5.6], at: [0.4, 0.1, 0], shift: [0.24, 0.05], desk: 0 },
+  grid: { unroll: 1, explode: 0, relief: 0.5, cam: [0, 5.2, 14.5], at: [0, 0.2, 0], shift: [0.17, 0], desk: 0 },
+  stems: { unroll: 0, explode: 1, relief: 0.62, cam: [3.5, 4.4, 10.6], at: [0, 0, 0], shift: [0.22, 0], desk: 0 },
+  moves: { unroll: 0, explode: 0, relief: 0.45, cam: [0, 8.6, 3.6], at: [0, 0, 0.1], shift: [0.23, -0.01], desk: 0 },
+  play: { unroll: 0, explode: 0, relief: 0.4, cam: [0, 9, 9], at: [0, 0, 0], shift: [0, 0], desk: 1 },
+  app: { unroll: 0, explode: 0, relief: 0.5, cam: [-5, 4, 9], at: [0, 0, 0], shift: [0, 0], desk: 0 },
+  get: { unroll: 0, explode: 0, relief: 1.5, cam: [0, 0.75, 8.4], at: [0, 0.55, 0], shift: [0, -0.12], desk: 0 },
 };
 /** How much the picture steps back behind a section's content. */
 const DIM: Record<string, number> = { app: 1, ask: innerWidth <= 760 ? 0.8 : 0.35, get: 0.25 };
@@ -66,6 +68,7 @@ function readScroll() {
 }
 
 let shownDim = "";
+let shownSide = "";
 function direct(s: ReturnType<typeof readScroll>, look: Look) {
   const a = LOOKS[s.name]!;
   const b = s.next ? LOOKS[s.next]! : a;
@@ -74,6 +77,7 @@ function direct(s: ReturnType<typeof readScroll>, look: Look) {
   look.unroll = mix(a.unroll, b.unroll, s.go);
   look.explode = mix(a.explode, b.explode, s.go);
   look.relief = mix(a.relief, b.relief, s.go);
+  look.desk = mix(a.desk, b.desk, s.go);
   look.cam = [at("cam", 0), at("cam", 1), at("cam", 2)];
   look.at = [at("at", 0), at("at", 1), at("at", 2)];
   look.shift = narrow ? [0, -0.2] : [at("shift", 0), at("shift", 1)];
@@ -83,6 +87,8 @@ function direct(s: ReturnType<typeof readScroll>, look: Look) {
     look.cam[1] -= f * 2.1;
     look.cam[2] -= f * 4.2;
   }
+  const side = (1 - look.desk).toFixed(2);
+  if (side !== shownSide) $(".scrim").style.setProperty("--side", (shownSide = side));
   const dim = mix(DIM[s.name] ?? 0, DIM[s.next ?? s.name] ?? 0, s.go).toFixed(3);
   if (dim !== shownDim) $(".scrim").style.setProperty("--dim", (shownDim = dim));
 }
@@ -92,6 +98,7 @@ function mixFor(s: ReturnType<typeof readScroll>) {
   const name = s.go > 0.5 && s.next ? s.next : s.name;
   if (name !== here) {
     performer.stop(booth);
+    desk.letGo();
     here = name;
     if (name === "stems" || name === "get") booth.lead = 1;
     else if (name !== "moves") booth.lead = 0;
@@ -113,6 +120,84 @@ function mixFor(s: ReturnType<typeof readScroll>) {
   if (transport.offset > 0 && late === 0 && name === "grid") booth.punch = 1.2;
   transport.setOffset(late);
 }
+
+// ---------- the booth you can play ----------
+
+/** The control under the pointer or with the keyboard's focus, and the one being held. */
+let hot = "";
+let held = "";
+const desk: Desk = new Desk(booth, {
+  move: (i) => {
+    setAuto(false);
+    void hit(i);
+  },
+  stop: () => {
+    setAuto(false);
+    performer.stop(booth);
+  },
+  auto: () => autoButton.click(),
+  play: () => {
+    if (transport.sound) return false;
+    void toggleSound();
+    return true;
+  },
+});
+const touched = (c: Control) => {
+  const v = desk.say(c);
+  const state = c.kind !== "button" ? v : /stem|play/.test(c.id) ? (desk.lit(c.id, performer.active) ? "on" : "off") : "";
+  const quiet = transport.sound ? "" : loading ? " Pressing the record…" : " The sound is off: press Play.";
+  $("#touched").textContent = `${c.label}${state ? `: ${state}` : ""}.${quiet}`;
+};
+/**
+ * The same controls as plain ones: for the keyboard and screen readers beside
+ * the 3D desk, and on show when there is no WebGL.
+ */
+function plainDesk() {
+  const all = layout(false).controls;
+  const sync: (() => void)[] = [];
+  for (const c of all) {
+    if (c.kind === "platter") continue;
+    const range = c.kind !== "button";
+    const e = document.createElement(range ? "input" : "button");
+    e.style.setProperty("--c", `var(--${c.colour})`);
+    e.setAttribute("aria-label", c.label);
+    if (e instanceof HTMLInputElement) {
+      const lo = c.kind === "knob" ? -100 : 0;
+      Object.assign(e, { type: "range", min: String(lo), max: "100", step: "5" });
+      e.oninput = () => {
+        desk.set(c.id, Number(e.value) / 100);
+        touched(c);
+      };
+      sync.push(() => {
+        const v = String(Math.round((desk.get(c.id) * 100) / 5) * 5);
+        if (e.value !== v) e.value = v;
+        const said = desk.say(c);
+        if (e.getAttribute("aria-valuetext") !== said) e.setAttribute("aria-valuetext", said);
+      });
+    } else {
+      (e as HTMLButtonElement).type = "button";
+      e.textContent = c.cap;
+      e.onclick = () => {
+        desk.press(c.id);
+        touched(c);
+      };
+      sync.push(() => {
+        const v = String(desk.lit(c.id, performer.active));
+        if (e.getAttribute("aria-pressed") !== v) e.setAttribute("aria-pressed", v);
+      });
+    }
+    e.onfocus = () => (hot = c.id);
+    e.onblur = () => (hot = "");
+    if (range) {
+      // Its name is on show when these are the only controls there are.
+      const l = document.createElement("label");
+      l.append(c.kind === "cross" ? "A to B" : `${c.cap || "Volume"} ${c.deck ? "B" : "A"}`, e);
+      $("#desk").append(l);
+    } else $("#desk").append(e);
+  }
+  return () => sync.forEach((f) => f());
+}
+const syncDesk = plainDesk();
 
 // ---------- page furniture ----------
 
@@ -173,6 +258,8 @@ showSet(0);
   $("#layers").append(b);
 });
 
+/** The songs are being made, or the sound is just coming on. */
+let loading = false;
 const soundButtons = document.querySelectorAll<HTMLButtonElement>("[data-sound]");
 const showSound = (state: "on" | "off" | "loading") => {
   const main = $<HTMLButtonElement>(".booth .play");
@@ -183,12 +270,14 @@ const showSound = (state: "on" | "off" | "loading") => {
 };
 async function toggleSound() {
   const turningOn = !transport.sound;
+  loading = turningOn;
   if (turningOn && !transport.songs) showSound("loading");
   try {
     await transport.setSound(turningOn);
   } catch {
     transport.sound = false;
   }
+  loading = false;
   showSound(transport.sound ? "on" : "off");
 }
 soundButtons.forEach((b) => (b.onclick = () => {
@@ -358,6 +447,7 @@ const autoButton = $<HTMLButtonElement>("#auto");
 function setAuto(on: boolean) {
   auto = on;
   rested = 0;
+  desk.auto = on;
   autoButton.setAttribute("aria-pressed", String(on));
 }
 autoButton.onclick = () => {
@@ -444,9 +534,92 @@ function scratching(canvas: HTMLCanvasElement, scene: Scene) {
   canvas.addEventListener("pointercancel", release);
 }
 
+/** Hands on the 3D booth: press, turn, slide, scratch. */
+function hands(canvas: HTMLCanvasElement, scene: Scene) {
+  let grip: { c: Control; id: number; y: number; from: number; angle: number; t: number } | null = null;
+  let still = 0;
+  const angle = (c: Control, p: { x: number; z: number }) => Math.atan2(p.z - c.z, p.x - c.x);
+  const slide = (c: Control, p: { x: number; z: number }) => desk.set(c.id, c.kind === "cross" ? (p.x - c.x) / (c.w - 0.3) + 0.5 : 0.5 - (p.z - c.z) / (c.d - 0.26));
+  // A finger on a knob, a fader or a platter has it. Anywhere else, buttons
+  // included, a swipe still scrolls: the desk fills a phone's screen.
+  canvas.addEventListener("touchstart", (e) => {
+    const f = e.changedTouches[0]!;
+    const c = scene.control(f.clientX, f.clientY)?.c;
+    if (c && c.kind !== "button") e.preventDefault();
+  }, { passive: false });
+  canvas.addEventListener("pointerdown", (e) => {
+    const p = scene.control(e.clientX, e.clientY);
+    if (!p?.c || grip || e.button) return;
+    const { c } = p;
+    canvas.setPointerCapture(e.pointerId);
+    grip = { c, id: e.pointerId, y: e.clientY, from: desk.get(c.id), angle: angle(c, p), t: e.timeStamp };
+    held = c.id;
+    if (c.kind === "button") {
+      // (A finger may be starting a swipe: its button waits for the tap to end.)
+      if (e.pointerType === "touch") return;
+      desk.press(c.id);
+    } else if (c.kind === "platter") {
+      performer.stop(booth);
+      setAuto(false);
+      transport.setRate(0, 0.01);
+    } else if (c.kind !== "knob") slide(c, p);
+    touched(c);
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const p = scene.control(e.clientX, e.clientY);
+    if (!grip) {
+      hot = e.pointerType === "mouse" ? (p?.c?.id ?? "") : "";
+      if (p) canvas.style.cursor = !p.c ? "" : p.c.kind === "button" ? "pointer" : "grab";
+      return;
+    }
+    if (!p || e.pointerId !== grip.id) return;
+    const { c } = grip;
+    if (c.kind === "button") return;
+    canvas.style.cursor = "grabbing";
+    if (c.kind === "knob") desk.set(c.id, grip.from + (grip.y - e.clientY) / 90);
+    else if (c.kind === "platter") {
+      const dt = (e.timeStamp - grip.t) / 1000;
+      if (dt < 0.004) return;
+      const now = angle(c, p);
+      let d = now - grip.angle;
+      d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI;
+      transport.setRate(clamp((d / (2 * Math.PI)) * (1.8 / dt), -9, 9) / transport.speed, 0.01);
+      Object.assign(grip, { angle: now, t: e.timeStamp });
+      clearTimeout(still);
+      still = window.setTimeout(() => grip && transport.setRate(0, 0.01), 60);
+    } else slide(c, p);
+    if (c.kind !== "platter") touched(c);
+  });
+  const let_go = (e: PointerEvent) => {
+    if (!grip || e.pointerId !== grip.id) return;
+    if (grip.c.kind === "platter") {
+      clearTimeout(still);
+      transport.setRate(1, 0.0006);
+    } else if (grip.c.kind === "button" && e.pointerType === "touch" && e.type === "pointerup") {
+      desk.press(grip.c.id);
+      touched(grip.c);
+    }
+    grip = null;
+    held = "";
+    canvas.style.cursor = "";
+  };
+  canvas.addEventListener("pointerup", let_go);
+  canvas.addEventListener("pointercancel", let_go);
+  canvas.addEventListener("dblclick", (e) => {
+    // Double click puts a knob back in the middle, as in the app.
+    const c = scene.control(e.clientX, e.clientY)?.c;
+    if (c?.kind !== "knob") return;
+    desk.set(c.id, 0);
+    touched(c);
+  });
+}
+
 // ---------- go ----------
 
 const cross = $("#cross");
+const FLAT = [0, 0, 0, 0];
+const shownValue = (c: Control) => desk.get(c.id);
+const shownLit = (c: Control) => desk.lit(c.id, performer.active);
 async function start() {
   const [grooves, { Scene }] = await Promise.all([groovesOf(crate), import("./scene"), document.fonts.load("20px 'Bebas Neue'"), document.fonts.load("20px 'Space Mono'")]);
   let scene: Scene | null = null;
@@ -454,14 +627,22 @@ async function start() {
     scene = new Scene($<HTMLCanvasElement>("#stage"), grooves, calm.matches);
     sceneRef = scene;
     scratching($<HTMLCanvasElement>("#stage"), scene);
+    hands($<HTMLCanvasElement>("#stage"), scene);
   } catch {
     // No WebGL: the page, the pads and the sound all work without the picture.
     document.documentElement.classList.add("still");
   }
   scene?.setRpm(CRATES[crate]!.rpm);
+  // The booth fits itself between its heading and the page's bar.
+  const makeRoom = () => {
+    const c = $("#play .copy");
+    if (scene) scene.room = [c.offsetTop + c.offsetHeight + 6, $("aside.booth").offsetHeight + 10];
+  };
+  makeRoom();
   let crossW = cross.parentElement!.clientWidth;
   addEventListener("resize", () => {
     scene?.resize();
+    makeRoom();
     crossW = cross.parentElement!.clientWidth;
   });
   addEventListener("pointermove", (e) => e.pointerType === "mouse" && scene?.pointer(e.clientX, e.clientY), { passive: true });
@@ -486,7 +667,12 @@ async function start() {
     mixFor(s);
     autopilot(dt);
     performer.advance(dt, transport.speed);
-    transport.setGains([...booth.stems[0].map((g) => g * booth.deck[0]), ...booth.stems[1].map((g) => g * booth.deck[1])]);
+    // The hands' own settings count at the booth, and wait there while the page is elsewhere.
+    const playing = here === "play";
+    const stems = playing ? ([0, 1] as const).map((d) => booth.stems[d].map((g, i) => g * desk.level(d, i))) : booth.stems;
+    for (const d of [0, 1] as const) transport.setKnobs(d, playing ? desk.knobs[d] : FLAT);
+    transport.setGains(([0, 1] as const).flatMap((d) => stems[d]!.map((g) => g * booth.deck[d])));
+    if (playing) syncDesk();
     // Someone who asked for less motion gets a still record, until they play it.
     if (!calm.matches || transport.sound || performer.active >= 0) transport.advance(dt);
     booth.punch *= Math.exp(-dt * 4.2);
@@ -512,7 +698,8 @@ async function start() {
     }
     if (scene) {
       direct(s, scene.look);
-      scene.render({ pos: transport.pos, offset: transport.offset, deck: booth.deck, stems: booth.stems, punch: booth.punch, melt: shownMelt, time: (now - from) / 1000, dt, fade });
+      const active = MOVES[performer.active]?.name ?? "";
+      scene.render({ booth: { pos: transport.pos, bpm: Math.round((400 / 3) * transport.speed).toString(), songs: CRATES[crate]!.titles, doing: active, deck: booth.deck, stems, on: desk.on, value: shownValue, lit: shownLit, hot, held }, pos: transport.pos, offset: transport.offset, deck: booth.deck, stems: booth.stems, punch: booth.punch, melt: shownMelt, time: (now - from) / 1000, dt, fade });
     }
     requestAnimationFrame(frame);
   };
@@ -520,4 +707,4 @@ async function start() {
 }
 void start();
 
-if (import.meta.env.DEV) Object.assign(window, { booth, performer, transport });
+if (import.meta.env.DEV) Object.assign(window, { booth, performer, transport, desk, scene: () => sceneRef });
