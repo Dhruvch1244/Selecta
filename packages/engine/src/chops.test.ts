@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
+import { drumPattern, echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -183,6 +183,33 @@ describe("vocal chops", () => {
         }
       }
     }
+  });
+
+  it("finger drums: the passage first, then its words, each one whole", () => {
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 200; seed++) {
+      for (const fast of [false, true]) {
+        for (const [P, phase, words, on] of [[1.5, 0, [], 1.5], [2, 1.9, [1], 7], [3, 2.96, [1, 1.6, 2.2], 7.8], [3.9, 1.4, [1.4, 2.6], 7.8], [4, 0.06, [1, 2], 4], [6.5, 1, [2, 4.5], 6.5]] as const) {
+          const say = `P${P}@${phase} seed ${seed}${fast ? " fast" : ""}`;
+          const hits = drumPattern(8, seed, P, phase, fast, words, on);
+          const edges = [0, ...words, P, on];
+          hits.forEach((x, i) => {
+            const next = hits[i + 1]?.at ?? 32;
+            expect(x.at, say).toBeGreaterThanOrEqual(0);
+            // One voice, inside the loop.
+            expect(x.at + x.len, say).toBeLessThanOrEqual(next + 1e-9);
+            // It starts at a word, and is over at one unless the next hit takes its place.
+            const [a, z] = [x.off ?? 0, (x.off ?? 0) + x.len];
+            expect(edges.some((e) => Math.abs(e - a) < 1e-6), `${say}: from ${a}`).toBe(true);
+            expect(edges.some((e) => Math.abs(e - z) < 1e-6) || next - x.at - x.len < 1e-6, `${say}: to ${z}`).toBe(true);
+          });
+          // The first thing heard is the singer going on, not a stutter.
+          expect(hits[0]!.len, say).toBeGreaterThanOrEqual(Math.min(on, 8) - 2.2);
+          if (P === 3) seen.add(JSON.stringify(hits));
+        }
+      }
+    }
+    expect(seen.size).toBeGreaterThan(12);
   });
 
   it("a line keeps the place in the bar where it was sung", () => {
