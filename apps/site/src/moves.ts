@@ -23,6 +23,8 @@ export interface Move {
   /** Length in beats, then [beat, action] steps. */
   beats: number;
   steps: (b: Booth) => [number, () => void][];
+  /** Only at the booth: not one of the page's ten pads. */
+  desk?: boolean;
 }
 
 const ALL = [1, 1, 1, 1];
@@ -198,6 +200,24 @@ export const MOVES: Move[] = [
           b.next?.put();
           land(b, 4)();
           b.punch = 1.6;
+        }],
+      ];
+    },
+  },
+  {
+    name: "Spin",
+    what: "A flick back, and on where it would have been.",
+    beats: 2,
+    desk: true,
+    steps: (b) => {
+      const at = beatOf(b);
+      return [
+        [0, () => b.t.setRate(-6, 0.0012)],
+        [1.6, () => b.t.setRate(0.3, 0.002)],
+        [2, () => {
+          b.t.jump(at + 0.5);
+          b.t.setRate(1, 0.05);
+          b.punch = 0.8;
         }],
       ];
     },

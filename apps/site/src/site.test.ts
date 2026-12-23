@@ -77,24 +77,31 @@ describe("the booth you can play", () => {
     const b: Booth = { t, deck: [1, 0], stems: [[1, 1, 1, 1], [1, 1, 1, 1]], lead: 0, punch: 0, melt: 0 };
     const moves: number[] = [];
     let sound = false;
-    const desk: Desk = new Desk(b, { move: (i) => moves.push(i), stop: () => {}, auto: () => (desk.auto = !desk.auto), play: () => !sound && (sound = true) });
-    return { t, b, desk, moves };
+    let crate = 0;
+    const said: string[] = [];
+    const desk: Desk = new Desk(b, { move: (i) => moves.push(i), stop: () => {}, auto: () => (desk.auto = !desk.auto), play: () => !sound && (sound = true), crate: (i) => (crate = i), crateOn: () => crate, stage: () => said.push("stage"), record: () => said.push("record"), recording: () => said.includes("record") });
+    return { t, b, desk, moves, said, crate: () => crate };
   };
   it.each([["wide", false], ["tall", true]] as const)("%s: every control has room of its own on the desk", (_n, tall) => {
-    const { controls, w, d, z } = layout(tall);
+    const { controls, w, d, z, screen } = layout(tall, CRATES);
     expect(new Set(controls.map((c) => c.id)).size).toBe(controls.length);
     for (const c of controls) {
       expect(Math.abs(c.x) + c.w / 2, c.id).toBeLessThanOrEqual(w / 2);
-      expect(Math.abs(c.z - z) + c.d / 2, c.id).toBeLessThanOrEqual(d / 2);
+      // (The screen stands up: its controls count from its foot.)
+      const [mid, half] = c.on === "desk" ? [z, d / 2] : [-screen.h / 2, screen.h / 2];
+      expect(Math.abs(c.z - mid) + c.d / 2, c.id).toBeLessThanOrEqual(half + 1e-6);
     }
-    const hit = (a: Control, b: Control) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 1e-6 && Math.abs(a.z - b.z) < (a.d + b.d) / 2 - 1e-6;
+    const hit = (a: Control, b: Control) => a.on === b.on && (!a.tab || !b.tab || a.tab === b.tab) && Math.abs(a.x - b.x) < (a.w + b.w) / 2 - 1e-6 && Math.abs(a.z - b.z) < (a.d + b.d) / 2 - 1e-6;
     controls.forEach((a, i) => controls.slice(i + 1).forEach((b) => expect(hit(a, b), `${a.id} on ${b.id}`).toBe(false)));
   });
   it("every button does something, and every trick on it is one of the page's moves", () => {
-    for (const c of layout(false).controls.filter((k) => k.kind === "button")) {
-      const { t, desk, moves } = rig();
+    for (const c of layout(false, CRATES).controls.filter((k) => k.kind === "button")) {
+      const { t, b, desk, moves, said, crate } = rig();
       desk.press("a.play"); // the first press only turns the sound on
-      const state = () => JSON.stringify([desk.on, desk.stems, desk.loop, desk.auto, moves, t.pos]);
+      const state = () => JSON.stringify([desk, desk.loop, moves, said, crate(), b.deck, t.pos]);
+      // One of several: from another of them.
+      const n = c.id.slice(0, 2);
+      for (const other of c.id.includes(".tab.") ? [`${n}tab.${{ 0: 2, 2: 0, 1: 3, 3: 1 }[Number(c.id.slice(-1))]}`] : c.id.includes(".side.") ? [`${n}side.L`, `${n}side.T`].filter((x) => x !== c.id) : c.id === "dock.fx" ? ["dock.crates"] : c.id === "crate.0" || c.id === "song.0.0" ? ["crate.1"] : []) desk.press(other);
       if (c.id.endsWith("pad.1")) t.jump(3);
       const before = state();
       desk.press(c.id);
@@ -134,11 +141,46 @@ describe("the booth you can play", () => {
   });
   it("a muted stem stays muted whatever the moves do", () => {
     const { desk } = rig();
-    desk.press("a.stem.3");
+    desk.press("a.stem.0");
     expect(desk.level(0, 3)).toBe(0);
     expect(desk.level(0, 0)).toBe(1);
     desk.set("a.fader", 0.5);
     expect(desk.level(0, 0)).toBe(0.5);
+  });
+  it("synced decks share a tempo; without Sync they drift apart, and Sync brings them back", () => {
+    const { desk } = rig();
+    desk.set("a.tempo", 1);
+    expect([desk.speed(0), desk.speed(1)]).toEqual([1.08, 1.08]);
+    desk.drift(4);
+    expect(desk.slip).toBe(0);
+    desk.press("b.sync");
+    desk.set("b.tempo", 0.51); // near the middle is the middle
+    expect([desk.speed(0), desk.speed(1)]).toEqual([1.08, 1]);
+    desk.drift(1.08); // deck A has gone a beat and a bit, deck B one
+    expect(desk.slip).toBeCloseTo(0.08, 6);
+    for (let i = 0; i < 5000; i++) desk.drift(1);
+    expect(Math.abs(desk.slip)).toBeLessThanOrEqual(16);
+    desk.press("b.sync");
+    expect([desk.speed(1), desk.slip]).toEqual([1.08, 0]);
+  });
+  it("a tempo carries through whatever the record is doing", () => {
+    const t = new Transport();
+    t.setSpeed(1.35);
+    t.setTempo(1.08);
+    for (let i = 0; i < 120; i++) t.advance(1 / 60);
+    expect(t.rate).toBeCloseTo(1.35 * 1.08, 4);
+    t.setRate(0);
+    t.setTempo(0.95);
+    for (let i = 0; i < 120; i++) t.advance(1 / 60);
+    expect(t.rate).toBeCloseTo(0, 4);
+  });
+  it("a loop deck brings only a voice, through its own strip", () => {
+    const { desk } = rig();
+    expect(desk.gain(0, 4)).toBe(0);
+    desk.press("a.tab.2");
+    expect(desk.gain(0, 4)).toBe(1);
+    desk.press("b.pfl"); // heard alone, as in headphones
+    expect([desk.gain(0, 0), desk.gain(0, 4), desk.gain(1, 0)]).toEqual([0, 0, 1]);
   });
   it("a knob clicks into its middle, where it does nothing", () => {
     const { desk } = rig();

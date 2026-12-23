@@ -80,6 +80,11 @@ The playable booth (`#play`) is one list of controls (`layout` in `desk.ts`): th
 all made from it, so add a control there, not in the picture. `Desk` lies over what
 the moves do (`Booth`) and only counts while that section is on screen. A finger's
 button fires when the tap ends: the desk fills a phone, and a swipe has to scroll.
+Its two decks share one position; a tempo fader with Sync off makes deck B's offset
+drift (`Desk.drift`), so everything else on the page can still count on one clock.
+Only the scene is anti-aliased (`ScenePass`): in the composer's own buffers the bloom
+paid for four samples a pixel. Weak GPUs lose resolution, smoothing, then bloom, never
+the last pass: the shaders write linear colours, which look too dark without it.
 In dev, `desk`, `transport`, `booth` and `scene()` are on `window` for CDP tests.
 
 ## Architecture rules

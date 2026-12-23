@@ -12,11 +12,16 @@ export class Transport {
   pos = 0;
   rate = 1;
   /** The platter's own speed: 1 at 33⅓ rpm, 1.35 at 45. Moves and hands work in turns of it. */
-  speed = 1;
+  get speed(): number {
+    return this.cut * this.tempo;
+  }
+  private cut = 1;
+  /** The booth's tempo fader. */
+  private tempo = 1;
   /** Deck B's lateness in beats. */
   offset = 0;
   sound = false;
-  readonly gains = new Float32Array(8);
+  readonly gains = new Float32Array(10);
   private goal = 1;
   private slew = 0.002;
   private loop: { at: number; len: number } | null = null;
@@ -26,7 +31,11 @@ export class Transport {
   private filter: BiquadFilterNode | null = null;
   /** Per deck: high, mid, low, then the filter knob's low-pass and high-pass. */
   private eq: BiquadFilterNode[][] = [];
-  private knobs: number[][] = [[0, 0, 0, 0], [0, 0, 0, 0]];
+  private pan: StereoPannerNode[] = [];
+  private knobs: number[][] = [0, 1, 2, 3].map(() => [0, 0, 0, 0]);
+  private volume = 1;
+  private split = false;
+  private tape: MediaRecorder | null = null;
   private send: GainNode | null = null;
   private master: GainNode | null = null;
   private heard: { pos: number; rate: number; t: number } | null = null;
@@ -45,7 +54,7 @@ export class Transport {
       void ctx.resume();
       const [songs] = await Promise.all([this.songs ?? this.load?.() ?? Promise.reject(new Error("no songs")), ctx.audioWorklet.addModule(workletUrl)]);
       this.songs ??= songs;
-      const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 2] });
+      const node = new AudioWorkletNode(ctx, "decks", { numberOfInputs: 0, numberOfOutputs: 4, outputChannelCount: [2, 2, 2, 2] });
       this.node = node;
       node.port.onmessage = (e) => (this.heard = e.data);
       this.filter = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 20000, Q: 1 });
@@ -55,10 +64,11 @@ export class Transport {
       const back = new GainNode(ctx, { gain: 0.62 });
       this.master = new GainNode(ctx, { gain: 0 });
       const glue = new DynamicsCompressorNode(ctx, { threshold: -14, ratio: 4, attack: 0.004, release: 0.16 });
-      this.eq = [0, 1].map((d) => {
+      this.eq = [0, 1, 2, 3].map((d) => {
         const chain = ([["highshelf", 2500], ["peaking", 900], ["lowshelf", 250], ["lowpass", 20000], ["highpass", 20]] as const).map(([type, frequency]) => new BiquadFilterNode(ctx, { type, frequency, Q: type === "peaking" ? 0.6 : 1 }));
         node.connect(chain[0]!, d);
-        chain.reduce((a, b) => (a.connect(b), b)).connect(this.filter!);
+        const pan = (this.pan[d] = new StereoPannerNode(ctx, { pan: this.split ? (d % 2) * 2 - 1 : 0 }));
+        chain.reduce((a, b) => (a.connect(b), b)).connect(pan).connect(this.filter!);
         return chain;
       });
       this.knobs.forEach((k, d) => this.turn(d, k));
@@ -79,7 +89,7 @@ export class Transport {
     if (on && !this.songs && this.load) this.setSongs(await this.load());
     this.sound = on;
     if (on) await ctx.resume();
-    master.gain.setTargetAtTime(on ? 1 : 0, ctx.currentTime, 0.04);
+    master.gain.setTargetAtTime(on ? this.volume : 0, ctx.currentTime, 0.04);
     if (!on) {
       this.heard = null;
       setTimeout(() => !this.sound && void ctx.suspend(), 250);
@@ -105,9 +115,19 @@ export class Transport {
   }
   /** 33⅓ or 45: the record under the needle was cut for another speed. */
   setSpeed(speed: number, slew = 0.05) {
-    this.speed = speed;
+    this.cut = speed;
     this.setRate(1, slew);
-    if (this.ctx) this.delay?.delayTime.setTargetAtTime((0.75 * BAR) / 4 / RATE / speed, this.ctx.currentTime, 0.02);
+    this.timeEcho();
+  }
+  /** Whatever a move or a hand is doing to the record goes on, that much faster. */
+  setTempo(tempo: number) {
+    if (tempo === this.tempo) return;
+    this.tempo = tempo;
+    this.setRate(this.goal, this.slew);
+    this.timeEcho();
+  }
+  private timeEcho() {
+    if (this.ctx) this.delay?.delayTime.setTargetAtTime((0.75 * BAR) / 4 / RATE / this.speed, this.ctx.currentTime, 0.02);
   }
   jump(bar: number) {
     this.pos = ((bar % BARS) + BARS) % BARS;
@@ -133,6 +153,34 @@ export class Transport {
     if (key === this.sent) return;
     this.sent = key;
     this.node?.port.postMessage({ gains: this.gains });
+  }
+  /** The main fader, and deck A in one ear, deck B in the other. */
+  setMain(volume: number, split: boolean) {
+    if (volume === this.volume && split === this.split) return;
+    this.volume = volume;
+    this.split = split;
+    if (!this.ctx) return;
+    if (this.sound) this.master?.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.02);
+    this.pan.forEach((p, d) => p.pan.setTargetAtTime(split ? (d % 2) * 2 - 1 : 0, this.ctx!.currentTime, 0.02));
+  }
+  get recording(): boolean {
+    return this.tape?.state === "recording";
+  }
+  /** Starts taping what is heard, or stops and hands the tape over. */
+  record(done: (tape: Blob) => void): void {
+    if (this.recording) return this.tape!.stop();
+    if (!this.ctx || !this.master || !this.sound || typeof MediaRecorder === "undefined") return;
+    const to = this.ctx.createMediaStreamDestination();
+    this.master.connect(to);
+    const tape = new MediaRecorder(to.stream);
+    const parts: Blob[] = [];
+    tape.ondataavailable = (e) => parts.push(e.data);
+    tape.onstop = () => {
+      this.master?.disconnect(to);
+      done(new Blob(parts, { type: tape.mimeType }));
+    };
+    tape.start();
+    this.tape = tape;
   }
   /** The mixer's knobs for a deck: high, mid, low and filter, each -1..1. */
   setKnobs(d: number, k: readonly number[]) {
