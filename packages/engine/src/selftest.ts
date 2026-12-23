@@ -183,6 +183,34 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     );
     add("pull-up keeps its line (s off)", err, fired && err < 1e-6, "< 1 µs, rewind fired");
   }
+  // Builds thin a song out but never empty it: a roll holds its level into
+  // the drop, and a bass cut leaves something of a song that is all sub.
+  {
+    const quietest = async (id: string, beats: number, high: number) => {
+      const ctx = new OfflineAudioContext(2, 8 * SR, SR);
+      const buf = ctx.createBuffer(2, 20 * SR, SR);
+      for (let c = 0; c < 2; c++) {
+        const d = buf.getChannelData(c);
+        for (let i = 0; i < d.length; i++) d[i] = 0.4 * Math.sin((2 * Math.PI * 60 * i) / SR) + high * Math.sin((2 * Math.PI * 900 * i) / SR);
+      }
+      const deck = new Deck(ctx, "A", ctx.destination);
+      deck.load({ id: "t", artist: "", title: "", buffer: buf, analysis: fakeAnalysis(20) });
+      deck.play(0, 4);
+      const fired = fire({ ctx, master: ctx.destination }, id, { deck, at: 2, beats });
+      const d = (await ctx.startRendering()).getChannelData(0);
+      const level = (t: number, secs: number) => {
+        let s = 0;
+        for (let i = Math.round(t * SR); i < Math.round((t + secs) * SR); i++) s += d[i]! * d[i]!;
+        return db(Math.sqrt(s / (secs * SR)));
+      };
+      const before = level(1, 1);
+      let low = Infinity;
+      for (let t = 2.05; t < 2 + beats * 0.5 - 0.25; t += 0.1) low = Math.min(low, level(t, 0.2) - before);
+      return fired ? low : -Infinity;
+    };
+    const [roll, cut] = [await quietest("roll_build:2", 8, 0.08), await quietest("bass_cut:2", 2, 0.01)];
+    add("a roll and a bass cut keep the room, quietest moment (dB)", Math.min(roll, cut), roll > -10 && cut > -11 && cut < -6, `roll > -10, cut -6..-11; got ${roll.toFixed(1)} / ${cut.toFixed(1)}`);
+  }
   // A switch-up (120 to 149 BPM over 8 bars): every beat of the ride is heard
   // where the curve says, and the last one meets the old grid's downbeat.
   {

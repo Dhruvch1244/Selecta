@@ -52,6 +52,8 @@ const DECLICK = 0.004;
 export const dbToGain = (db: number): number => (db <= EQ_KILL_DB ? 0 : Math.pow(10, db / 20));
 /** Full kill: -40 dB is inaudible under a playing deck and avoids denormal tails. */
 export const EQ_KILL_DB = -40;
+/** Where the low band ends. */
+export const EQ_LOW_HZ = 250;
 
 export class Deck {
   readonly id: AnyDeckId;
@@ -142,10 +144,10 @@ export class Deck {
     const split = ctx.createGain();
     this.bandSum = ctx.createGain();
     this.eq = { low: ctx.createGain(), mid: ctx.createGain(), high: ctx.createGain() };
-    const [l1, l2] = lr4("lowpass", 250);
+    const [l1, l2] = lr4("lowpass", EQ_LOW_HZ);
     split.connect(l1);
     l2.connect(this.eq.low).connect(this.bandSum);
-    const [m1, m2] = lr4("highpass", 250);
+    const [m1, m2] = lr4("highpass", EQ_LOW_HZ);
     const [m3, m4] = lr4("lowpass", 2500);
     split.connect(m1);
     m2.connect(m3);

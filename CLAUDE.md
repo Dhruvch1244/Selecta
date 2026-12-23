@@ -334,6 +334,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   starts a bar back (`switchCurve`) and ends exactly on the old downbeat; the
   self-test times every beat of it. Left alone the order keeps one tempo, so
   a prompt that asks for switch-ups gets every fourth song at another one.
+- **A build may thin a song out, never empty it:** a roll of ever shorter pieces
+  under a rising high-pass faded 15-25 dB into the drop, so each step is lifted to
+  the level before it (`level.ts`). A bass cut leaves a song that is all sub 9 dB
+  down, and isn't placed where the bass is already out (64% of them were).
+- **A vocal loop may cover a bar where the host is only its singer:** with that
+  voice ducked the room fell 25 dB before a drop (8% of loops). `solo.ts` finds
+  such bars on the stems: the host keeps its voice and the loop steps out.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

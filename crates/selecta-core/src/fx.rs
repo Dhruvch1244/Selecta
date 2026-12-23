@@ -269,6 +269,10 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         true
     };
 
+    // Cutting a bass that is already out changes nothing (569 of
+    // 888 cuts on a real library sat in a bar the producer had emptied).
+    let bassy = |bar: f64| a.bar_bass.get(bar as usize).is_none_or(|b| *b >= 0.35);
+
     // Builds and hits around drops.
     let mut last_hit = false;
     for &d in &a.drops {
@@ -286,7 +290,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
         // bass for the last beat. The DJ's build is for drops that come
         // out of a breakdown or a groove with no build of their own.
         if builds_itself(a, d as u32) {
-            if chaos >= CALM && rng.next_f64() < 0.5 {
+            if chaos >= CALM && bassy(d - 1.0) && rng.next_f64() < 0.5 {
                 let at = d - 0.25;
                 if at >= lo && free(&taken, at, d) {
                     cues.push(FxCue {
@@ -336,7 +340,8 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 None if chaos >= CALM => match rng.next_f64() {
                     x if x < 0.5 => vec![riser, sweep],
                     x if x < 0.75 => vec![sweep],
-                    _ => vec![riser, "bass_cut:2"],
+                    _ if bassy(d - 1.0) => vec![riser, "bass_cut:2"],
+                    _ => vec![riser],
                 },
                 None => vec![sweep],
             };
@@ -351,7 +356,7 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 }
                 taken.push((start, d));
             }
-        } else if rng.next_f64() < 0.45 + 0.35 * chaos {
+        } else if bassy(d - 1.0) && rng.next_f64() < 0.45 + 0.35 * chaos {
             // No build stack here (its high-pass already takes the bass
             // away): kill the low on the last beat (two at higher chaos) and
             // slam it back on the drop, as a DJ does with the Low knob.
@@ -490,6 +495,23 @@ mod tests {
         // Chaos 0 is calm: never more cues than chaos 1 on the same track.
         let calm = direct(&a, Some("dnb"), 0, 110, 0.0, &mut Rng::new(9));
         assert!(calm.len() <= cues.len());
+    }
+
+    #[test]
+    fn a_bass_that_is_out_is_not_cut() {
+        let mut a = grooving(analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0))));
+        let cuts = |a: &Analysis| {
+            let runs = (1..40).flat_map(|seed| direct(a, Some("dnb"), 0, 110, 0.7, &mut Rng::new(seed)));
+            runs.filter(|c| c.fx.starts_with("bass_cut")).count()
+        };
+        for d in a.drops.clone() {
+            a.bar_bass[d as usize - 1] = 0.9;
+        }
+        assert!(cuts(&a) > 0);
+        for d in a.drops.clone() {
+            a.bar_bass[d as usize - 1] = 0.1;
+        }
+        assert_eq!(cuts(&a), 0);
     }
 
     #[test]
