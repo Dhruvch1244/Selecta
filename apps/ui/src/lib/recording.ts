@@ -4,6 +4,8 @@
 
 import { create } from "zustand";
 import { api, type RecordingDone, type TracklistEntry } from "./api";
+import { coverImage } from "./covers";
+import { mixCover } from "./mix-cover";
 import { getEngine, useApp } from "./store";
 
 interface RecordingState {
@@ -12,6 +14,8 @@ interface RecordingState {
   since: number | null;
   entries: TracklistEntry[];
   last: RecordingDone | null;
+  /** The last recording's cover and MP3, settled when they are done (or failed). */
+  mp3: Promise<void>;
   error: string | null;
   start: (title?: string) => Promise<void>;
   stop: () => Promise<RecordingDone | null>;
@@ -28,21 +32,47 @@ export const useRecording = create<RecordingState>((set, get) => {
   // Blocks go out in order, one IPC call at a time: a slow disk never reorders them.
   let chain: Promise<unknown> = Promise.resolve();
   let failed = false;
+  let title = "";
+  /** Loudness of every block recorded: the waveform on the mix's cover. */
+  let levels: number[] = [];
+
+  /** The mix's cover, from the covers of the songs in it. A mix without one is still a mix. */
+  const drawCover = async (seconds: number): Promise<void> => {
+    // (Taken now: the next recording may start while this one's covers load.)
+    const { entries } = get();
+    const [name, loudness] = [title, levels];
+    const { tracks } = useApp.getState();
+    const songs = await Promise.all(
+      entries.map(async (e) => {
+        const id = tracks.find((t) => t.artist === e.artist && t.title === e.title)?.id;
+        return { at: e.at, image: id ? await coverImage(id) : null };
+      }),
+    );
+    if (!songs.some((s) => s.image)) return;
+    const jpeg = await mixCover(name, songs, seconds, loudness);
+    if (jpeg) await api.recordCover(jpeg);
+  };
 
   return {
     recording: false,
     since: null,
     entries: [],
     last: null,
+    mp3: Promise.resolve(),
     error: null,
 
-    start: async (title = "Live set") => {
+    start: async (name = "Live set") => {
       if (get().recording) return;
       const eng = getEngine();
       try {
+        title = name;
         await api.recordStart(title, stamp(), eng.ctx.sampleRate);
         failed = false;
+        levels = [];
         await eng.startRecording((pcm) => {
+          let sum = 0;
+          for (let i = 0; i < pcm.length; i += 16) sum += pcm[i]! * pcm[i]!;
+          levels.push(Math.sqrt(sum / Math.max(1, pcm.length / 16)) / 32768);
           chain = chain.then(() => api.recordChunk(pcm)).catch((e) => {
             if (!failed) set({ error: `Recording stopped writing: ${e instanceof Error ? e.message : String(e)}` });
             failed = true;
@@ -72,10 +102,11 @@ export const useRecording = create<RecordingState>((set, get) => {
         const say = useApp.getState().setStatus;
         say(`${saved} (tracklist alongside). Making the MP3…`);
         // The WAV is safe already: the MP3 takes up to a minute, and nothing waits for it.
-        api.recordMp3().then(
-          () => say(`${saved}, with an MP3 (a chapter per song) and the tracklist.`),
+        const mp3 = drawCover(done.seconds).catch((e) => console.warn("no mix cover", e)).then(() => api.recordMp3()).then(
+          () => say(`${saved}, with an MP3 (its cover, a chapter per song) and the tracklist.`),
           (e) => say(`${saved} (tracklist alongside). No MP3: ${e instanceof Error ? e.message : String(e)}`),
         );
+        set({ mp3 });
         return done;
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });

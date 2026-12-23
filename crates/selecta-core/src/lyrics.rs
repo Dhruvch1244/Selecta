@@ -71,7 +71,7 @@ pub struct Query<'a> {
 
 /// Rip junk and features that LRCLIB's titles don't carry:
 /// "Pressure (feat. Tove Lo)" → "Pressure", "Song [Lyric Video]" → "Song".
-fn clean_title(t: &str) -> String {
+pub(crate) fn clean_title(t: &str) -> String {
     let lower = t.to_lowercase();
     let mut cut = t.len();
     for pat in [" (feat", " [feat", " (ft.", " ft.", " feat.", " (official", " [official", " (lyric", " [lyric", " (audio", " | ", " ｜ "]

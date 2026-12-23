@@ -18,6 +18,15 @@
 [data-theme="dark"] {
   --void: #0b0910;
   --surface: #14111b;
+  /* A mix's printed cover: the same in both themes. */
+  --sleeve-ground: #0b0910;
+  --sleeve-vinyl: #15111c;
+  --sleeve-dark: #18111f;
+  --sleeve-light: #ffe2be;
+  --sleeve-ink: #f3eff8;
+  --sleeve-faint: #b3aac2;
+  --sleeve-warm: #f7a64d;
+
   --ink: #f3eff8;
   --ink-soft: #b3aac2;
   --ink-faint: #857b97;

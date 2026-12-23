@@ -438,6 +438,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   plays it only shows the set's tempo: every scheduled move is timed on it. A loop has
   its own buffer and its own position line, so `setRate` and `swapBuffer` handle it
   apart (a swap in a loop was scheduled at `busyUntil`, which is Infinity there).
+- **A rip's cover is a video thumbnail:** the picture in the file is 16:9 (or 4:3 with
+  bars), so `art.rs` cuts its middle square, and names get cut in half. The release's
+  own cover comes from Apple's iTunes search (opt-in, sends artist and title), only for
+  a shared artist and the same title. It answers ~20 questions a minute, then 429:
+  keep `PACE`, one question at a time. Deezer's API answers empty lists in India.
+- **A mix's cover is a print:** the covers' own colours side by side were a mess (the
+  user's word was "nope"), so `mix-cover.ts` prints them all in two inks (`--sleeve-*`).
 
 - **Spotify's API changed in 2026:** `/playlists/{id}/items` with `items.item`
   (not `/tracks`), search capped at 10 hits, and an app stops working when its owner has
