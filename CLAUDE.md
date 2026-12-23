@@ -287,6 +287,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   min" ran 16-18. `plan` recounts from the scripted seconds (up to 3 times,
   keeping the closest); the pool is sized at 75 s a song, and related tracks
   only fill in once the strong matches run out.
+- **Out of songs? Play them longer:** a library has ~30 songs for "bollywood",
+  each cut at ~73 s, so an hour ran 36 min. `plan` stretches the play times when
+  every song that suits is in, and says so when even that isn't enough. Songs off
+  the home tempo come in only after that, and share one tempo (`one_tempo`).
+- **A song needs room after its cue:** a cut wanted 8 bars before the drop it lands
+  on, so a song dropping on bar 7 was always entered at its last drop and gone
+  after 23 s. `room` and the play length count against such a move.
 - **Drum stems, not four stems:** a stem track is ~230 MB of samples in the
   app; four stereo stems would double it. Demucs already splits drums, so
   the worker keeps vocals and drums, and the engine derives music =

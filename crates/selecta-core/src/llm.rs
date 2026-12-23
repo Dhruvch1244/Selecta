@@ -690,7 +690,10 @@ pub(crate) mod tests {
 
     /// A fake `claude` that ignores its prompt and prints `reply`.
     pub fn fake_claude(reply: &str) -> AiConfig {
-        let dir = std::env::temp_dir().join(format!("selecta-fake-claude-{}-{}", std::process::id(), reply.len()));
+        // One each: two tests with replies of one length wrote over a script that was running.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("selecta-fake-claude-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("claude");
         std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\ncat <<'EOF'\n{reply}\nEOF\n")).unwrap();
