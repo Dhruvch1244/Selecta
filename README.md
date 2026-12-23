@@ -12,12 +12,13 @@ on your machine.
 **[selecta.dhruvchoudhary.com](https://selecta.dhruvchoudhary.com)**: scratch the record, try the transitions, download it.
 
 > **Status:** working, pre-1.0. Describe a set and Selecta picks,
-> orders and performs it: beatmatched blends, bass swaps, double drops, filter mixes,
-> echo-outs, slams, backspins, rewinds and loop rolls on phrase
-> boundaries, with an FX director (builds into drops, hits on the one, throws
-> into breakdowns), a live FX pad, and optional AI curation by your Claude CLI.
-> Vocal stems, keylock, vocal chops, a stage view with synced lyrics, set
-> recording and Spotify playlists are in: see [docs/ROADMAP.md](docs/ROADMAP.md).
+> orders and performs it: beatmatched blends, bass and drum swaps, double and
+> triple drops, trades, tempo switch-ups, pull-ups, echo-outs and loop rolls on
+> phrase boundaries, with an FX director (builds into drops, hits on the one, throws
+> into breakdowns), a live FX pad, and optional AI curation by your Claude CLI
+> or a local model. Vocal and drum stems, keylock, vocal chops, a stage view with
+> synced lyrics, set recording and Spotify playlists are in. What's new:
+> [v0.3.0](docs/releases/v0.3.0.md). What's next: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 While a set plays you can steer it: *drop now*, *pull up*, *stay*, *next*, turn
 the chaos up or down, or type a new direction and the rest is planned again.
