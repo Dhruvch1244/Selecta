@@ -37,7 +37,7 @@ export interface Hit {
   whole?: boolean;
 }
 
-export type ChopStyle = "call" | "bounce" | "build";
+export type ChopStyle = "drums" | "call" | "bounce" | "build";
 
 const HOP = 0.005;
 const BANDS = [300, 800, 2000, 5000];
@@ -353,7 +353,7 @@ function tighten(r: Rng, w0: number, w1: number): Hit[][] {
  * The chop rhythm for `bars` bars. `seed` makes it this layer's own: its
  * rhythm, its phrase shape and which words answer the hook come from it.
  */
-export function pattern(style: ChopStyle, bars: number, seed = 0): Hit[] {
+export function pattern(style: Exclude<ChopStyle, "drums">, bars: number, seed = 0): Hit[] {
   const r = rng(seed);
   const others = [1, 2, 3].sort(() => r.next() - 0.5);
   const words: [number, number, number] = [0, others[0]!, others[1]!];
@@ -568,6 +568,62 @@ function answered(hits: Hit[], total: number, line: { P: number; phase: number; 
     }
   });
   return out;
+}
+
+// ---------- finger drums ----------
+//
+// How a DJ plays a vocal on the hot cues, measured on one doing it (141 BPM,
+// "Fake ID" into "Gypsy Woman"): the start of the line hammered three
+// sixteenths apart, dry, every hit cutting off the last one, then the line let
+// go to run on; the same two bars again and again, and the voice never away.
+
+/** Where the pads are hit in the first bar of the two (a hit lasts until the next). Under 0.4 s a beat, a wider set: three sixteenths are a blip there. */
+const HAMMER = [[0, 0.75, 1.5, 2.25, 3, 3.5], [0, 0.75, 1.5, 2, 2.75, 3.5], [0, 0.75, 1.5, 2.25, 3], [0, 0.5, 1, 1.75, 2.5, 3.25]] as const;
+const HAMMER_FAST = [[0, 1, 2, 3], [0, 1.5, 3], [0, 1, 2, 2.5, 3], [0, 1.5, 2.5]] as const;
+
+/**
+ * `bars` bars of it, for a line of `P` beats sung `phase` beats into its bar.
+ * `words`: where its other words start, the other pads. The line keeps its
+ * own place in the bar, so the pattern starts there too, and turns over there.
+ */
+export function drumPattern(bars: number, seed: number, P: number, phase = 0, fast = false, words: readonly number[] = []): Hit[] {
+  const r = rng(seed ^ 0x51ed270b);
+  const total = bars * 4;
+  const motifs = fast ? HAMMER_FAST : HAMMER;
+  const motif = motifs[Math.floor(r.next() * motifs.length)]!;
+  const step = fast ? 1 : 0.5;
+  // The second pad: a word from the middle of the line, on the motif's last hits.
+  const other = words.filter((w) => P - w >= 0.5)[Math.floor(r.next() * Math.max(1, words.length))] ?? 0;
+  const answers = r.chance(0.6) && other > 0;
+  const hit = (at: number, off = 0, gain = 1): Hit => ({ at, len: total, src: 0, full: true, ...(off ? { off } : {}), ...(gain === 1 ? {} : { gain }) });
+  const out: Hit[] = [];
+  // A line that starts late in its bar has its hammering before it.
+  const from = phase > 2 ? phase - 4 : phase;
+  for (let c = 0; from + 8 * c < total; c++) {
+    const at = from + 8 * c;
+    const last = c % 4 === 3;
+    motif.forEach((x, k) => out.push(hit(at + x, answers && c % 2 === 1 && k >= motif.length - 2 ? other : 0, x % 1 ? 0.9 : 1)));
+    if (last) {
+      // Every fourth time it tightens instead, and leaves half a beat before it starts over.
+      for (let x = 0; x < 2; x += step) out.push(hit(at + 4 + x));
+      for (let x = 2; x < 3.5; x += step / 2) out.push(hit(at + 4 + x, 0, 0.9));
+      out.push({ ...hit(at + 7.5), len: 0 });
+      continue;
+    }
+    // Let go. A short line runs again; what a longer one leaves of the bar is hammered.
+    for (let x = 0; x < 3.75; ) {
+      out.push({ ...hit(at + 4 + x), len: P });
+      x += Math.max(0.5, Math.ceil(P * 2 - 0.3) / 2);
+      if (4 - x < P - 0.1) {
+        for (; x < 3.9; x += step) out.push(hit(at + 4 + x, answers ? other : 0, 0.9));
+        break;
+      }
+    }
+  }
+  const s = out.sort((a, b) => a.at - b.at);
+  return s
+    .map((x, i) => ({ ...x, len: Math.min(x.len, (s[i + 1]?.at ?? total) - x.at, total - x.at) }))
+    .filter((x) => x.at >= 0 && x.len > 0.1);
 }
 
 /** Into a drop with the line: said and answered, then its opening tighter and tighter, the last half beat empty. */
