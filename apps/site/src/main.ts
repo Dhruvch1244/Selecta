@@ -4,7 +4,7 @@ import "@fontsource/space-mono/latin-700.css";
 import "@fontsource-variable/hanken-grotesk/index.css";
 import "./style.css";
 import { CRATE_LIST as CRATES } from "./crate-list";
-import { type Control, Desk, layout } from "./desk";
+import { type Control, Desk, layout, NIGHTS, percent } from "./desk";
 import { type Booth, MOVES, Performer } from "./moves";
 import type { Song } from "./music";
 import type { Look, Scene } from "./scene";
@@ -105,7 +105,7 @@ function mixFor(s: ReturnType<typeof readScroll>) {
     booth.deck = booth.lead ? [0, 1] : [1, 0];
     booth.stems = [[1, 1, 1, 1], [1, 1, 1, 1]];
   }
-  let late = 0;
+  let late = name === "play" ? desk.slip : 0;
   if (name === "grid") {
     const w = s.name === "grid" ? s.within : 0;
     late = mix(0.37, 0, smooth(0.18, 0.72, w));
@@ -141,10 +141,22 @@ const desk: Desk = new Desk(booth, {
     void toggleSound();
     return true;
   },
+  crate: (i) => void pickCrate(i),
+  crateOn: () => crate,
+  stage: () => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.()),
+  record: () =>
+    transport.record((tape) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(tape);
+      a.download = `Selecta mix.${tape.type.includes("mp4") ? "m4a" : tape.type.includes("ogg") ? "ogg" : "webm"}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }),
+  recording: () => transport.recording,
 });
 const touched = (c: Control) => {
   const v = desk.say(c);
-  const state = c.kind !== "button" ? v : /stem|play/.test(c.id) ? (desk.lit(c.id, performer.active) ? "on" : "off") : "";
+  const state = c.kind !== "button" ? v : /stem|play|sync|pfl|split|record/.test(c.id) ? (desk.lit(c.id, performer.active) ? "on" : "off") : "";
   const quiet = transport.sound ? "" : loading ? " Pressing the record…" : " The sound is off: press Play.";
   $("#touched").textContent = `${c.label}${state ? `: ${state}` : ""}.${quiet}`;
 };
@@ -153,10 +165,10 @@ const touched = (c: Control) => {
  * the 3D desk, and on show when there is no WebGL.
  */
 function plainDesk() {
-  const all = layout(false).controls;
+  const all = layout(false, CRATES).controls;
   const sync: (() => void)[] = [];
   for (const c of all) {
-    if (c.kind === "platter") continue;
+    if (c.kind === "platter" || c.kind === "strip" || c.id.startsWith("dock.")) continue;
     const range = c.kind !== "button";
     const e = document.createElement(range ? "input" : "button");
     e.style.setProperty("--c", `var(--${c.colour})`);
@@ -176,7 +188,7 @@ function plainDesk() {
       });
     } else {
       (e as HTMLButtonElement).type = "button";
-      e.textContent = c.cap;
+      e.textContent = c.cap || c.label;
       e.onclick = () => {
         desk.press(c.id);
         touched(c);
@@ -191,7 +203,7 @@ function plainDesk() {
     if (range) {
       // Its name is on show when these are the only controls there are.
       const l = document.createElement("label");
-      l.append(c.kind === "cross" ? "A to B" : `${c.cap || "Volume"} ${c.deck ? "B" : "A"}`, e);
+      l.append(c.kind === "cross" ? "A to B" : `${c.cap || "Volume"} ${/^[a-d]\./.test(c.id) ? c.id[0]!.toUpperCase() : ""}`, e);
       $("#desk").append(l);
     } else $("#desk").append(e);
   }
@@ -404,9 +416,11 @@ const SWITCH = MOVES.findIndex((m) => m.name === "Switch up");
 const say = (t: string) => {
   $("#what").textContent = t;
 };
-/** Where a switch-up goes: to the 45 and back, and round every style on the way. */
-const TOUR = [0, 4, 6, 5, 3, 1, 2];
-const nextCrate = () => TOUR[(TOUR.indexOf(crate) + 1) % TOUR.length]!;
+/** Where a switch-up goes: round the styles of the night asked for. */
+const nextCrate = () => {
+  const { tour } = NIGHTS[desk.night]!;
+  return tour[(tour.indexOf(crate as never) + 1) % tour.length]!;
+};
 async function hit(i: number) {
   if (i === SWITCH) {
     const to = nextCrate();
@@ -418,7 +432,7 @@ async function hit(i: number) {
   performer.play(booth, i);
   say(i === SWITCH ? `${MOVES[i]!.what} Next: ${CRATES[nextCrate()]!.name}.` : MOVES[i]!.what);
 }
-const pads = MOVES.map((m, i) => {
+const pads = MOVES.filter((m) => !m.desk).map((m, i) => {
   const b = document.createElement("button");
   b.type = "button";
   const k = document.createElement("kbd");
@@ -433,7 +447,7 @@ const pads = MOVES.map((m, i) => {
 });
 addEventListener("keydown", (e) => {
   const i = (Number(e.key) + 9) % 10;
-  if (here !== "moves" || !/^\d$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey || !MOVES[i]) return;
+  if (here !== "moves" || !/^\d$/.test(e.key) || e.ctrlKey || e.metaKey || e.altKey || !pads[i]) return;
   setAuto(false);
   void hit(i);
 });
@@ -463,9 +477,12 @@ function autopilot(dt: number) {
   // The next style is made while this one plays, so the drop never waits for it.
   if (PROGRAMME.slice(turn % PROGRAMME.length).indexOf(SWITCH) < 2 && pulled?.i !== nextCrate() && !pulling && rested > 1) void pull(nextCrate());
   // Moves start in the last beat before a bar, so they land on its one.
-  if (rested < 6 || (transport.pos * 4) % 4 < 3 || before % 2 === 0) return;
+  // Six bars between moves, unless the booth's Chaos knob says otherwise.
+  const wait = 6 + (0.4 - desk.chaos) * 10 + desk.stay;
+  if (rested < Math.max(1.5, wait) || (transport.pos * 4) % 4 < 3 || before % 2 === 0) return;
   if (i === SWITCH && !pulled) return;
   rested = 0;
+  desk.stay = 0;
   turn++;
   void hit(i);
 }
@@ -558,7 +575,8 @@ function hands(canvas: HTMLCanvasElement, scene: Scene) {
       // (A finger may be starting a swipe: its button waits for the tap to end.)
       if (e.pointerType === "touch") return;
       desk.press(c.id);
-    } else if (c.kind === "platter") {
+    } else if (c.kind === "strip") desk.press(c.id, (p.x - c.x) / c.w + 0.5);
+    else if (c.kind === "platter") {
       performer.stop(booth);
       setAuto(false);
       transport.setRate(0, 0.01);
@@ -569,12 +587,12 @@ function hands(canvas: HTMLCanvasElement, scene: Scene) {
     const p = scene.control(e.clientX, e.clientY);
     if (!grip) {
       hot = e.pointerType === "mouse" ? (p?.c?.id ?? "") : "";
-      if (p) canvas.style.cursor = !p.c ? "" : p.c.kind === "button" ? "pointer" : "grab";
+      if (p) canvas.style.cursor = !p.c ? "" : p.c.kind === "button" || p.c.kind === "strip" ? "pointer" : "grab";
       return;
     }
     if (!p || e.pointerId !== grip.id) return;
     const { c } = grip;
-    if (c.kind === "button") return;
+    if (c.kind === "button" || c.kind === "strip") return;
     canvas.style.cursor = "grabbing";
     if (c.kind === "knob") desk.set(c.id, grip.from + (grip.y - e.clientY) / 90);
     else if (c.kind === "platter") {
@@ -608,8 +626,8 @@ function hands(canvas: HTMLCanvasElement, scene: Scene) {
   canvas.addEventListener("dblclick", (e) => {
     // Double click puts a knob back in the middle, as in the app.
     const c = scene.control(e.clientX, e.clientY)?.c;
-    if (c?.kind !== "knob") return;
-    desk.set(c.id, 0);
+    if (c?.kind !== "knob" && !c?.id.endsWith("tempo")) return;
+    desk.set(c.id, c.kind === "knob" ? 0 : 0.5);
     touched(c);
   });
 }
@@ -617,7 +635,7 @@ function hands(canvas: HTMLCanvasElement, scene: Scene) {
 // ---------- go ----------
 
 const cross = $("#cross");
-const FLAT = [0, 0, 0, 0];
+const FLAT = [0, 0, 0, 0, 0];
 const shownValue = (c: Control) => desk.get(c.id);
 const shownLit = (c: Control) => desk.lit(c.id, performer.active);
 async function start() {
@@ -664,14 +682,19 @@ async function start() {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     const s = readScroll();
+    // At the booth the tempo faders count: two decks at two tempos drift.
+    transport.setTempo(here === "play" ? desk.speed(0) : 1);
+    if (here === "play") desk.drift((transport.rate * dt) / 0.45);
     mixFor(s);
     autopilot(dt);
     performer.advance(dt, transport.speed);
     // The hands' own settings count at the booth, and wait there while the page is elsewhere.
     const playing = here === "play";
-    const stems = playing ? ([0, 1] as const).map((d) => booth.stems[d].map((g, i) => g * desk.level(d, i))) : booth.stems;
-    for (const d of [0, 1] as const) transport.setKnobs(d, playing ? desk.knobs[d] : FLAT);
-    transport.setGains(([0, 1] as const).flatMap((d) => stems[d]!.map((g) => g * booth.deck[d])));
+    const heard = ([0, 1] as const).map((d) => booth.stems[d].map((g, i) => (playing ? desk.gain(d, i) : g * booth.deck[d])));
+    const loops: [number, number] = playing ? [desk.gain(0, 4), desk.gain(1, 4)] : [0, 0];
+    for (const d of [0, 1, 2, 3]) transport.setKnobs(d, playing ? desk.knobs[d]! : FLAT);
+    transport.setGains([...heard.flat(), ...loops]);
+    transport.setMain(playing ? Math.min(1, desk.main / 0.85) : 1, playing && desk.split);
     if (playing) syncDesk();
     // Someone who asked for less motion gets a still record, until they play it.
     if (!calm.matches || transport.sound || performer.active >= 0) transport.advance(dt);
@@ -699,7 +722,7 @@ async function start() {
     if (scene) {
       direct(s, scene.look);
       const active = MOVES[performer.active]?.name ?? "";
-      scene.render({ booth: { pos: transport.pos, bpm: Math.round((400 / 3) * transport.speed).toString(), songs: CRATES[crate]!.titles, doing: active, deck: booth.deck, stems, on: desk.on, value: shownValue, lit: shownLit, hot, held }, pos: transport.pos, offset: transport.offset, deck: booth.deck, stems: booth.stems, punch: booth.punch, melt: shownMelt, time: (now - from) / 1000, dt, fade });
+      scene.render({ booth: { pos: transport.pos, bpm: ([0, 1] as const).map((d) => (((400 / 3) * transport.speed * desk.speed(d)) / desk.speed(0)).toFixed(1)) as [string, string], tempo: [percent(desk.speed(0)), percent(desk.speed(1))], songs: CRATES[crate]!.titles, cover: [crate * 2, crate * 2 + 1], asked: NIGHTS[desk.night]!.say, doing: active, gains: heard, loops, main: desk.main, on: desk.on, tab: desk.tab, value: shownValue, lit: shownLit, hot, held }, pos: transport.pos, offset: transport.offset, deck: booth.deck, stems: booth.stems, punch: booth.punch, melt: shownMelt, time: (now - from) / 1000, dt, fade });
     }
     requestAnimationFrame(frame);
   };
