@@ -10,7 +10,8 @@
 
 import { gridOf, posOfBar } from "./grid";
 import { switchAt, switchCurve } from "./ramp";
-import { type Deck, EQ_KILL_DB } from "./deck";
+import { type Deck, EQ_KILL_DB, EQ_LOW_HZ } from "./deck";
+import { bassCutGain, levelOf, makeup } from "./level";
 import { loopBuffer } from "./loop";
 
 export interface FxContext {
@@ -206,15 +207,27 @@ export function rollSteps(bars: number): [number, number][] {
   return [[1, 0.4], [0.5, 0.25], [0.25, 0.15], [0.125, 0.1], [0.0625, 0.1]];
 }
 
+/** Where a high-pass sweep from 30 Hz up to `top` is at `x` (0..1) of its way. */
+const sweepHz = (top: number, x: number) => 30 * Math.pow(top / 30, x);
+/** A roll keeps its mids: thinned to 2.5 kHz only a tick was left of it. */
+const ROLL_TOP_HZ = 1200;
+
 const F: Record<string, Impl> = {
   // The Low knob killed for the beat(s) before a drop and slammed back on
   // the one. 10 ms edges: an isolator band stepped mid-waveform clicks.
   bass_cut: (_fx, o) => {
     const e = 0.01;
+    // A song that is mostly bass keeps some of it: killed, a cut was a
+    // second of silence before the drop.
+    const tr = o.deck.track;
+    const from = o.deck.position(o.t0);
+    const secs = (o.t1 - o.t0) * o.deck.rate;
+    const left = tr ? bassCutGain(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, EQ_LOW_HZ)) : 0;
+    const cut = left > 0 ? Math.max(EQ_KILL_DB, 20 * Math.log10(left)) : EQ_KILL_DB;
     o.deck.automate([
       { side: "out", target: "low", at: o.t0 - e, value: 0 },
-      { side: "out", target: "low", at: o.t0 - e, value: EQ_KILL_DB, until: o.t0 },
-      { side: "out", target: "low", at: o.t1 - e, value: EQ_KILL_DB },
+      { side: "out", target: "low", at: o.t0 - e, value: cut, until: o.t0 },
+      { side: "out", target: "low", at: o.t1 - e, value: cut },
       { side: "out", target: "low", at: o.t1 - e, value: 0, until: o.t1 },
     ]);
     return true;
@@ -239,6 +252,11 @@ const F: Record<string, Impl> = {
     const ok = o.deck.override(t0, o.t1, (a, _b, p0) => {
       let t = a;
       const ctx = o.deck.input.context;
+      // It tightens and thins, but never fades: each step is brought back
+      // to the level of the beats before the roll. (Ever shorter pieces of
+      // one beat, high-passed: the last bar was 15-25 dB down.)
+      const before = Math.min(p0, 4 * o.beat * o.deck.rate);
+      const ref = levelOf(tr.buffer, p0 - before, before);
       // 8 ms: the rising high-pass (resonant) rings on a sharper corner.
       const x = 0.008;
       return steps.map(([len, share]) => {
@@ -247,8 +265,9 @@ const F: Record<string, Impl> = {
         const L = len * o.beat * o.deck.rate;
         const s = o.deck.source(loopBuffer(ctx, tr.buffer, p0, L));
         const g = ctx.createGain();
+        const lift = makeup(ref, levelOf(tr.buffer, p0, L, sweepHz(ROLL_TOP_HZ, (t + (share * total) / 2 - a) / total)));
         // Silent until its first event (a source can start a sample early, by rounding).
-        g.gain.value = t === a ? 1 : 0;
+        g.gain.value = t === a ? lift : 0;
         s.disconnect();
         s.connect(g).connect(o.deck.input);
         s.loop = true;
@@ -256,9 +275,9 @@ const F: Record<string, Impl> = {
         s.loopEnd = L;
         const end = t + share * total;
         const first = t === a;
-        g.gain.setValueAtTime(first ? 1 : 0, t);
-        if (!first) g.gain.linearRampToValueAtTime(1, t + x);
-        g.gain.setValueAtTime(1, end);
+        g.gain.setValueAtTime(first ? lift : 0, t);
+        if (!first) g.gain.linearRampToValueAtTime(lift, t + x);
+        g.gain.setValueAtTime(lift, end);
         g.gain.linearRampToValueAtTime(0, end + x);
         s.start(t, 0);
         s.stop(end + x);
@@ -266,7 +285,7 @@ const F: Record<string, Impl> = {
         return s;
       });
     }, { posFn: (_t, p0) => p0, ...(o.jumpTo !== undefined ? { after: { pos: posOfBar(gridOf(tr.analysis), o.jumpTo) } } : {}) });
-    if (ok) F.hp_sweep!(fx, { ...o, param: "x" });
+    if (ok) F.hp_sweep!(fx, { ...o, t0, param: "roll" });
     return ok;
   },
 
@@ -299,7 +318,7 @@ const F: Record<string, Impl> = {
   hp_sweep: (fx, o) => insert(fx, o.deck, o.t0, o.t1, (i, k) => {
     const f = bq(fx.ctx, "highpass", 30, 2);
     f.frequency.setValueAtTime(30, o.t0);
-    f.frequency.exponentialRampToValueAtTime(o.param === "x" ? 2500 : 5000, o.t1);
+    f.frequency.exponentialRampToValueAtTime(o.param === "roll" ? ROLL_TOP_HZ : o.param === "x" ? 2500 : 5000, o.t1);
     i.connect(f);
     k.push(f);
     return f;

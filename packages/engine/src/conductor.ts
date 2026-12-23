@@ -23,6 +23,7 @@ import { floorPlan, SLOT_BARS, SLOTS, type Weight, weigh } from "./answers";
 import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
+import { hostVoice, loopFader, soloBars } from "./solo";
 
 /** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
 const VOCAL_LUFS = TARGET_LUFS - 1;
@@ -446,6 +447,11 @@ export class Conductor {
     d.setRate(audio.track.analysis.beat / (l.beatRatio * hostBeat));
     const vocal = l.part === "vocal";
     const moves: Parameters<Deck["automate"]>[0] = [];
+    // Where the host is only its singer, it keeps its voice and the loop steps out.
+    const solos = vocal && !l.overMix && host.track && host.grid
+      ? soloBars(host.track.buffer, (b) => posOfBar(host.grid!, b), l.fromBar, l.toBar).map(([a, b]): [number, number] => [host.timeOfBar(a), host.timeOfBar(b)])
+      : [];
+    if (solos.length) console.info(`layer vocal: ${l.title} leaves ${host.track?.title} alone for ${solos.length} stretch(es)`);
     if (vocal) {
       moves.push({ side: "in", target: "inst", at: t0, value: 0 });
       moves.push({ side: "in", target: "hp", at: t0, value: 1800 }, { side: "in", target: "hp", at: t0, value: 120, until: t0 + hostBeat });
@@ -453,7 +459,7 @@ export class Conductor {
       // words were heard as a smear). +3 dB on the top band brings them back.
       moves.push({ side: "in", target: "high", at: t0, value: VOCAL_PRESENCE_DB });
       // Over a double drop it sings over two full drops: a touch louder.
-      moves.push({ side: "in", target: "fader", at: t0, value: l.overMix ? 1 : 0.9 });
+      moves.push({ side: "in", target: "fader", at: t0, value: l.overMix ? 1 : 0.9 }, ...loopFader(t1, 0.9, solos));
     } else if (l.part === "drop") {
       // A triple drop: the third record's lead takes the outgoing's place in
       // the double drop. Its bass, kit and singer are cut: the double drop
@@ -488,14 +494,7 @@ export class Conductor {
       : vocal
       ? [
           ...pocket,
-          ...(host.hasStems
-            ? ([
-                { side: "out", target: "vox", at: t0 - hostBeat, value: 1 },
-                { side: "out", target: "vox", at: t0 - hostBeat, value: 0.2, until: t0 },
-                { side: "out", target: "vox", at: t1, value: 0.2 },
-                { side: "out", target: "vox", at: t1, value: 1, until: t1 + hostBeat },
-              ] as const)
-            : []),
+          ...(host.hasStems ? hostVoice(t0, t1, hostBeat, solos) : []),
         ]
       : [
           { side: "out", target: "low", at: t0, value: EQ_KILL_DB },
