@@ -426,6 +426,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   to the host's rate. A ramp ends 2 bars before the next move, and layers
   are kept out of its bars (`solo_range`).
 
+- **A tempo fader is for hands:** `setTempo` turns the deck at once and re-renders
+  keylock 350 ms after the hand rests (a whole song is seconds of work). While a set
+  plays it only shows the set's tempo: every scheduled move is timed on it. A loop has
+  its own buffer and its own position line, so `setRate` and `swapBuffer` handle it
+  apart (a swap in a loop was scheduled at `busyUntil`, which is Infinity there).
+
 - **Spotify's API changed in 2026:** `/playlists/{id}/items` with `items.item`
   (not `/tracks`), search capped at 10 hits, and an app stops working when its owner has
   no Premium. Hobby apps serve a few invited accounts, so the client ID is the
