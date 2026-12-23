@@ -166,6 +166,8 @@ const FAMILIES: &[Family] = &[
         label: "Scratch",
     },
     Family { family: "rewind", params: &["8"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Rewind" },
+    // A long breakdown cut short: so many bars on, on the downbeat.
+    Family { family: "cut", params: &["8", "16", "24"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Break Cut" },
     Family { family: "riser", params: &["4", "8"], category: "build", beats: |p| frac(p) * 4.0, target: FxTarget::Master, label: "Riser" },
     Family { family: "impact", params: &["boom", "crash"], category: "hit", beats: |_| 2.0, target: FxTarget::Master, label: "Impact" },
     Family { family: "sub_drop", params: &["2"], category: "hit", beats: |p| frac(p), target: FxTarget::Master, label: "Sub Drop" },

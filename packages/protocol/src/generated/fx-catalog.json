@@ -368,6 +368,30 @@
     "target": "deck"
   },
   {
+    "id": "cut:8",
+    "family": "cut",
+    "label": "Break Cut 8",
+    "category": "tape",
+    "beats": 4.0,
+    "target": "deck"
+  },
+  {
+    "id": "cut:16",
+    "family": "cut",
+    "label": "Break Cut 16",
+    "category": "tape",
+    "beats": 4.0,
+    "target": "deck"
+  },
+  {
+    "id": "cut:24",
+    "family": "cut",
+    "label": "Break Cut 24",
+    "category": "tape",
+    "beats": 4.0,
+    "target": "deck"
+  },
+  {
     "id": "riser:4",
     "family": "riser",
     "label": "Riser 4",

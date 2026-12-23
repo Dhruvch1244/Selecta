@@ -483,6 +483,30 @@ const F: Record<string, Impl> = {
     }, { after: { pos: posOfBar(gridOf(tr.analysis), back) }, posFn: (t, p0) => p0 - (t - o.t0) * 2.5 });
   },
 
+  cut: (fx, o) => {
+    // A breakdown cut short: on the downbeat the song goes on N bars later,
+    // what it was playing fading out underneath over a beat.
+    const tr = o.deck.track;
+    if (!tr) return false;
+    const grid = gridOf(tr.analysis);
+    const to = posOfBar(grid, Math.round(o.deck.bar(o.t0)) + Number(o.param));
+    const bar = (o.t1 - o.t0) * o.deck.rate;
+    if (to + bar >= tr.buffer.duration) return false;
+    return o.deck.override(o.t0, o.t1, (a, _b, p0) => {
+      const on = o.deck.source(tr.buffer);
+      on.start(a, to);
+      const old = o.deck.source(tr.buffer);
+      const g = fx.ctx.createGain();
+      g.gain.value = 0.5;
+      g.gain.setValueAtTime(0.5, a);
+      g.gain.linearRampToValueAtTime(0, a + o.beat);
+      old.disconnect();
+      old.connect(g).connect(o.deck.input);
+      old.start(a, p0);
+      return [on, old];
+    }, { after: { pos: to + bar }, posFn: (t) => to + (t - o.t0) * o.deck.rate });
+  },
+
   riser: (fx, o) => {
     const { ctx } = fx;
     const n = ctx.createBufferSource();
