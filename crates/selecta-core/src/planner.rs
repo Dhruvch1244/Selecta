@@ -430,6 +430,26 @@ pub fn fold_ratio(src_bpm: f64, dst_bpm: f64) -> f64 {
 /// (5 semitones up). Beyond that a song sounds broken, not sped up.
 const SWITCH_UP: std::ops::RangeInclusive<f64> = 0.73..=1.37;
 
+/// The tempo a set lives at, when the prompt names one club genre and doesn't
+/// ask for tempo changes: the middle of the pool's songs in that genre's
+/// range. None when too few of them are there to make a set.
+fn home_tempo(it: &Intent, pool: &[(&Candidate, f64)]) -> Option<f64> {
+    let mut named = it.genres.iter().filter(|(_, w)| **w >= 0.5);
+    let g = genres::profile(named.next()?.0).filter(|g| g.beatmatch)?;
+    if named.next().is_some() || asks_switch_ups(&it.prompt) {
+        return None;
+    }
+    let mut v: Vec<f64> = pool.iter().map(|(c, _)| c.analysis.bpm).filter(|b| (g.bpm.0..=g.bpm.1).contains(b)).collect();
+    v.sort_by(f64::total_cmp);
+    let mid = *v.get(v.len() / 2)?;
+    (pool.iter().filter(|(c, _)| at_home(&c.analysis, mid)).count() >= 6).then_some(mid)
+}
+
+/// Comes in and goes out within a natural stretch of `home` (half and double count).
+fn at_home(a: &Analysis, home: f64) -> bool {
+    [a.bpm, a.exit_bpm()].iter().all(|b| (fold_ratio(home, *b) - 1.0).abs() <= 0.07)
+}
+
 fn asks_switch_ups(prompt: &str) -> bool {
     let p = clean(prompt);
     ["switch up", "switchup", "tempo change", "tempo switch", "change tempo"].iter().any(|x| p.contains(x))
@@ -699,6 +719,23 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut Rng
         }
         tracks[i].energy = (seq[i].energy * 1000.0).round() / 1000.0;
     }
+    // Echoes punctuate: a tail on one song in four, never on neighbours and
+    // not on a song that leaves on an echo anyway (11 throws, an echo on every
+    // loop and echo outs added up to "echo is too much").
+    let mut last: Option<usize> = None;
+    for i in 0..tracks.len() {
+        let leaves = tracks.get(i + 1).is_some_and(|n| n.trans.echo_div.is_some() || n.trans.kind == TransitionKind::Melt);
+        let keep = !leaves && last.is_none_or(|l| i >= l + 4);
+        let mut kept = 0;
+        tracks[i].fx.retain(|c| {
+            let rings = crate::fx::rings(&c.fx);
+            kept += usize::from(rings && keep);
+            !rings || keep
+        });
+        if leaves || kept > 0 {
+            last = Some(i);
+        }
+    }
     pull_ups(tracks, seq, intent, rng);
     let mut total = 0.0;
     for i in 0..tracks.len() {
@@ -888,6 +925,25 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         pool = scored.iter().take((need as usize + 2).max(pool.len())).cloned().collect();
     }
 
+    // One home tempo. A "crazy DnB set" went 136, 175, 140, 138, 175, 135,
+    // 175, 155, 160, 88, 175: every song fine, no set. Songs away from the
+    // genre's tempo stay out, or (when a length was asked for and there
+    // aren't enough others) play as one block, with one way in and one out.
+    let home = if opts.whole { None } else { home_tempo(intent, &pool) };
+    let mut detour: Vec<String> = vec![];
+    let mut thinned = false;
+    if let Some(h) = home {
+        let (mut on, off): (Vec<_>, Vec<_>) = pool.iter().cloned().partition(|(c, _)| at_home(&c.analysis, h));
+        let short = (need - on.len() as f64).ceil().max(0.0) as usize;
+        if intent.duration_explicit && short > 0 {
+            let take: Vec<_> = off.into_iter().take(short).collect();
+            detour = take.iter().map(|(c, _)| c.track.id.clone()).collect();
+            on.extend(take);
+        }
+        thinned = on.len() < pool.len();
+        pool = on;
+    }
+
     // 2. Order.
     let work = make_works(intent, &pool, cur);
     let strong = work.iter().filter(|w| w.fit >= 0.45).count();
@@ -976,8 +1032,9 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let ordered: Vec<&Work> = cur.order.iter().filter_map(|id| work.iter().find(|w| &w.c.track.id == id)).collect();
         if ordered.len() >= 2 {
             seq = ordered;
-            if opts.whole {
-                // Songs the curator left out go where they fit best.
+            if opts.whole || thinned {
+                // Songs the curator left out (or that take the place of its
+                // off-tempo ones) go where they fit best.
                 for w in &work {
                     if seq.len() >= n || seq.iter().any(|x| x.c.track.id == w.c.track.id) {
                         continue;
@@ -992,6 +1049,15 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
             }
         }
     }
+
+    let one_block = |seq: &mut Vec<&Work>| {
+        if let Some(at) = seq.iter().position(|w| detour.contains(&w.c.track.id)) {
+            let (away, mut home): (Vec<&Work>, Vec<&Work>) = seq.iter().partition(|w| detour.contains(&w.c.track.id));
+            home.splice(at..at, away);
+            *seq = home;
+        }
+    };
+    one_block(&mut seq);
 
     // 3. Script.
     let mut out = script(&seq, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
@@ -1016,7 +1082,8 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
             break;
         }
         tried.push(again);
-        let s2: Vec<&Work> = order(again, &mut rng).iter().map(|i| &work[*i]).collect();
+        let mut s2: Vec<&Work> = order(again, &mut rng).iter().map(|i| &work[*i]).collect();
+        one_block(&mut s2);
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
         let t2 = finish(&mut o2, &s2, intent, &mut rng);
         if (t2 - target).abs() < (total - target).abs() {
@@ -2700,7 +2767,8 @@ mod tests {
     #[test]
     fn double_drops_carry_a_voice() {
         // Instrumental drops, a sung break: every double drop needs a voice on
-        // top, so a sung hook from elsewhere loops over both drops.
+        // top, so a sung hook from elsewhere loops over some of them (every
+        // one had it once, and no double drop was just the two songs).
         let lib: Vec<Candidate> = dnb_keyed()
             .into_iter()
             .map(|mut c| {
@@ -2709,7 +2777,7 @@ mod tests {
             })
             .collect();
         let it = intent::parse("hedex style rapid fire dnb, double drops 20 min", &[]);
-        let mut dd = 0;
+        let (mut dd, mut voiced) = (0, 0);
         for seed in 0..8 {
             let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
             for i in 1..p.tracks.len() {
@@ -2720,16 +2788,70 @@ mod tests {
                 dd += 1;
                 let drop = t.trans.swap_at.unwrap();
                 let host = &p.tracks[i - 1];
-                let l = host
-                    .layers
-                    .iter()
-                    .find(|l| l.over_mix && l.part == crate::layers::LayerPart::Vocal)
-                    .unwrap_or_else(|| panic!("no voice over the double drop into {}", t.title));
+                let Some(l) = host.layers.iter().find(|l| l.over_mix && l.part == crate::layers::LayerPart::Vocal) else { continue };
+                voiced += 1;
                 assert_eq!(l.from_bar, drop, "the hook comes in with both drops");
                 assert!(l.id != host.id && l.id != t.id, "from a third track");
             }
         }
-        assert!(dd > 0, "no double drops planned");
+        assert!(voiced > 0 && voiced < dd, "{voiced} of {dd} double drops have a voice");
+    }
+
+    #[test]
+    fn a_one_genre_set_keeps_one_tempo() {
+        // The curator scatters slower songs through a DnB set: they stay out,
+        // or make one block when the length asked for needs them.
+        let mut lib = dnb_keyed();
+        for k in 0..lib.len() {
+            let mut c = lib[k].clone();
+            c.track.id = format!("more{k}");
+            c.track.title = format!("More {k}");
+            lib.push(c);
+        }
+        for k in [0usize, 2, 4] {
+            let mut c = lib[k].clone();
+            c.track.id = format!("slow{k}");
+            c.track.title = format!("Slow {k}");
+            let r = c.analysis.bpm / 138.0;
+            c.analysis.bpm = 138.0;
+            c.analysis.beat *= r;
+            c.analysis.duration *= r;
+            lib.push(c);
+        }
+        let ids: Vec<String> = lib.iter().map(|c| c.track.id.clone()).collect();
+        let (slow, fast): (Vec<_>, Vec<_>) = ids.into_iter().partition(|i| i.starts_with("slow"));
+        let mut order = fast.clone();
+        for (k, id) in slow.iter().enumerate() {
+            order.insert(2 * k + 1, id.clone());
+        }
+        let cur = crate::llm::Curation { scores: order.iter().map(|i| (i.clone(), 9.0)).collect(), order, ..Default::default() };
+        let away = |prompt: &str| -> Vec<bool> {
+            let opts = Options { seed: 1, exclude: vec![], curation: Some(cur.clone()), keylock: true, whole: false };
+            let p = plan(&intent::parse(prompt, &[]), &lib, &opts).unwrap();
+            p.tracks.iter().map(|t| t.bpm < 150.0).collect()
+        };
+        let open = away("crazy dnb set");
+        assert!(open.len() >= 6 && open.iter().all(|x| !x), "{open:?}");
+        let long = away("crazy dnb set 60 min");
+        assert_eq!(long.iter().filter(|x| **x).count(), 3, "{long:?}");
+        assert!(long.windows(2).filter(|w| w[0] != w[1]).count() <= 2, "one detour: {long:?}");
+        assert!(away("dnb set with tempo changes").iter().any(|x| *x), "asked for tempo changes");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn liner_notes_only_say_what_plays() {
+        let lib = dnb_keyed();
+        let opts = Options { seed: 1, exclude: vec![], curation: None, keylock: true, whole: false };
+        let p = plan(&intent::parse("dnb set 15 min", &[]), &lib, &opts).unwrap();
+        let (a, far) = (&p.tracks[0].title, &p.tracks[p.tracks.len() - 1].title);
+        assert!(!p.tracks[0].layers.iter().chain(&p.tracks[1].layers).any(|l| &l.title == far));
+        let cfg = crate::llm::tests::fake_claude(&format!(
+            r#"{{"title": "Good Night", "vibe": "Starts at 97 BPM", "moments": [{{"n": 1, "note": "{a} opens the night"}}, {{"n": 1, "note": "{far} loops over it"}}, {{"n": 2, "note": "Up to 300 BPM"}}]}}"#
+        ));
+        let n = crate::llm::liner_notes(&cfg, &p).unwrap();
+        assert_eq!(n.moments, vec![(0, format!("{a} opens the night"))], "the false ones are left out");
+        assert_eq!(n.vibe, None);
     }
 
     #[test]
@@ -2772,9 +2894,9 @@ mod tests {
     }
 
     #[test]
-    fn triple_drops_land_with_both_drops() {
-        // A third track's drop lands on the double drop, for one phrase, from
-        // a track in key with both; a calm set never gets one.
+    fn triple_drops_join_a_double_drop_a_phrase_in() {
+        // A third track's lead joins the double drop after its first phrase,
+        // for one phrase, unshifted; a calm set never gets one.
         let lib = dnb_keyed();
         let it = intent::parse("dnb triple drops 20 min", &[]);
         let (mut dd, mut triples) = (0, 0);
@@ -2785,7 +2907,8 @@ mod tests {
                 let host = &p.tracks[i - 1];
                 for l in host.layers.iter().filter(|l| l.part == crate::layers::LayerPart::Drop) {
                     assert_eq!(t.trans.kind, TransitionKind::DoubleDrop, "a triple drop rides a double drop");
-                    assert_eq!(Some(l.from_bar), t.trans.swap_at, "it lands with both drops");
+                    assert_eq!(Some(l.from_bar), t.trans.swap_at.map(|d| d + 8), "the double drop is heard first");
+                    assert_eq!(l.key_shift, 0, "a third lead isn't bent into key");
                     assert!(l.to_bar - l.from_bar <= 8 && l.over_mix, "one phrase, then it leaves");
                     assert!(l.id != host.id && l.id != t.id, "from a third track");
                     assert_eq!(l.beat_ratio, 1.0, "a drop doesn't go half-time");
@@ -2824,16 +2947,19 @@ mod tests {
         let mut it = intent::parse("crazy dnb mashup 20 min", &[]);
         it.chaos = 0.9;
         it.mashups = 0.9;
-        // A wild set flips a bassline or two by itself (the engine cuts it up
-        // like a bootleg), never more; a calm one only when asked.
+        // A wild set flips one bassline by itself at most (the engine cuts it
+        // up like a bootleg), a calm one only when asked.
         let riffs = |p: &SetPlan| p.tracks.iter().flat_map(|t| &t.layers).filter(|l| l.part == crate::layers::LayerPart::Riff).count();
         let mut flipped = 0;
         for seed in 1..8 {
             let unasked = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
-            assert!(riffs(&unasked) <= 2, "unasked-for basslines: two a set at most, got {}", riffs(&unasked));
-            flipped += riffs(&unasked);
+            assert!(riffs(&unasked) <= 1, "unasked-for basslines: one a set, got {}", riffs(&unasked));
+            let mut boot = it.clone();
+            boot.prompt = "crazy dnb basslines 20 min".into();
+            let asked = plan(&boot, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }).unwrap();
+            flipped += riffs(&asked);
         }
-        assert!(flipped > 0, "a crazy set should flip a bassline now and then");
+        assert!(flipped > 0, "asked for basslines, a set should have one now and then");
         let mut calm = it.clone();
         (calm.chaos, calm.prompt) = (0.3, "dnb mashup 20 min".into());
         assert_eq!(riffs(&plan(&calm, &lib, &opts).unwrap()), 0, "a calm set's basslines only when asked for");

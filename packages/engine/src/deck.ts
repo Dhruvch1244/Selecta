@@ -215,7 +215,7 @@ export class Deck {
     this.echoSend.gain.value = 0;
     this.echoDelay = ctx.createDelay(4);
     const fb = ctx.createGain();
-    fb.gain.value = 0.58;
+    fb.gain.value = 0.42; // three or four repeats, then gone (0.58 rang on over the next song)
     const tone = ctx.createBiquadFilter();
     tone.type = "lowpass";
     tone.frequency.value = 5000;
@@ -751,8 +751,8 @@ export class Deck {
     const t0 = Math.max(at, this.ctx.currentTime);
     this.echoDelay.delayTime.setValueAtTime(Math.min(3.9, Math.max(0.02, delaySec)), t0);
     this.echoSend.gain.setValueAtTime(0, t0);
-    this.echoSend.gain.linearRampToValueAtTime(0.9, t0 + 0.01);
-    this.echoSend.gain.setValueAtTime(0.9, Math.max(t0 + 0.01, until - 0.01));
+    this.echoSend.gain.linearRampToValueAtTime(0.7, t0 + 0.01);
+    this.echoSend.gain.setValueAtTime(0.7, Math.max(t0 + 0.01, until - 0.01));
     this.echoSend.gain.linearRampToValueAtTime(0, until);
   }
 

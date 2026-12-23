@@ -69,7 +69,7 @@ export const useSet = create<SetState>((set, get) => {
       set({ layers: { ...get().layers, [e.deck]: { layer: e.layer, host: e.index } } });
       syncDeckView(e.deck, e.layer.id, e.layer.artist, e.layer.title);
       const what = { vocal: "vocal hook", riff: "riff", drop: "drop" }[e.layer.part];
-      if (e.layer.part === "drop") status(`⟲ triple drop: ${e.layer.title} lands on deck ${e.deck}`);
+      if (e.layer.part === "drop") status(`⟲ triple drop: ${e.layer.title} joins on deck ${e.deck}`);
       else status(`⟲ ${e.layer.kind}: ${e.layer.title} ${what} on deck ${e.deck}`);
     } else if (e.type === "postponed") status("Next track still decoding; holding this one for another phrase.");
     else if (e.type === "end") {

@@ -44,18 +44,43 @@ export function Fader({ color = "var(--accent)", className, format = (v) => `${M
   );
 }
 
-/** Horizontal crossfader: groove, centre tick, a cap that drags left/right. */
-export function Crossfader({ className, format = (v) => (Math.abs(v) < 0.02 ? "centre" : v < 0 ? `left ${Math.round(-v * 100)}%` : `right ${Math.round(v * 100)}%`), ...opts }: FaderProps) {
-  const drag = useDragValue({ ...opts, format, travel: 160, axis: "x" });
-  const t = (opts.value - opts.min) / (opts.max - opts.min);
+/** Horizontal crossfader: groove, centre tick, a cap that drags left/right. With `live` the cap follows the mix; `onRelease` when a hand lets go. */
+export function Crossfader({ className, format = (v) => (Math.abs(v) < 0.02 ? "centre" : v < 0 ? `left ${Math.round(-v * 100)}%` : `right ${Math.round(v * 100)}%`), live, onRelease, ...opts }: FaderProps & { onRelease?: () => void }) {
+  const drag = useDragValue({ ...opts, format, travel: 160, axis: "x", ...(live ? { live } : {}) });
+  const { value, min, max } = opts;
+  const track = React.useRef<HTMLDivElement>(null);
+  const paint = React.useCallback((v: number) => {
+    // The track is as wide as the cap's travel (see Fader).
+    if (track.current) track.current.style.transform = `translateX(${(100 * Math.min(1, Math.max(0, (v - min) / (max - min)))).toFixed(1)}%)`;
+  }, [min, max]);
+  React.useLayoutEffect(() => paint(live ? live() : value), [paint, live, value]);
+  React.useEffect(() => {
+    if (!live) return;
+    let shown = NaN;
+    return onFrame(() => {
+      const v = live();
+      if (Math.abs(v - shown) < (max - min) / 250) return;
+      shown = v;
+      paint(v);
+    });
+  }, [live, paint, min, max]);
   return (
-    <div className={cn("relative h-7 w-full cursor-ew-resize outline-none", className)} {...drag}>
+    <div
+      className={cn("relative h-7 w-full cursor-ew-resize outline-none", className)}
+      {...drag}
+      onPointerUp={(e) => {
+        drag.onPointerUp(e);
+        onRelease?.();
+      }}
+    >
       <div className="absolute inset-x-1 top-1/2 h-1 -translate-y-1/2 rounded-full bg-muted" />
       {[0, 0.25, 0.5, 0.75, 1].map((m) => (
         <div key={m} className={cn("absolute top-0 w-px bg-[var(--ink-faint)]", m === 0.5 ? "h-2" : "h-1.5")} style={{ left: `calc(${m} * (100% - 22px) + 11px)` }} />
       ))}
-      <div className="absolute top-1/2 h-6 w-[22px] -translate-y-1/2 rounded-[4px] border border-border bg-[var(--ink-soft)]" style={{ left: `calc(${t} * (100% - 22px))` }}>
-        <div className="mx-auto h-full w-[3px] bg-background" />
+      <div ref={track} className="pointer-events-none absolute inset-y-0 left-0 w-[calc(100%-22px)]">
+        <div className="absolute left-0 top-1/2 h-6 w-[22px] -translate-y-1/2 rounded-[4px] border border-border bg-[var(--ink-soft)]">
+          <div className="mx-auto h-full w-[3px] bg-background" />
+        </div>
       </div>
     </div>
   );

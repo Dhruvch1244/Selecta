@@ -6,9 +6,9 @@ import { Meter } from "@/components/studio/meter";
 import { DECK_COLOR } from "@/lib/decks";
 import { onFrame, setText } from "@/lib/frame";
 import { hintProps } from "@/lib/hint";
+import { getConductor } from "@/lib/set-store";
 import { getEngine, peekEngine } from "@/lib/store";
 import { cn } from "@/lib/utils";
-
 
 const db = (v: number) => (v <= EQ_KILL_DB ? "kill" : `${v > 0 ? "+" : ""}${v.toFixed(1)} dB`);
 
@@ -201,9 +201,32 @@ function CurveToggle() {
   );
 }
 
-/** The crossfader, under the whole console. Centre: every deck at full. */
+/**
+ * Where the mix is, left to right. A hand on the crossfader wins; otherwise a
+ * playing set shows on it which side is up (it mixes on the channel faders,
+ * and a crossfader parked in the middle all night looked broken).
+ */
+function mixPosition(): number {
+  const e = peekEngine();
+  if (!e) return 0;
+  if (e.crossfader.x !== 0 || !getConductor()?.running) return e.crossfader.x;
+  let [l, r] = [0, 0];
+  for (const id of ["A", "B"] as const) {
+    const [side, d] = [e.crossfader.assign[id], e.decks[id]];
+    const up = d.playing ? d.mixView().fader : 0;
+    if (side === "L") l = Math.max(l, up);
+    else if (side === "R") r = Math.max(r, up);
+  }
+  return l + r > 0.01 ? (r - l) / Math.max(l, r) : 0;
+}
+
+/** The crossfader, under the whole console. Centre: every deck at full. During a set it goes back to following the mix when let go. */
 function CrossfaderRow() {
   const [x, setX] = React.useState(() => getEngine().crossfader.x);
+  const move = (v: number) => {
+    setX(v);
+    getEngine().setCrossfader({ x: v });
+  };
   return (
     <div className="flex items-center gap-2 rounded-md bg-[var(--glass)] px-3">
       <span className="font-display text-[13px] font-semibold text-muted-foreground">L</span>
@@ -213,10 +236,10 @@ function CrossfaderRow() {
         max={1}
         defaultValue={0}
         value={x}
-        onChange={(v) => {
-          const snapped = Math.abs(v) < 0.03 ? 0 : v;
-          setX(snapped);
-          getEngine().setCrossfader({ x: snapped });
+        live={mixPosition}
+        onChange={(v) => move(Math.abs(v) < 0.03 ? 0 : v)}
+        onRelease={() => {
+          if (getConductor()?.running) move(0);
         }}
       />
       <span className="font-display text-[13px] font-semibold text-muted-foreground">R</span>

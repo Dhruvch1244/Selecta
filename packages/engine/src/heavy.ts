@@ -41,7 +41,7 @@ export interface ChopsIn {
   sampleRate: number;
   /** The four stem channels around the hook. */
   channels: Float32Array[];
-  /** Where to look for the hook word (seconds into `channels`). */
+  /** Where to look for the hook (seconds into `channels`); starts on a downbeat. */
   from: number;
   to: number;
   /** A beat of the rhythm, in source seconds. */
@@ -65,11 +65,11 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const [l, r] = [channels[2]!, channels[3]!];
   const mono = l.map((x, i) => 0.5 * (x + r[i]!));
   const hook = findHook(mono, sampleRate, from, to, beat);
-  // The song's own line ("go back", "push the tempo"), when one clearly
-  // repeats: most layers play it in the singer's voice, the rest chop the
-  // hook word. Chopping every hook into the same 1/8ths sounded generic.
+  // The song's own line ("go back", "push the tempo") whenever one clearly
+  // repeats: words people can sing along to. Chops of the hook word are for
+  // songs without one.
   const line = findPhrase(mono, sampleRate, from, to, beat);
-  const useLine = line !== null && (seed % 10) / 10 < (style === "build" ? 0.8 : 0.65);
+  const useLine = line !== null;
   if (!hook && !useLine) return null;
   const src = { ...source(channels, sampleRate), length: l.length };
   const slices = useLine ? [line, ...(hook ?? [])] : hook!;
@@ -80,9 +80,11 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const [cb, cbars] = half ? [2 * beat, bars / 2] : [beat, bars];
   let hits: Hit[];
   let unit = beat;
-  if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, beat < 0.4);
-  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb)), cb];
+  // Where in its bar the line was sung (`from` is a downbeat), in beats of `u`.
+  const phase = (u: number) => ((((line!.at + 0.008 - from) / u) % 4) + 4) % 4;
+  if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4);
+  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb)), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
   const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
-  return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats` : "chops" };
+  return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
 }

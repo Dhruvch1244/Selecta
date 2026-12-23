@@ -171,7 +171,7 @@ const RAPID: &[&str] = &[
     "quick cuts",
     "chop",
     "chopping",
-    "double drops",
+    // (Not "double drops": that names a move, and a set of 25-second songs isn't what it asks for.)
     "drop to drop",
     "no waiting",
 ];

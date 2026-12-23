@@ -37,9 +37,9 @@ pub enum LayerPart {
     Vocal,
     /// The source's drop, vocals removed; the host's bass is swapped out.
     Riff,
-    /// A third track's drop landing on a double drop (a triple drop): its
-    /// synths and lead only. Its bass, drums and vocal are cut, because the
-    /// double drop already has a bassline and its kits.
+    /// A third track's drop joining a double drop a phrase in (a triple
+    /// drop): its synths and lead only, in place of the outgoing's. Its bass,
+    /// drums and vocal are cut: the double drop already has them.
     Drop,
 }
 
@@ -158,10 +158,14 @@ pub fn fit_key(src: &Candidate, host: &SetTrack, host_conf: f64, part: LayerPart
     let hk = shift_camelot(&host.camelot, host.key_shift);
     let confident = src.analysis.key_conf >= 0.6 && host_conf >= 0.6;
     if !confident {
-        return (part == LayerPart::Vocal).then_some((0, 0.5));
+        // A guess at the key is how a loop ends up sung out of tune.
+        return None;
     }
-    let need = if part == LayerPart::Vocal { 0.7 } else { 0.85 };
-    (-2..=2)
+    // One semitone at most (two bends a voice or a lead audibly), none for a
+    // third drop over two others.
+    let reach = if part == LayerPart::Drop { 0 } else { 1 };
+    let need = 0.85;
+    (-reach..=reach)
         .map(|ks| (ks, camelot_score(&shift_camelot(&src.analysis.camelot, ks), &hk) - 0.06 * (ks as f64).abs()))
         .filter(|(ks, s)| *s + 0.06 * (*ks as f64).abs() >= need)
         .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -222,26 +226,16 @@ pub fn place(
     // "Bassline"/"riff" in the prompt asks for riff layers; "vocals"/"hook" for vocal ones.
     let said = |words: &[&str]| words.iter().any(|w| intent.prompt.to_lowercase().contains(w));
     let want_riff = said(&["bassline", "bass line", "riff", "basslines"]);
-    // A wild set or a bootleg prompt flips a bassline or two on its own: the
+    // A wild set flips one bassline on its own (a bootleg prompt two): the
     // engine cuts it up (stabs, drop-outs, repeats) over the host's drums,
     // the way a bootleg DJ does. Capped below: an event, not wallpaper.
-    let flip_riff = !want_riff && (intent.chaos >= 0.75 || said(&["bootleg", "flip", "edits"]));
+    let flip_asked = said(&["bootleg", "flip", "edits"]);
+    let flip_riff = !want_riff && (intent.chaos >= 0.75 || flip_asked);
     let want_vocal = said(&["vocal", "acapella", "hook", "voice"]);
     let mut opts: Vec<Opt> = vec![];
-    // Why an AI-requested (source, host) pair couldn't be layered, for the notes.
-    let mut why_not: std::collections::BTreeMap<(String, String), &'static str> = Default::default();
-    let mut refuse = |src: &Candidate, host: &Candidate, part: LayerPart, why: &'static str| {
-        if ai_wants(&src.track.id, &host.track.id, part) {
-            why_not.entry((src.track.title.clone(), host.track.title.clone())).or_insert(why);
-        }
-    };
     for i in 0..n {
         let (lo, hi) = solo_range(tracks, i);
         if hi < lo + 8 {
-            for (s, _, _) in &srcs {
-                refuse(s, hosts[i], LayerPart::Vocal, "its solo part is too short");
-                refuse(s, hosts[i], LayerPart::Riff, "its solo part is too short");
-            }
             continue;
         }
         let h = hosts[i];
@@ -272,7 +266,6 @@ pub fn place(
                     .filter(|b| b + len <= hi && ha.bpm_over(*b, b + len).is_some() && !pulled(*b))
                     .collect();
                 if starts.is_empty() {
-                    refuse(s, h, part, "its solo part is too short");
                     continue;
                 }
                 // A second song's bass and synths over a full track is mostly
@@ -281,16 +274,13 @@ pub fn place(
                     continue;
                 }
                 let Some(loop_at) = material(s, part) else {
-                    refuse(s, h, part, if part == LayerPart::Vocal { "no separated sung hook" } else { "no clean instrumental drop" });
                     continue;
                 };
                 let fit_at = |b: u32| fit_tempo(s.analysis.bpm_at(loop_at.0), ha.bpm_at(b) * tracks[i].rate, part);
                 if !starts.iter().any(|b| fit_at(*b).is_some()) {
-                    refuse(s, h, part, "tempos too far apart");
                     continue;
                 }
                 let Some((shift, key)) = fit_key(s, &tracks[i], ha.key_conf, part) else {
-                    refuse(s, h, part, "keys clash");
                     continue;
                 };
                 // The best window: over the host's energetic bars, and for a
@@ -318,7 +308,6 @@ pub fn place(
                 let Some((from, wscore, (ratio, rate))) = best else { continue };
                 // A riff needs a drop to ride.
                 if part == LayerPart::Riff && energy_at(from) < 0.55 {
-                    refuse(s, h, part, "no drop to ride");
                     continue;
                 }
                 let bonus = match kind {
@@ -351,15 +340,19 @@ pub fn place(
     // are a wall of bass; a sung hook on a third deck on top of both is what
     // a DJ like Hedex does to make it a moment. Only where neither drop is
     // really sung (then that vocal carries it, see the planner's vocal lead), in key with both tracks.
-    // A triple drop: a third track's drop lands with both, its lead over
-    // the double drop's bass. For wild sets, or when asked for.
-    let want_triple = intent.chaos >= 0.6 || said(&["triple"]);
+    // A triple drop: a phrase into the double drop a third track's lead takes
+    // the outgoing's place over the double drop's bass. The rarest trick in
+    // the box: one in a wild set, more only when asked for (six in a set,
+    // each a third lead on top of two, "sound very off").
+    let ask_triple = said(&["triple"]);
+    let want_triple = intent.chaos >= 0.75 || ask_triple;
+    let max_triples = if ask_triple { (n / 4).max(1) } else { 1 };
     let mut dd_hosts: Vec<usize> = vec![];
     let mut triple_hosts: Vec<usize> = vec![];
     for i in 0..n - 1 {
         let nt = &tracks[i + 1];
         let Some(drop) = nt.trans.swap_at.filter(|_| nt.trans.kind == TransitionKind::DoubleDrop) else { continue };
-        let to = (drop + 16).min(tracks[i].out_bar);
+        let to = (drop + 8).min(tracks[i].out_bar);
         if to < drop + 8 {
             continue;
         }
@@ -370,7 +363,7 @@ pub fn place(
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
             let ai = ai_wants(&s.track.id, &hosts[i].track.id, LayerPart::Drop)
                 || ai_wants(&s.track.id, &hosts[i + 1].track.id, LayerPart::Drop);
-            if !want_triple && !ai {
+            if !want_triple && !ai || tracks[i].out_bar < drop + 16 {
                 break;
             }
             let kind = match set_at {
@@ -387,13 +380,14 @@ pub fn place(
                 continue;
             }
             let bonus = if kind == LayerKind::Callback { 0.3 } else { 0.5 * fit.min(1.0) - 0.1 };
-            let asked = if said(&["triple"]) || ai { 2.0 } else { 0.0 };
+            let asked = if ask_triple || ai { 2.0 } else { 0.0 };
             // Below a voice unless asked for: a double drop needs a voice more
             // than a third lead (a wild set stacks both, on C and D).
             let score = 2.4 + (intent.chaos - 0.6) + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + asked + rng.gauss(0.08);
-            // It lands with both and leaves after one phrase: an impact, not a third record.
-            let to = (drop + 8).min(tracks[i].out_bar);
-            opts.push(Opt { host: i, src: si, part: LayerPart::Drop, kind, from: drop, to, ratio, shift, loop_at, score, over_mix: true });
+            // The room hears the double drop first; the third drop is the next
+            // phrase's surprise, and leaves with the outgoing.
+            let (from, to) = (drop + 8, drop + 16);
+            opts.push(Opt { host: i, src: si, part: LayerPart::Drop, kind, from, to, ratio, shift, loop_at, score, over_mix: true });
             if !triple_hosts.contains(&i) {
                 triple_hosts.push(i);
             }
@@ -414,8 +408,7 @@ pub fn place(
             let Some(loop_at) = material(s, LayerPart::Vocal) else { continue };
             let Some((ratio, rate)) = fit_tempo(s.analysis.bpm_at(loop_at.0), host_bpm, LayerPart::Vocal) else { continue };
             let Some((shift, key)) = fit_key(s, &tracks[i], hosts[i].analysis.key_conf, LayerPart::Vocal) else { continue };
-            let confident = s.analysis.key_conf >= 0.6 && hosts[i + 1].analysis.key_conf >= 0.6;
-            if confident && camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.7 {
+            if hosts[i + 1].analysis.key_conf < 0.6 || camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.85 {
                 continue;
             }
             let ai = ai_wants(&s.track.id, &hosts[i].track.id, LayerPart::Vocal)
@@ -429,18 +422,17 @@ pub fn place(
         }
     }
 
-    // How many: a few per set by default, more for chaotic/mashup prompts.
-    // Measured on a real library: 0.8 per track turned a house set into
-    // constant riff-on-riff mud; a loop should be an event.
-    let dens = (0.15 + 0.25 * intent.chaos + 0.15 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
-    let ai_count = ai.iter().map(|l| l.over.len()).sum::<usize>();
-    // Vocal and riff from different sources may stack over one host (a
-    // 3-4 deck mashup: host drums, one track's bass, another's voice).
-    let stack = intent.chaos >= 0.75 || intent.mashups >= 0.7;
-    // Over a double drop: a voice, a third drop, or (stacking) both on C and D.
-    let over = dd_hosts.iter().chain(&triple_hosts).collect::<std::collections::BTreeSet<_>>().len()
-        + if stack { dd_hosts.iter().filter(|h| triple_hosts.contains(h)).count() } else { 0 };
-    let target = ((n as f64 * dens).round() as usize).min(n / 2).max(ai_count.min(n - 1)) + over;
+    // How many: a few per set, more for chaotic/mashup prompts, at most one
+    // track in three. A 26-song set with 21 loops (a voice, a bassline or a
+    // drop from another song over nearly every track) had no songs left in
+    // it: "everything feels random, not a proper set".
+    let dens = (0.08 + 0.12 * intent.chaos + 0.12 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
+    let max = (n / 3).max(1);
+    // Two loops at once over one host only when the prompt is about that.
+    let stack = said(&["mashup", "mash up", "bootleg", "4 deck", "four deck"]);
+    // Double drops ask for a voice: every other one gets it.
+    let target = ((n as f64 * dens).round() as usize + dd_hosts.len().div_ceil(2)).max(ai.len().min(max)).min(max)
+        + if ask_triple { triple_hosts.len().min(max_triples) } else { 0 };
     let mut chosen: Vec<Opt> = vec![];
     while chosen.len() < target {
         // Re-scored every round: a source already layered gets a bonus (the
@@ -451,15 +443,20 @@ pub fn place(
             .iter()
             .enumerate()
             .filter(|(_, o)| {
+                // Neighbouring songs both looped over leaves no song on its own.
+                if !stack && chosen.iter().any(|c| c.host.abs_diff(o.host) <= 1 && !(o.part == LayerPart::Drop && ask_triple)) {
+                    return false;
+                }
                 let on_host: Vec<&Opt> = chosen.iter().filter(|c| c.host == o.host && c.over_mix == o.over_mix).collect();
                 let host_ok = on_host.is_empty() || (stack && on_host.len() == 1 && on_host[0].part != o.part && on_host[0].src != o.src);
+                let drops_ok = o.part != LayerPart::Drop || chosen.iter().filter(|c| c.part == LayerPart::Drop).count() < max_triples;
                 let uses: Vec<&Opt> = chosen.iter().filter(|c| c.src == o.src).collect();
-                // Unasked-for basslines: two a set at most.
+                // Unasked-for basslines: one a set, two for a bootleg prompt.
                 let riffs_ok = o.part != LayerPart::Riff
                     || want_riff
                     || ai_wants(&srcs[o.src].0.track.id, &hosts[o.host].track.id, LayerPart::Riff)
-                    || chosen.iter().filter(|c| c.part == LayerPart::Riff).count() < 2;
-                host_ok && riffs_ok && uses.len() < 2 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 4 && u.part == o.part)
+                    || chosen.iter().filter(|c| c.part == LayerPart::Riff).count() < if flip_asked { 2 } else { 1 };
+                host_ok && riffs_ok && drops_ok && uses.len() < 2 && uses.iter().all(|u| u.host.abs_diff(o.host) >= 4 && u.part == o.part)
             })
             .map(|(k, o)| {
                 let reuse = chosen.iter().any(|c| c.src == o.src && c.loop_at == o.loop_at);
@@ -469,7 +466,9 @@ pub fn place(
         let Some((k, _)) = best else { break };
         let mut o = opts.swap_remove(k);
         // Stacked layers share the window of the first one on that host.
-        if let Some(first) = chosen.iter().find(|c| c.host == o.host && c.over_mix == o.over_mix) {
+        // (A triple drop keeps its own phrase, after the voice.)
+        let same = |c: &&Opt| c.host == o.host && c.over_mix == o.over_mix && (c.part == LayerPart::Drop) == (o.part == LayerPart::Drop);
+        if let Some(first) = chosen.iter().find(same) {
             (o.from, o.to) = (first.from, first.to);
         }
         chosen.push(o);
@@ -487,12 +486,12 @@ pub fn place(
         let s = srcs[o.src].0;
         let kind = if motifs.contains(&o.src) { LayerKind::Anthem } else { o.kind };
         let what = match o.part {
-            LayerPart::Vocal => "vocal chops",
+            LayerPart::Vocal => "vocal",
             LayerPart::Riff => "riff",
             LayerPart::Drop => "drop",
         };
         let reason = match kind {
-            _ if o.part == LayerPart::Drop => format!("triple drop: {}'s drop lands with both", s.track.title),
+            _ if o.part == LayerPart::Drop => format!("triple drop: {}'s drop joins the double drop", s.track.title),
             _ if o.over_mix => format!("{}'s {what} over the double drop", s.track.title),
             LayerKind::Callback => format!("{}'s {what} comes back over this one", s.track.title),
             LayerKind::Tease => format!("teases {}'s {what} before it drops", s.track.title),
@@ -519,17 +518,6 @@ pub fn place(
             reason,
             over_mix: o.over_mix,
         });
-    }
-    for ((src, host), why) in why_not {
-        // A loop over a double drop sits on the outgoing track but is over both.
-        let done = (0..n).any(|k| {
-            tracks[k].title == host
-                && (tracks[k].layers.iter().any(|l| l.title == src)
-                    || k > 0 && tracks[k - 1].layers.iter().any(|l| l.over_mix && l.title == src))
-        });
-        if !done {
-            notes.push(format!("Couldn't loop {src} over {host}: {why}."));
-        }
     }
     let total: usize = tracks.iter().map(|t| t.layers.len()).sum();
     if total > 0 {

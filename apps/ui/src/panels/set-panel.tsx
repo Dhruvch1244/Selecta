@@ -161,7 +161,7 @@ export function SetPanel() {
 
       {plan && (
         <>
-          <Timeline tracks={plan.tracks} current={playing ? index : -1} />
+          <Timeline tracks={plan.tracks} notes={plan.notes} current={playing ? index : -1} />
           <div className="flex min-w-0 items-baseline gap-3 px-0.5 text-[12px] text-muted-foreground">
             <span className="shrink-0 text-[13px] font-semibold text-foreground">{plan.title}</span>
             <span className="shrink-0 tabular-nums">
@@ -224,10 +224,17 @@ function LiveControls({ onStop, planned }: { onStop: () => void; planned: number
   );
 }
 
-/** The curator's ideas and the planner's warnings: one line here, whole in the hint bar. */
+/** A note about one song ("4 · Title: what happens there"): it shows on that song's tile. */
+const SONG_NOTE = /^\d+ · /;
+const noteFor = (notes: string[], title: string) => {
+  const n = notes.find((x) => SONG_NOTE.test(x) && x.replace(SONG_NOTE, "").startsWith(`${title}: `));
+  return n ? `${n.replace(SONG_NOTE, "").slice(title.length + 2)} · ` : "";
+};
+
+/** What the planner has to say about the whole set: one line here, whole in the hint bar. */
 function Notes({ notes }: { notes: string[] }) {
-  if (!notes.length) return null;
-  const all = notes.map((n) => n.replace(/^DJ idea · /, "")).join(" ");
+  const all = notes.filter((n) => !SONG_NOTE.test(n)).map((n) => n.replace(/^DJ idea · /, "")).join(" ");
+  if (!all) return null;
   return (
     <span className="min-w-0 flex-1 truncate" {...hintProps({ label: "Notes", value: all })}>
       {all}
@@ -237,7 +244,7 @@ function Notes({ notes }: { notes: string[] }) {
 
 const switches = (t: SetTrack) => switchesTempo({ beat: 60 / t.bpm, change: t.change });
 
-function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) {
+function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: string[]; current: number }) {
   const total = tracks.reduce((s, t) => s + Math.max(20, t.estSec), 0);
   const head = React.useRef<HTMLDivElement>(null);
 
@@ -279,7 +286,7 @@ function Timeline({ tracks, current }: { tracks: SetTrack[]; current: number }) 
             style={{ flex: `${Math.max(20, t.estSec)} 1 0`, opacity: past ? 0.45 : 1 }}
             {...hintProps({
               label: `${i + 1}. ${t.artist} – ${t.title}`,
-              value: `${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${(MOVE_LABEL[t.trans.kind] ?? t.trans.kind).toLowerCase()}` : ""}${t.fx.length ? ` · ${t.fx.length} effects` : ""}${(t.layers ?? []).map((l) => ` · loop over bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
+              value: `${noteFor(notes, t.title)}${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${(MOVE_LABEL[t.trans.kind] ?? t.trans.kind).toLowerCase()}` : ""}${t.fx.length ? ` · ${t.fx.length} effects` : ""}${(t.layers ?? []).map((l) => ` · loop over bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
             })}
           >
             {/* The arc: each song stands as tall as its energy. */}
