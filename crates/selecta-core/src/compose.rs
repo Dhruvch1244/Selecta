@@ -25,6 +25,7 @@ pub fn build_set(
     seed: u64,
     keylock: bool,
     whole: bool,
+    recent: Vec<Vec<String>>,
     restyle: &dyn Fn(&mut Intent),
     say: &dyn Fn(&str),
     notes: &mut Vec<String>,
@@ -43,14 +44,14 @@ pub fn build_set(
         // A hand-picked list is shown whole, whatever its genres.
         let wide = if whole { cands.iter().take(220).collect() } else { planner::shortlist(it, cands, &[], 220) };
         if !wide.is_empty() {
-            let per = if it.rapid { 60.0 } else { 110.0 };
+            let per = song_secs(it);
             let need = ((it.duration_min * 60.0 / per).round() as usize).max(3);
             say(&format!(
                 "Claude ({}) is placing the songs: {} candidates with tempo, key, energy, vocals, hooks and drops",
                 ai.model,
                 wide.len()
             ));
-            match llm::curate(ai, it, &wide, need) {
+            match llm::curate(ai, it, &wide, need, &recent) {
                 Ok(c) => {
                     say(&format!(
                         "Claude placed {} songs, chose {} transitions and asked for {} layered loops",
@@ -69,7 +70,7 @@ pub fn build_set(
     } else {
         "Ordering by key, tempo and energy arc"
     });
-    let mut plan = planner::plan(it, cands, &planner::Options { seed, exclude: vec![], curation, keylock, whole })?;
+    let mut plan = planner::plan(it, cands, &planner::Options { seed, exclude: vec![], curation, keylock, whole, recent })?;
     if ai_on {
         // Written last, from the set as it will actually play.
         say(&format!("Claude ({}) is writing the set's notes from the final running order", ai.model));
@@ -90,4 +91,38 @@ pub fn build_set(
         }
     }
     Ok(plan)
+}
+
+/// Seconds a song really plays in a curated set, to ask the AI for enough of
+/// them: 26 saved sets ran 74-87 s a song in hip hop, bollywood and drum & bass
+/// and 113 s in house. (Asked at 110 for everything, the AI picked 14 songs for
+/// a half-hour bollywood party and they were over in 18 minutes.)
+fn song_secs(it: &Intent) -> f64 {
+    if it.rapid {
+        return 60.0;
+    }
+    let (sum, weight) = it
+        .genres
+        .iter()
+        .filter_map(|(g, w)| crate::genres::profile(g).map(|p| ((p.play.0 + 10.0).min(115.0) * w, *w)))
+        .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    if weight > 0.0 {
+        sum / weight
+    } else {
+        85.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ai_is_asked_for_as_many_songs_as_the_time_takes() {
+        let secs = |p: &str| song_secs(&crate::intent::parse(p, &[]));
+        assert!((75.0..=90.0).contains(&secs("bollywood party")), "{}", secs("bollywood party"));
+        assert!((80.0..=90.0).contains(&secs("dnb set")), "{}", secs("dnb set"));
+        assert!((105.0..=120.0).contains(&secs("deep house set")), "{}", secs("deep house set"));
+        assert!((60.0..=120.0).contains(&secs("something nice")));
+    }
 }

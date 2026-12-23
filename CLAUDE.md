@@ -279,6 +279,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **8A and 2A don't clash:** keylock shifts a song by a semitone, which is seven
   steps on the wheel. Keys that need two semitones (8A and 11A) do: only stem moves
   shift that far, so double drops there become trades and drum swaps.
+  `best_key_shift`'s score counts two semitones as a fit: ask what the move may
+  shift before trusting it (melts didn't, and 23 of 79 melted into a clash).
+- **The same prompt gets built again and again:** two DnB sets in a row shared 7 of 16
+  hand-overs and opened alike. `Options.recent` holds the last six running orders:
+  `Flow` marks their hand-overs, openers and closers down, and the AI is shown three.
+- **Ask the AI for as many songs as the time takes:** at 110 s a song it picked 14 for
+  a half-hour party, over in 18 minutes. `song_secs` goes by genre, from saved sets.
 - **Calm is a mood, not a low onset rate:** a big-room anthem and a metalcore song
   measured among a library's calmest. Where a track has an AI mood tag, energy and
   a chill prompt's picks go by it too.

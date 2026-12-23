@@ -289,6 +289,17 @@ impl Library {
         rows.collect::<std::result::Result<_, _>>().map_err(Into::into)
     }
 
+    /// The running orders (track ids) of the last `n` sets, newest first.
+    pub fn recent_orders(&self, n: usize) -> Result<Vec<Vec<String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT (SELECT json_group_array(json_extract(value, '$.id')) FROM json_each(plan, '$.tracks')) \
+             FROM sets ORDER BY created DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([n as i64], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
     pub fn set(&self, id: &str) -> Result<Option<SetPlan>> {
         let conn = self.conn.lock().unwrap();
         let s: Option<String> = conn.query_row("SELECT plan FROM sets WHERE id=?1", [id], |r| r.get(0)).optional()?;
