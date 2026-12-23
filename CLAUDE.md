@@ -259,6 +259,17 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   the incoming's drop has no bass or kit of its own (12 of 28 real pairs). A **trade**'s first cut lands on
   the incoming's drop (a quarter of the way in, `in_bar = drop - len / 4`), and
   once the cuts are under a bar one kit plays through and only the music swaps.
+- **Order a set as a whole:** picking song after song left the misfits for the
+  end (10 tempo jumps in a 33-song hip hop set). `Flow` scores the whole running
+  order and improves it. Its noise is what makes two seeds two sets: a last
+  pass without noise ended in the same order every time, so plain faults are
+  weighed heavier (`strict`) instead. Check variety as well as jumps after a change.
+- **8A and 2A don't clash:** keylock shifts a song by a semitone, which is seven
+  steps on the wheel. Keys that need two semitones (8A and 11A) do: only stem moves
+  shift that far, so double drops there become trades and drum swaps.
+- **Calm is a mood, not a low onset rate:** a big-room anthem and a metalcore song
+  measured among a library's calmest. Where a track has an AI mood tag, energy and
+  a chill prompt's picks go by it too.
 - **One home tempo:** a one-genre set drops songs more than 7% off its tempo
   (`home_tempo`), or plays them as one block when an asked length needs them.
   The AI scattered 135-160 BPM songs through a DnB set (7 jumps in 26 songs).

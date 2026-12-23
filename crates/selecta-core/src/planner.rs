@@ -617,6 +617,22 @@ fn fit(c: &Candidate, it: &Intent) -> f64 {
             .fold(0.0, f64::max);
         (direct / max_w + related).min(1.0)
     };
+    // A mood prompt that names no genre is about the mood: every song fitted
+    // "chill evening" equally, and it opened with a festival anthem. With a
+    // genre, the mood only breaks ties inside it.
+    let by_mood = if it.genres.is_empty() { 1.0 } else { 0.35 };
+    let soft = match c.track.mood.as_deref() {
+        Some("chill" | "sad" | "romantic") => 0.25,
+        Some("party" | "hype") => -0.2,
+        _ => 0.0,
+    };
+    f += by_mood
+        * match it.energy {
+            Energy::Chill => soft,
+            Energy::Crazy => -soft,
+            _ => 0.0,
+        };
+    f = f.clamp(0.0, 1.0);
     if !it.artists.is_empty() {
         let names = genres::split_artists(&c.track.artist);
         if it.artists.iter().any(|a| names.iter().any(|n| n == a || n.contains(a.as_str()))) {
@@ -665,6 +681,20 @@ fn energy_index(pool: &[&Candidate]) -> HashMap<String, f64> {
     out
 }
 
+/// How hard a song goes by its AI mood tag, where it has one that says so.
+/// The audio measure counts onsets and brightness, and put a metalcore song
+/// and a big-room anthem among a library's calmest.
+fn mood_energy(c: &Candidate) -> Option<f64> {
+    Some(match c.track.mood.as_deref()? {
+        "chill" => 0.15,
+        "sad" | "romantic" => 0.25,
+        "uplifting" => 0.6,
+        "party" => 0.7,
+        "hype" => 0.9,
+        _ => return None,
+    })
+}
+
 /// Per-track planning facts for a pool: energy (pool-relative, nudged by
 /// the curator's role), primary genre, intended play time, curator rank.
 fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&crate::llm::Curation>) -> Vec<Work<'a>> {
@@ -682,6 +712,9 @@ fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&c
             let (lo, hi) = genre.map(|g| g.play).unwrap_or((80.0, 150.0));
             let id = &c.track.id;
             let mut e = energy[id];
+            if let Some(m) = mood_energy(c) {
+                e = 0.65 * e + 0.35 * m;
+            }
             if let Some(r) = cur.and_then(|k| k.roles.get(id)).and_then(|r| role_energy(r)) {
                 e = 0.55 * e + 0.45 * r;
             }
@@ -695,6 +728,231 @@ fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&c
             Work { c, fit: *f, energy: e, genre, est_play: (c.analysis.duration * share).min(play), rank }
         })
         .collect()
+}
+
+/// What a whole running order is worth: every song near the energy arc, every
+/// neighbour a mix that works. Picking song after song (the beam search
+/// alone) leaves the misfits for the end: a 45-minute hip hop set changed
+/// tempo by more than a mix can take 10 times in 33 songs, and its energy
+/// zigzagged instead of climbing.
+struct Flow {
+    n: usize,
+    fit: Vec<f64>,
+    energy: Vec<f64>,
+    /// `edge[from * n + to]`: key, tempo and genre.
+    edge: Vec<f64>,
+    /// `jump[from * n + to]`: too far apart to mix. It can only be cut or bent
+    /// into: a change of scene, to be spent on purpose.
+    jump: Vec<bool>,
+    artist: Vec<String>,
+    arc: String,
+    /// How much a plain fault (a tempo jump, an artist twice running) costs.
+    strict: f64,
+}
+
+impl Flow {
+    fn new(work: &[Work], arc: &str, keylock: bool) -> Self {
+        let n = work.len();
+        let mut edge = vec![0.0; n * n];
+        let mut jump = vec![false; n * n];
+        for (i, p) in work.iter().enumerate() {
+            for (j, w) in work.iter().enumerate().filter(|x| x.0 != i) {
+                let (ks, key) = best_key_shift(&p.a().camelot, &w.a().camelot, keylock);
+                let (from, to) = (p.a().exit_bpm(), w.a().bpm);
+                jump[i * n + j] = (fold_ratio(from, to) - 1.0).abs() > match_window(keylock);
+                // (Only stem moves may shift by two semitones; anything else would play the clash.)
+                edge[i * n + j] = 0.7 * (key - [0.0, 0.08, 0.35][ks.unsigned_abs().min(2) as usize]) + 1.0 * tempo_score(from, to)
+                    - if p.genre.map(|g| g.id) != w.genre.map(|g| g.id) { 0.2 } else { 0.0 };
+            }
+        }
+        let lead = |w: &Work| genres::split_artists(&w.c.track.artist).into_iter().next().unwrap_or_default();
+        Self {
+            n,
+            // A song by an artist the prompt names is why the set exists; a merely
+            // related one is there to fill the time.
+            fit: work
+                .iter()
+                .map(|w| {
+                    w.fit.min(1.2)
+                        + if w.fit > 1.0 {
+                            2.0
+                        } else if w.fit < 0.45 {
+                            -0.8
+                        } else {
+                            0.0
+                        }
+                })
+                .collect(),
+            energy: work.iter().map(|w| w.energy).collect(),
+            edge,
+            jump,
+            strict: 1.0,
+            artist: work.iter().map(lead).collect(),
+            arc: arc.into(),
+        }
+    }
+
+    /// The same, with a little noise on every pair and every song's energy, so
+    /// another seed is another set. (With noise on the pairs alone the arc
+    /// decided a small library's order: 5 orders in 39 seeds.)
+    fn shaken(&self, temp: f64, rng: &mut Rng) -> Self {
+        let edge = self.edge.iter().map(|e| e + rng.gauss(temp)).collect();
+        let energy = self.energy.iter().map(|e| (e + rng.gauss(0.4 * temp)).clamp(0.0, 1.0)).collect();
+        Self {
+            edge,
+            energy,
+            jump: self.jump.clone(),
+            strict: self.strict,
+            fit: self.fit.clone(),
+            artist: self.artist.clone(),
+            arc: self.arc.clone(),
+            n: self.n,
+        }
+    }
+
+    /// Per slot: the arc, and the energy this set's own songs can offer there.
+    /// A set that needs most of a library can't be all peak, but its hardest
+    /// songs still belong where the arc peaks and its softest where it dips.
+    /// Reordering changes neither.
+    fn shape(&self, seq: &[usize]) -> Vec<(f64, f64)> {
+        let last = (seq.len().max(2) - 1) as f64;
+        let arc: Vec<f64> = (0..seq.len()).map(|i| arc_at(&self.arc, i as f64 / last)).collect();
+        let mut slots: Vec<usize> = (0..seq.len()).collect();
+        slots.sort_by(|a, b| arc[*a].total_cmp(&arc[*b]));
+        let mut have: Vec<f64> = seq.iter().map(|t| self.energy[*t]).collect();
+        have.sort_by(f64::total_cmp);
+        let mut shape: Vec<(f64, f64)> = arc.iter().map(|a| (*a, 0.0)).collect();
+        for (k, i) in slots.iter().enumerate() {
+            shape[*i].1 = have[k];
+        }
+        shape
+    }
+
+    fn score(&self, seq: &[usize]) -> f64 {
+        self.score_on(seq, &self.shape(seq))
+    }
+
+    fn score_on(&self, seq: &[usize], shape: &[(f64, f64)]) -> f64 {
+        let near = |a: f64, b: f64| 1.0 - (2.0 * (a - b).abs()).min(1.0);
+        let mut s = 0.0;
+        for (i, &t) in seq.iter().enumerate() {
+            s += 1.3 * self.fit[t] + 0.5 * near(self.energy[t], shape[i].0) + 1.2 * near(self.energy[t], shape[i].1);
+            if i > 0 {
+                let k = seq[i - 1] * self.n + t;
+                s += self.edge[k] - if self.jump[k] { 1.2 * self.strict } else { 0.0 };
+            }
+            for (back, cost) in [(1, 0.9), (2, 0.3), (3, 0.3)] {
+                if i >= back && !self.artist[t].is_empty() && self.artist[seq[i - back]] == self.artist[t] {
+                    s -= cost * self.strict;
+                }
+            }
+        }
+        s
+    }
+
+    /// Move a song, turn a stretch around, or swap one for a song left out,
+    /// for as long as any of it helps. Each gain is taken as it is found:
+    /// weighing every step against every other took 25 s for a 3-hour set.
+    fn improve(&self, seq: &mut Vec<usize>, swap_in: bool) {
+        /// Song placements scored at most: about a quarter of a second.
+        const BUDGET: usize = 20_000_000;
+        let mut left = BUDGET / seq.len().max(1);
+        let mut shape = self.shape(seq);
+        let mut now = self.score_on(seq, &shape);
+        loop {
+            let before = now;
+            for i in 0..seq.len() {
+                for j in 0..seq.len() {
+                    // Move i to j, then turn i..=j around; undone when it doesn't help.
+                    if i != j {
+                        let t = seq.remove(i);
+                        seq.insert(j, t);
+                        let s = self.score_on(seq, &shape);
+                        if s > now + 1e-6 {
+                            now = s;
+                        } else {
+                            let t = seq.remove(j);
+                            seq.insert(i, t);
+                        }
+                    }
+                    if j > i + 1 {
+                        seq[i..=j].reverse();
+                        let s = self.score_on(seq, &shape);
+                        if s > now + 1e-6 {
+                            now = s;
+                        } else {
+                            seq[i..=j].reverse();
+                        }
+                    }
+                }
+                left = left.saturating_sub(2 * seq.len());
+                if swap_in {
+                    for t in 0..self.n {
+                        if seq.contains(&t) {
+                            continue;
+                        }
+                        let was = std::mem::replace(&mut seq[i], t);
+                        let other = self.shape(seq);
+                        let s = self.score_on(seq, &other);
+                        if s > now + 1e-6 {
+                            (now, shape) = (s, other);
+                        } else {
+                            seq[i] = was;
+                        }
+                    }
+                    // (Sorting the shape costs about as much as scoring it three times.)
+                    left = left.saturating_sub(4 * (self.n - seq.len()));
+                }
+                if left == 0 {
+                    return;
+                }
+            }
+            if now <= before + 1e-6 {
+                return;
+            }
+        }
+    }
+
+    /// Put `extra` more songs in (none of `skip`), each where it does most for the whole.
+    fn fill(&self, seq: &mut Vec<usize>, extra: usize, skip: &[usize]) {
+        for _ in 0..extra {
+            let mut best: Option<(f64, usize, usize)> = None;
+            for t in (0..self.n).filter(|t| !seq.contains(t) && !skip.contains(t)) {
+                for at in 1..=seq.len() {
+                    let mut q = seq.clone();
+                    q.insert(at, t);
+                    let s = self.score(&q);
+                    if best.is_none_or(|b| s > b.0) {
+                        best = Some((s, t, at));
+                    }
+                }
+            }
+            let Some((_, t, at)) = best else { break };
+            seq.insert(at, t);
+        }
+    }
+
+    /// Repair a running order without rewriting it: only a move that mends
+    /// something plain (a tempo jump, the same artist twice running) counts.
+    fn mend(&self, seq: &mut Vec<usize>) {
+        for _ in 0..4 {
+            let now = self.score(seq);
+            let mut best = (now + 1.0, None);
+            for i in 1..seq.len() {
+                for j in (1..seq.len()).filter(|j| *j != i) {
+                    let mut q = seq.clone();
+                    let t = q.remove(i);
+                    q.insert(j, t);
+                    let s = self.score(&q);
+                    if s > best.0 {
+                        best = (s, Some(q));
+                    }
+                }
+            }
+            let (_, Some(q)) = best else { break };
+            *seq = q;
+        }
+    }
 }
 
 /// Director cues, energies and play times for scripted tracks. Returns the total seconds.
@@ -954,6 +1212,10 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     let temp = if intent.energy == Energy::Chill { 0.15 } else { 0.25 };
 
     let switch_ups = asks_switch_ups(&intent.prompt);
+    let flow = Flow::new(&work, &intent.arc, opts.keylock);
+    // What the curator wants as a loop over other songs isn't a song to fill the time with.
+    let looped: Vec<usize> =
+        (0..work.len()).filter(|i| cur.is_some_and(|c| c.layers.iter().any(|l| l.src == work[*i].c.track.id))).collect();
     let order = |n: usize, rng: &mut Rng| -> Vec<usize> {
         let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
             let w = &work[t];
@@ -1022,7 +1284,18 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
             next.truncate(14);
             beams = next;
         }
-        beams.swap_remove(0).0
+        let mut seq = beams.swap_remove(0).0;
+        // (A set asked to switch tempo has its switches placed above.)
+        if !switch_ups {
+            let mut flow = flow.shaken(temp, rng);
+            flow.improve(&mut seq, true);
+            // One step at a time gets stuck with a few plain faults in it: weigh
+            // those heavier and it works its way out. (Not without the noise:
+            // that ends in the same order whatever the seed.)
+            flow.strict = 3.0;
+            flow.improve(&mut seq, false);
+        }
+        seq
     };
     let mut seq: Vec<&Work> = order(n, &mut rng).iter().map(|i| &work[*i]).collect();
     // The curator's running order is the set when it gave one: the AI places
@@ -1032,21 +1305,17 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let ordered: Vec<&Work> = cur.order.iter().filter_map(|id| work.iter().find(|w| &w.c.track.id == id)).collect();
         if ordered.len() >= 2 {
             seq = ordered;
+            let mut ix: Vec<usize> = seq.iter().filter_map(|w| work.iter().position(|x| std::ptr::eq(x, *w))).collect();
             if opts.whole || thinned {
                 // Songs the curator left out (or that take the place of its
                 // off-tempo ones) go where they fit best.
-                for w in &work {
-                    if seq.len() >= n || seq.iter().any(|x| x.c.track.id == w.c.track.id) {
-                        continue;
-                    }
-                    let near = |x: &Work| {
-                        tempo_score(x.a().exit_bpm(), w.a().bpm) + 0.5 * best_key_shift(&x.a().camelot, &w.a().camelot, opts.keylock).1
-                    };
-                    let score = |i: usize| near(seq[i - 1]) + seq.get(i).map_or(0.0, |x| near(x));
-                    let at = (1..=seq.len()).max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(seq.len());
-                    seq.insert(at, w);
-                }
+                let missing = n.saturating_sub(ix.len());
+                flow.fill(&mut ix, missing, &looped);
             }
+            if !switch_ups {
+                flow.mend(&mut ix);
+            }
+            seq = ix.iter().map(|i| &work[*i]).collect();
         }
     }
 
@@ -1089,6 +1358,25 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         if (t2 - target).abs() < (total - target).abs() {
             (seq, out, total) = (s2, o2, t2);
         }
+    }
+    // Still short of an asked length. The AI above all picks by feel and stops
+    // early: "45 min" came back as 30. The songs so far and their order stay;
+    // the best of the others go in between until it fits.
+    for _ in 0..3 {
+        let short = target - total;
+        if opts.whole || !intent.duration_explicit || short <= 60.0 || seq.len() >= work.len() {
+            break;
+        }
+        let mut ix: Vec<usize> = seq.iter().filter_map(|w| work.iter().position(|x| std::ptr::eq(x, *w))).collect();
+        flow.fill(&mut ix, ((short / (total / out.len().max(1) as f64)).round() as usize).max(1), &looped);
+        let mut s2: Vec<&Work> = ix.iter().map(|i| &work[*i]).collect();
+        one_block(&mut s2);
+        let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, &mut rng);
+        if (t2 - target).abs() >= (total - target).abs() {
+            break;
+        }
+        (seq, out, total) = (s2, o2, t2);
     }
     // 4. Layers: loops of other songs over these, on the extra decks. Tools
     // are tracks outside the set that still fit the prompt.
@@ -1473,6 +1761,8 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
                 | TransitionKind::Rewind
                 | TransitionKind::TapeStop
                 | TransitionKind::LoopRoll => 0.3,
+                // Two drops at once is the loudest thing a set can do.
+                TransitionKind::DoubleDrop => 0.3,
                 TransitionKind::EchoOut => 1.5,
                 _ => 1.0,
             };
@@ -2023,8 +2313,20 @@ fn script(
         if ksc < 0.7 {
             weights.retain(|x| x.0 != TransitionKind::Melt);
         }
+        // Two drops together are two leads together: in keys that clash (beyond
+        // the one semitone a full song may be shifted) they're better traded,
+        // where only one is ever heard. Half a DnB set's double drops clashed.
+        if confident && (ks.abs() > 1 || ksc < 0.5) {
+            for (k, x) in weights.iter_mut() {
+                *x *= match k {
+                    TransitionKind::DoubleDrop => 0.3,
+                    TransitionKind::Trade | TransitionKind::DrumSwap | TransitionKind::RollIn => 1.5,
+                    _ => 1.0,
+                };
+            }
+        }
         // Drops in keys that fit are better heard together than traded.
-        if ksc >= 0.85 {
+        if ksc >= 0.85 && ks.abs() <= 1 {
             weights.iter_mut().filter(|x| x.0 == TransitionKind::Trade).for_each(|x| x.1 *= 0.4);
         }
         if let Some(k) = wanted.filter(|k| !weights.iter().any(|x| x.0 == *k)) {
@@ -2253,7 +2555,13 @@ mod tests {
         assert!(place(TransitionKind::ChopIn, &f, &mapped("q", 126.0, "8A", &[("intro", 16), ("break", 64), ("outro", 16)])).is_none());
     }
 
+    /// Analysed once for all tests: that is most of what they would spend their time on.
     fn library() -> Vec<Candidate> {
+        static LIB: std::sync::OnceLock<Vec<Candidate>> = std::sync::OnceLock::new();
+        LIB.get_or_init(make_library).clone()
+    }
+
+    fn make_library() -> Vec<Candidate> {
         // name, artist, bpm, tag
         let specs = [
             ("Neuro Storm", "Noisia", 174.0, "Drum & Bass"),
@@ -2430,11 +2738,18 @@ mod tests {
 
     #[test]
     fn stem_moves_are_placed_on_phrases_with_one_singer() {
-        let lib = sung_dnb();
-        let it = intent::parse("dnb mashups and bootlegs 20 min", &[]);
+        // Keys that all fit bring out the mashups; keys that clash bring out the
+        // moves that never play two leads at once, drum swaps among them.
+        let mut clash = sung_dnb();
+        for (i, c) in clash.iter_mut().enumerate() {
+            c.analysis.camelot = ["8A", "11A"][i % 2].into();
+            c.analysis.key_conf = 0.9;
+        }
+        let runs = [(sung_dnb(), intent::parse("dnb mashups and bootlegs 20 min", &[])), (clash, intent::parse("dnb set 20 min", &[]))];
         let mut seen = std::collections::BTreeSet::new();
         for seed in 1..40 {
-            let p = plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
+            let (lib, it) = &runs[seed as usize % 2];
+            let p = plan(it, lib, &Options { seed, exclude: vec![], curation: None, keylock: false, whole: false }).unwrap();
             for w in p.tracks.windows(2) {
                 let (prev, t) = (&w[0], &w[1].trans);
                 if !t.kind.stems() {
@@ -2470,6 +2785,113 @@ mod tests {
         assert!(seen.len() >= 2, "expected several kinds of stem move over 40 seeds, saw {seen:?}");
         assert!(seen.contains("VocalOut"), "the singer finishing over the next record should come up: {seen:?}");
         assert!(seen.contains("DrumSwap"), "drum swaps should come up: {seen:?}");
+    }
+
+    fn opts(seed: u64) -> Options {
+        Options { seed, exclude: vec![], curation: None, keylock: true, whole: false }
+    }
+
+    /// Hip hop at three tempos, soft songs and hard ones mixed up among them.
+    fn mixed_tempos() -> Vec<Candidate> {
+        let base = library().remove(6);
+        (0..24)
+            .map(|i| {
+                let mut c = base.clone();
+                let bpm = [90.0, 128.0, 150.0][i % 3];
+                let a = &mut c.analysis;
+                // Same bars, another tempo.
+                let k = a.beat / (60.0 / bpm);
+                (a.bpm, a.beat, a.downbeat0, a.duration) = (bpm, 60.0 / bpm, a.downbeat0 / k, a.duration / k);
+                (a.camelot, a.key_conf) = (["8A", "9A", "3B"][(i / 2) % 3].into(), 0.9);
+                a.onset_rate = 2.0 + ((i * 7) % 24) as f64 / 6.0;
+                c.track.id = format!("m{i}");
+                c.track.title = format!("Song {i}");
+                c.track.artist = format!("Artist {}", i % 7);
+                c.track.bpm = Some(bpm);
+                c.genres = [("hiphop".to_string(), 1.0)].into_iter().collect();
+                c
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_mixed_set_moves_through_its_tempos_in_blocks() {
+        let lib = mixed_tempos();
+        let it = intent::parse("hip hop party 25 min", &[]);
+        for seed in 0..4 {
+            let p = plan(&it, &lib, &opts(seed)).unwrap();
+            let bpms: Vec<f64> = p.tracks.iter().map(|t| t.bpm).collect();
+            let jumps = bpms.windows(2).filter(|w| (fold_ratio(w[0], w[1]) - 1.0).abs() > 0.1).count();
+            assert!(p.tracks.len() >= 8 && jumps <= 3, "#{seed}: {jumps} tempo jumps in {bpms:?}");
+            let twice = p.tracks.windows(2).filter(|w| w[0].artist == w[1].artist).count();
+            assert_eq!(twice, 0, "#{seed}: an artist twice running");
+        }
+    }
+
+    #[test]
+    fn an_ai_set_fills_the_time_and_keeps_its_songs() {
+        let lib = mixed_tempos();
+        let order: Vec<String> = (0..8).map(|i| format!("m{}", i * 3)).collect();
+        let cur = crate::llm::Curation {
+            scores: lib.iter().map(|c| (c.track.id.clone(), if order.contains(&c.track.id) { 9.0 } else { 6.0 })).collect(),
+            order: order.clone(),
+            ..Default::default()
+        };
+        let set = |prompt: &str| plan(&intent::parse(prompt, &[]), &lib, &Options { curation: Some(cur.clone()), ..opts(1) }).unwrap();
+        let p = set("hip hop party 25 min");
+        assert!(p.est_total_sec >= 21.0 * 60.0, "asked for 25 min, got {:.1}", p.est_total_sec / 60.0);
+        assert!(order.iter().all(|id| p.tracks.iter().any(|t| &t.id == id)), "the AI's own songs stay");
+        assert_eq!(set("hip hop party").tracks.len(), 8, "no length asked for: the AI's own stands");
+    }
+
+    #[test]
+    fn a_calm_prompt_goes_by_mood() {
+        let mut lib = mixed_tempos();
+        for (i, c) in lib.iter_mut().enumerate() {
+            c.track.mood = Some(if i % 2 == 0 { "chill" } else { "hype" }.into());
+        }
+        let p = plan(&intent::parse("chill evening 12 min", &[]), &lib, &opts(1)).unwrap();
+        let hype = p.tracks.iter().filter(|t| lib.iter().any(|c| c.track.id == t.id && c.track.mood.as_deref() == Some("hype"))).count();
+        assert_eq!(hype, 0, "hype songs in a chill evening");
+    }
+
+    #[test]
+    fn another_seed_is_another_set() {
+        let lib = mixed_tempos();
+        let it = intent::parse("hip hop party 25 min", &[]);
+        let sets: Vec<Vec<String>> =
+            (0..8).map(|seed| plan(&it, &lib, &opts(seed)).unwrap().tracks.into_iter().map(|t| t.id).collect()).collect();
+        // How many of one set's hand-overs another set has too.
+        let mut same = vec![];
+        for (i, a) in sets.iter().enumerate() {
+            for b in &sets[i + 1..] {
+                same.push(a.windows(2).filter(|p| b.windows(2).any(|q| *p == q)).count() as f64 / (a.len() - 1) as f64);
+            }
+        }
+        let mean = same.iter().sum::<f64>() / same.len() as f64;
+        assert!(mean < 0.35, "sets share {mean:.2} of their hand-overs");
+    }
+
+    #[test]
+    fn clashing_drops_are_traded_not_stacked() {
+        let mut lib = sung_dnb();
+        for (i, c) in lib.iter_mut().enumerate() {
+            c.analysis.camelot = ["8A", "11A"][i % 2].into();
+            c.analysis.key_conf = 0.9;
+        }
+        let it = intent::parse("crazy dnb 20 min", &[]);
+        // [fitting, clashing] pairs: (double drops, all moves)
+        let mut n = [(0, 0); 2];
+        for seed in 0..40 {
+            for w in plan(&it, &lib, &opts(seed)).unwrap().tracks.windows(2) {
+                let k = &mut n[usize::from(w[0].camelot != w[1].camelot)];
+                k.0 += usize::from(w[1].trans.kind == TransitionKind::DoubleDrop);
+                k.1 += 1;
+            }
+        }
+        let rate = n.map(|(d, all)| d as f64 / all as f64);
+        assert!(n[0].1 >= 20 && n[1].1 >= 20, "both kinds of pair: {n:?}");
+        assert!(rate[1] < 0.67 * rate[0], "double drops per pair, fitting and clashing: {n:?}");
     }
 
     #[test]
