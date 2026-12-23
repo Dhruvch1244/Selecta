@@ -1,10 +1,11 @@
 //! Plan sets from a real library database, exactly as the app does (rules
 //! only, no AI). For testing against a real library without the app:
 //!
-//!   cargo run --release -p selecta-core --example plan_db -- COPY_OF_library.db [--keylock] [--reanalyse] [--ai] "PROMPT"...
+//!   cargo run --release -p selecta-core --example plan_db -- COPY_OF_library.db [--keylock] [--reanalyse] [--ai] [--recent] "PROMPT"...
 //!
 //! Prints `{prompt: SetPlan}` JSON. Pass a *copy* of the database: opening
-//! runs migrations.
+//! runs migrations. `--recent`: steer clear of the sets saved in it, and of
+//! the ones planned before in this call.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,6 +42,8 @@ fn main() {
     }
     let cands = lib.candidates().expect("candidates");
     let artists: Vec<String> = cands.iter().map(|c| c.track.artist.clone()).collect();
+    let remember = rest.iter().any(|a| a == "--recent");
+    let mut recent = if remember { lib.recent_orders(6).expect("sets") } else { vec![] };
     let mut out = BTreeMap::new();
     for (i, prompt) in rest.iter().filter(|a| !a.starts_with("--")).enumerate() {
         let mut it = intent::parse(prompt, &artists);
@@ -51,13 +54,23 @@ fn main() {
             let mut notes = vec![];
             let t = std::time::Instant::now();
             let mut p =
-                compose::build_set(&mut it, &cands, &ai, true, 1000 + i as u64, keylock, false, &|_| {}, &say, &mut notes).expect("plan");
+                compose::build_set(&mut it, &cands, &ai, true, 1000 + i as u64, keylock, false, recent.clone(), &|_| {}, &say, &mut notes)
+                    .expect("plan");
             eprintln!("  built in {:.0}s", t.elapsed().as_secs_f64());
             p.notes.extend(notes);
             p
         } else {
-            plan(&it, &cands, &Options { seed: 1000 + i as u64, exclude: vec![], curation: None, keylock, whole: false }).expect("plan")
+            plan(
+                &it,
+                &cands,
+                &Options { seed: 1000 + i as u64, exclude: vec![], curation: None, keylock, whole: false, recent: recent.clone() },
+            )
+            .expect("plan")
         };
+        if remember {
+            recent.insert(0, p.tracks.iter().map(|t| t.id.clone()).collect());
+            recent.truncate(6);
+        }
         out.insert(prompt.clone(), p);
     }
     println!("{}", serde_json::to_string(&out).unwrap());

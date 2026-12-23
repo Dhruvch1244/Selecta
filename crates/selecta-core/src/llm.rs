@@ -419,7 +419,30 @@ fn track_row(i: usize, c: &Candidate) -> String {
     )
 }
 
-pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String {
+/// The last sets as this library's row numbers, for the curator to steer clear
+/// of. Only those that share a good part of their songs with this library.
+fn heard(wide: &[&Candidate], recent: &[Vec<String>]) -> String {
+    let rows: Vec<String> = recent
+        .iter()
+        .filter_map(|set| {
+            let ns: Vec<String> =
+                set.iter().filter_map(|id| wide.iter().position(|c| &c.track.id == id)).map(|n| (n + 1).to_string()).collect();
+            (ns.len() >= 4 && 2 * ns.len() >= set.len()).then(|| ns.join(" > "))
+        })
+        .take(3)
+        .collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Sets this listener just had, newest first (by n): {}.\n\
+         They want a NEW set, not the same one again: open and close with other songs, and don't put the same two songs next to\n\
+         each other again unless nothing else mixes. Good songs may come back, in other places.\n\n",
+        rows.join("; ")
+    )
+}
+
+pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[Vec<String>]) -> String {
     let rows: Vec<String> = wide.iter().enumerate().map(|(i, c)| track_row(i, c)).collect();
     format!(
         "You are a world-class DJ (think the energy and precision of top club and festival DJs) who knows Bollywood, Punjabi,\n\
@@ -450,12 +473,13 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize) -> String 
          phrase in; needs the same BPM and the same key; at most one a set unless the request asks for triple drops). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
          even one not in the set (a tool: e.g. one iconic bassline riding several drum & bass tracks). A layer is an\n\
          event: most songs should play as themselves. Suggest 0-3 layers, only where the voice and the host fit in key and mood.\n\n\
-         Return ONLY JSON:\n\
+         {heard}Return ONLY JSON:\n\
          {{\"title\": \"catchy set name\", \"vibe\": \"one line\",\n\
           \"picks\": [{{\"n\": 12, \"score\": 9, \"role\": \"opener|builder|peak|closer\", \"move\": \"bootleg\"}}],\n\
           \"layers\": [{{\"src\": 40, \"over\": [12, 25], \"part\": \"riff\"}}],\n\
           \"avoid\": [3, 7]}}\n\n\
          My library (n | artist | title | bpm | camelot key | energy 0-1 | vocals% | sung hook | drops at | length | genre | mood | language):\n{rows}",
+        heard = heard(wide, recent),
         prompt = it.prompt,
         genres = if it.genres.is_empty() { "open".to_string() } else { it.genres.keys().cloned().collect::<Vec<_>>().join(",") },
         energy = it.energy,
@@ -621,8 +645,8 @@ pub fn liner_notes(cfg: &AiConfig, plan: &crate::planner::SetPlan) -> Result<Lin
     })
 }
 
-pub fn curate(cfg: &AiConfig, it: &Intent, wide: &[&Candidate], need: usize) -> Result<Curation, String> {
-    let v = ask_json(cfg, &curation_prompt(it, wide, need), Duration::from_secs(300))?;
+pub fn curate(cfg: &AiConfig, it: &Intent, wide: &[&Candidate], need: usize, recent: &[Vec<String>]) -> Result<Curation, String> {
+    let v = ask_json(cfg, &curation_prompt(it, wide, need, recent), Duration::from_secs(300))?;
     Ok(parse_curation(&v, wide))
 }
 
@@ -703,6 +727,20 @@ pub(crate) mod tests {
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         AiConfig { binary: bin.to_string_lossy().into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_curator_hears_what_was_played_last() {
+        let lib: Vec<Candidate> = crate::planner::tests::library();
+        let wide: Vec<&Candidate> = lib.iter().collect();
+        let it = crate::intent::parse("dnb", &[]);
+        let id = |i: usize| lib[i].track.id.clone();
+        let p = curation_prompt(&it, &wide, 10, &[vec![id(3), id(0), id(2), id(1)], vec![id(0)]]);
+        assert!(p.contains("newest first (by n): 4 > 1 > 3 > 2."), "{p}");
+        assert!(!curation_prompt(&it, &wide, 10, &[]).contains("just had"));
+        // Another library's sets say nothing about this one.
+        let other: Vec<String> = (0..9).map(|i| format!("x{i}")).collect();
+        assert!(!curation_prompt(&it, &wide, 10, &[other]).contains("just had"));
     }
 
     #[test]
