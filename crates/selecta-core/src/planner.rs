@@ -1600,6 +1600,13 @@ pub(crate) fn vocal_hook(c: &Candidate) -> Option<(u32, u32)> {
     None
 }
 
+/// Bars of [lo, hi) where the song has no bass and little else: with its voice
+/// muted for another singer, next to nothing is left of it. (Checked on stems:
+/// finds 4 in 5 bars that fall 12 dB without the voice.)
+fn bare(a: &Analysis, lo: u32, hi: u32) -> usize {
+    (lo..hi.min(a.bars)).filter(|b| a.bar_bass.get(*b as usize).is_some_and(|x| *x < 0.2) && e_at(a, *b) < 0.7).count()
+}
+
 /// Bars where a track is a good instrumental bed for someone else's vocal:
 /// drops and energetic sections, else any phrase whose next 16 bars are hot.
 fn beds(a: &Analysis) -> Vec<u32> {
@@ -1679,9 +1686,17 @@ fn place_stem_move(
             for lead in [16u32, 8] {
                 // A sung phrase of the incoming that ends exactly on one of its landings.
                 let Some(land) = landings(a, lead).into_iter().find(|l| vox(w.c, l - lead, *l) >= 0.35) else { continue };
-                let ob = choose_out(p, prev_in, prev_rate, lead);
+                let mut ob = choose_out(p, prev_in, prev_rate, lead);
                 if ob < prev_in + 8 + lead {
                     continue;
+                }
+                // The bed keeps playing: a two-bar stop in it left chopped
+                // vocals over nothing (a third of these moves on a real library).
+                if bare(pa, ob - lead, ob) > 0 {
+                    let first = (prev_in + 8 + lead).max(ob.saturating_sub(24));
+                    let line = phrases(pa, first, (ob + 24).min(pa.bars.saturating_sub(1)));
+                    let full = line.into_iter().filter(|b| *b >= first && bare(pa, b - lead, *b) == 0);
+                    ob = full.min_by(|x, y| near(x).total_cmp(&near(y))).unwrap_or(ob);
                 }
                 let from = ob - lead;
                 let mute = (vox(p.c, from, ob) > 0.12).then_some(from);
@@ -1697,8 +1712,11 @@ fn place_stem_move(
             let land = landings(a, lead).into_iter().find(|l| hook || vox(w.c, l - lead, *l) >= 0.4)?;
             // The bed: a drop, or (hip hop rarely has EDM drops) any energetic
             // section or phrase of the outgoing.
-            let od =
-                beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| near(x).total_cmp(&near(y)))?;
+            let od = beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| {
+                let key = |d: &u32| (bare(pa, *d, d + lead).min(2), near(d));
+                let (x, y) = (key(x), key(y));
+                x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
+            })?;
             Some((land - lead, od + lead, hooked(t(od, lead, od, od + lead, Some(od)))))
         }
         TransitionKind::VocalOut => {
@@ -2244,6 +2262,10 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
             let vc = over.iter().map(|x| vox(p.c, *x, x + 1).min(vox(w.c, inc(*x), inc(*x) + 1))).sum::<f64>() / n;
             q -= 0.4 * vc;
         }
+    }
+    // Nobody sings over an empty bed (nor is it a break: its voice is muted).
+    if matches!(t.kind, K::AcapellaBuild | K::Bootleg) {
+        q -= 0.5 * bare(pa, t.enter_at, moment).min(2) as f64;
     }
     // No dead air waiting for a drop: once the outgoing has gone, the incoming
     // must carry the room. A filter fade that hands over 6 bars before the
@@ -3256,6 +3278,39 @@ mod tests {
                 assert!((got - min).abs() <= 0.12 * min, "{prompt} seed {seed}: {got:.1} min from {} tracks", p.tracks.len());
             }
         }
+    }
+
+    #[test]
+    fn nobody_sings_over_an_empty_bed() {
+        let base = library().remove(0);
+        let song: &[(&str, usize)] =
+            &[("intro", 16), ("build", 16), ("drop", 32), ("break", 16), ("build", 16), ("drop", 32), ("outro", 16)];
+        let (mut x, mut y) = (mapped_on(&base, "x", 128.0, "8A", song), mapped_on(&base, "y", 128.0, "8A", song));
+        for c in [&mut x, &mut y] {
+            c.vocals = Some(vec![0.9; c.analysis.bars as usize]);
+            c.analysis.bar_bass.fill(0.9);
+            c.analysis.bar_energy.fill(0.8);
+        }
+        let it = intent::parse("house party", &[]);
+        let place = |x: &Candidate| {
+            let w = make_works(&it, &[(x, 1.0), (&y, 1.0)], None);
+            let mv = place_move(TransitionKind::AcapellaBuild, &w[0], &w[1], 0, 0, 1.0, &it, &mut Rng::new(1)).unwrap();
+            let q = quality(&mv, &w[0], &w[1], 0, 1.0);
+            (mv, q)
+        };
+        let (mv, full) = place(&x);
+        // The bed stops for two bars in the middle: the move goes elsewhere.
+        let stop = mv.trans.enter_at + 6;
+        for b in stop..stop + 2 {
+            x.analysis.bar_bass[b as usize] = 0.0;
+            x.analysis.bar_energy[b as usize] = 0.3;
+        }
+        let (moved, _) = place(&x);
+        assert_eq!(bare(&x.analysis, moved.trans.enter_at, moved.out_bar), 0, "{:?}", moved.trans);
+        // Nowhere to go: any other move is better.
+        x.analysis.bar_bass.fill(0.0);
+        x.analysis.bar_energy.fill(0.3);
+        assert!(place(&x).1 < full - 0.8);
     }
 
     #[test]

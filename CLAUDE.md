@@ -347,6 +347,9 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **A vocal loop may cover a bar where the host is only its singer:** with that
   voice ducked the room fell 25 dB before a drop (8% of loops). `solo.ts` finds
   such bars on the stems: the host keeps its voice and the loop steps out.
+- **An acapella needs a bed that plays:** the outgoing's own voice is muted under
+  it, so a two-bar stop there left chopped words over nothing (22-34 dB down; 31 of
+  80 such moves). `bare` counts those bars; the move shifts to full ones or loses.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.
