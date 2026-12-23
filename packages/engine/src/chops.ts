@@ -37,7 +37,7 @@ export interface Hit {
   whole?: boolean;
 }
 
-export type ChopStyle = "call" | "bounce" | "build";
+export type ChopStyle = "drums" | "call" | "bounce" | "build";
 
 const HOP = 0.005;
 const BANDS = [300, 800, 2000, 5000];
@@ -89,6 +89,8 @@ export interface Phrase extends Slice {
   beats: number;
   /** Where the voice dips between its words, in beats into the line: the only places it can be cut without breaking a word. */
   words: number[];
+  /** How long the singer goes on from the line's start, to a breath within two bars. */
+  on: number;
 }
 
 /** The dips inside a line: 6 dB under the voice on both sides, 11 dB under its loud parts (a glide from word to word isn't a gap), 0.2 s apart. */
@@ -213,7 +215,16 @@ export function findPhrase(v: Float32Array, sr: number, from: number, to: number
   for (let q = want - Math.round(0.75 * one); q < Math.min(db.length - 8, want + Math.round(1.25 * one)); q++) {
     if (Math.abs(q - want) < off && quiet(q)) [end, off] = [q, Math.abs(q - want)];
   }
-  return { at: Math.max(0, start * HOP - 0.008), beats: Math.round((100 * (end - start)) / one) / 100, score: b.score, words: wordGaps(db, start, end, loud).map((q) => Math.round((100 * q) / one) / 100) };
+  // How far the singer goes on from there: to a breath within two bars, over none longer than a beat.
+  let on = end;
+  let hush = 0;
+  for (let q = end; q < Math.min(i1, start + 8 * one); q++) {
+    hush = (db[q] ?? -100) > loud - 16 ? 0 : hush + 1;
+    if (hush > one) break;
+    if (hush === 8) on = q - 7;
+  }
+  const beats = (q: number) => Math.round((100 * q) / one) / 100;
+  return { at: Math.max(0, start * HOP - 0.008), beats: beats(end - start), score: b.score, words: wordGaps(db, start, end, loud).map(beats), on: beats(on - start) };
 }
 
 /**
@@ -353,7 +364,7 @@ function tighten(r: Rng, w0: number, w1: number): Hit[][] {
  * The chop rhythm for `bars` bars. `seed` makes it this layer's own: its
  * rhythm, its phrase shape and which words answer the hook come from it.
  */
-export function pattern(style: ChopStyle, bars: number, seed = 0): Hit[] {
+export function pattern(style: Exclude<ChopStyle, "drums">, bars: number, seed = 0): Hit[] {
   const r = rng(seed);
   const others = [1, 2, 3].sort(() => r.next() - 0.5);
   const words: [number, number, number] = [0, others[0]!, others[1]!];
@@ -568,6 +579,97 @@ function answered(hits: Hit[], total: number, line: { P: number; phase: number; 
     }
   });
   return out;
+}
+
+// ---------- finger drums ----------
+//
+// How a DJ plays a vocal on the hot cues, measured on one doing it (141 BPM,
+// "Fake ID" into "Gypsy Woman"): the start of the line hammered three
+// sixteenths apart, dry, every hit cutting off the last one, then the line let
+// go to run on; the same two bars again and again, and the voice never away.
+
+/** Quick hits, by feel: how many before the line is let go, and how they are spaced (in steps). */
+const FIGURES = [[1, 1, 1], [1, 1, 2], [2, 1, 1], [1, 2, 1], [2, 2]] as const;
+
+/**
+ * `bars` bars of it, for a line of `P` beats sung `phase` beats into its bar.
+ * `words`: where its other words start; `on`: how long the singer goes on
+ * from the line's start. Eight bars tell one story: the passage as it is sung,
+ * then a play on its words, the line and an answer, and a push into the next
+ * round. A hit is a whole word: cut on the beat whatever was being sung there,
+ * the words were in pieces and nobody could follow the line.
+ */
+export function drumPattern(bars: number, seed: number, P: number, phase = 0, fast = false, words: readonly number[] = [], on = P): Hit[] {
+  const r = rng(seed ^ 0x51ed270b);
+  const total = bars * 4;
+  const least = fast ? 1 : 0.5;
+  const from = phase > 2.5 ? phase - 4 : phase;
+  const edges = [0, ...words.filter((w) => w > 0.2 && w < P - 0.2), P];
+  const out: Hit[] = [];
+  const say = (at: number, off: number, end: number, gain = 1): void => {
+    // Sung as a pickup to the loop's first bar: it comes in on its first word inside it.
+    if (at < 0) {
+      const w = edges.find((e) => e > off && e < P && at - off + e >= 0);
+      if (w !== undefined) say(at - off + w, w, end, gain);
+      else if (P < end - 0.3) say(0, off - at, end, gain);
+      return;
+    }
+    // Over the loop's end, it stops at a word.
+    if (at + end - off > total + 0.05) end = edges.filter((e) => at + e - off <= total + 0.05).at(-1) ?? off;
+    if (end - off < 0.25) return;
+    out.push({ at, len: end - off, src: 0, whole: true, ...(off ? { off } : {}), ...(gain === 1 ? {} : { gain }) });
+  };
+  // The pads: the line's first word (or two, if it is a short one), and its last.
+  const first = edges.find((e) => e >= least * 0.8) ?? P;
+  const lastAt = edges.filter((e) => P - e >= least * 0.8).at(-1) ?? 0;
+  const step = Math.max(least, Math.ceil(first * 4 - 0.4) / 4);
+  /** The line from `at`, over and over until `end`; what is left takes its last word. */
+  const fill = (at: number, end: number) => {
+    const slot = Math.max(1, Math.ceil(P - 0.3));
+    let x = at;
+    for (; x + P <= end + 0.3; x += slot) say(x, 0, P);
+    const tail = P - lastAt;
+    if (lastAt > 0) for (const t = Math.max(least, Math.ceil(tail * 2 - 0.2) / 2); x + tail <= end + 0.1; x += t) say(x, lastAt, P, 0.92);
+  };
+  /** A figure on the first word, then the line let go, all within two bars. */
+  const play = (at: number, figure: readonly number[]) => {
+    let x = 0;
+    // (No room for quick hits when the line is one long breath: it is said, and said again.)
+    if (step <= 1.5) for (const k of figure) {
+      if (x + k * step + Math.min(P, 4) > 8) break;
+      // A longer wait takes more of the line: the words fill it, not a hole.
+      say(at + x, 0, edges.filter((e) => e <= k * step + 0.1).at(-1) || first, x ? 0.94 : 1);
+      x += k * step;
+    }
+    // Let go on a beat, so the line sits where the drums expect it.
+    fill(at + Math.ceil(x - 1e-6), at + 8);
+  };
+  const [one, two] = [FIGURES[Math.floor(r.next() * FIGURES.length)]!, FIGURES[Math.floor(r.next() * FIGURES.length)]!];
+  for (let c = 0; from + 8 * c < total; c++) {
+    const at = from + 8 * c;
+    if (c % 4 === 0) {
+      say(at, 0, on);
+      if (8 - Math.ceil(on) >= P - 0.3) fill(at + Math.ceil(on - 0.1), at + 8);
+    } else if (c % 4 === 1) play(at, one);
+    else if (c % 4 === 2) {
+      fill(at, at + (P <= 2.2 ? 4 : Math.ceil(P)));
+      const x = P <= 2.2 ? 4 : Math.ceil(P);
+      if (8 - x >= P - 0.3) play8(at + x, 8 - x);
+    } else {
+      play(at, two);
+    }
+  }
+  function play8(at: number, room: number) {
+    // The answer: its first word twice, then the line if there is room for it.
+    let x = 0;
+    if (step <= 1.5 && 2 * step + P <= room + 0.3) for (; x < 2 * step; x += step) say(at + x, 0, first, 0.94);
+    fill(at + Math.ceil(x - 1e-6), at + room);
+  }
+  const s = out.sort((a, b) => a.at - b.at);
+  // One voice: a hit ends the last one; past the end of the loop there is nothing.
+  return s
+    .map((x, i) => ({ ...x, len: Math.min(x.len, (s[i + 1]?.at ?? total) - x.at, total - x.at) }))
+    .filter((x) => x.len > 0.1);
 }
 
 /** Into a drop with the line: said and answered, then its opening tighter and tighter, the last half beat empty. */
