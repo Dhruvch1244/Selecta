@@ -183,8 +183,8 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
     );
     add("pull-up keeps its line (s off)", err, fired && err < 1e-6, "< 1 µs, rewind fired");
   }
-  // Builds thin a song out but never empty it: a roll holds its level into
-  // the drop, and a bass cut leaves something of a song that is all sub.
+  // Builds thin a song out but never empty it: a roll and a sweep hold their level
+  // into the drop, and a bass cut leaves something of a song that is all sub.
   {
     const quietest = async (id: string, beats: number, high: number) => {
       const ctx = new OfflineAudioContext(2, 8 * SR, SR);
@@ -208,8 +208,13 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       for (let t = 2.05; t < 2 + beats * 0.5 - 0.25; t += 0.1) low = Math.min(low, level(t, 0.2) - before);
       return fired ? low : -Infinity;
     };
-    const [roll, cut] = [await quietest("roll_build:2", 8, 0.08), await quietest("bass_cut:2", 2, 0.01)];
-    add("a roll and a bass cut keep the room, quietest moment (dB)", Math.min(roll, cut), roll > -10 && cut > -11 && cut < -6, `roll > -10, cut -6..-11; got ${roll.toFixed(1)} / ${cut.toFixed(1)}`);
+    const [roll, cut, sweep] = [await quietest("roll_build:2", 8, 0.08), await quietest("bass_cut:2", 2, 0.01), await quietest("hp_sweep:2", 8, 0.3)];
+    add(
+      "a roll, a sweep and a bass cut keep the room, quietest moment (dB)",
+      Math.min(roll, cut, sweep),
+      roll > -10 && sweep > -10 && cut > -11 && cut < -6,
+      `roll and sweep > -10, cut -6..-11; got ${roll.toFixed(1)} / ${sweep.toFixed(1)} / ${cut.toFixed(1)}`,
+    );
   }
   // A switch-up (120 to 149 BPM over 8 bars): every beat of the ride is heard
   // where the curve says, and the last one meets the old grid's downbeat.

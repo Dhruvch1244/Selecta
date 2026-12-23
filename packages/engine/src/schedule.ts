@@ -399,11 +399,13 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       // from under water, its bass held back until its drop.
       const L = tEnd - tEnter;
       m("in", "fader", tEnter, 0);
-      m("in", "fader", tEnter, 1, tEnter + L * 0.5);
+      // Up within a quarter and open by three: when the breakdown stops for
+      // a beat, the incoming has to be there to hear.
+      m("in", "fader", tEnter, 1, tEnter + L * 0.25);
       m("in", "low", tEnter, -12);
       m("in", "low", tEnd, 0);
       m("in", "lp", tEnter, LP_CLOSED);
-      m("in", "lp", tEnter, 22000, tEnd);
+      m("in", "lp", tEnter, 22000, tEnter + L * 0.75);
       m("out", "hp", tEnter + L * 0.5, 10);
       m("out", "hp", tEnter + L * 0.5, HP_OPEN, tEnd);
       m("out", "fader", tEnd - beatSec, 1);
