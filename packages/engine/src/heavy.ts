@@ -83,7 +83,7 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   // Where in its bar the line was sung (`from` is a downbeat), in beats of `u`.
   const phase = (u: number) => ((((line!.at + 0.008 - from) / u) % 4) + 4) % 4;
   // (A word on its own is let run too: whatever the singer sang after it.)
-  if (style === "drums") hits = useLine ? drumPattern(bars, seed, line.beats, phase(beat), beat < 0.4, line.words) : drumPattern(bars, seed, 3.5, (((hook![0]!.at + 0.008 - from) / beat) % 4 + 4) % 4, beat < 0.4);
+  if (style === "drums") hits = useLine ? drumPattern(bars, seed, line.beats, phase(beat), beat < 0.4, line.words, line.on) : drumPattern(bars, seed, 3.5, (((hook![0]!.at + 0.008 - from) / beat) % 4 + 4) % 4, beat < 0.4);
   else if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4, line.words);
   else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb))), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
