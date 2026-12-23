@@ -331,7 +331,13 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             let layers: Vec<&str> = match roll {
                 Some(r) if chaos >= 0.75 => vec![riser, r],
                 Some(r) => vec![r],
-                None if chaos >= CALM => vec![riser, sweep],
+                // Not the same build into every drop: a riser over the sweep half
+                // the time, else either alone, the riser over a bass cut.
+                None if chaos >= CALM => match rng.next_f64() {
+                    x if x < 0.5 => vec![riser, sweep],
+                    x if x < 0.75 => vec![sweep],
+                    _ => vec![riser, "bass_cut:2"],
+                },
                 None => vec![sweep],
             };
             let span = layers.iter().filter_map(|id| def(id)).map(|x| x.beats / 4.0).fold(0.0, f64::max);
