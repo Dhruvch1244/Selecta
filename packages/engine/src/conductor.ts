@@ -404,8 +404,9 @@ export class Conductor {
     const beat = srcBeat / l.beatRatio; // a host beat, in source seconds
     // Each layer its own rhythm: seeded by where it plays and what it chops.
     const seed = seedOf(host.id, l.id, l.fromBar, l.srcBar);
-    // Finger-drummed, as DJs play one; now and then the line is called and answered instead.
-    const style: ChopStyle = seed % 5 ? "drums" : "call";
+    // On a drop, the voice as it was sung. Else mostly whole bars going round;
+    // now and then finger-drummed all through, or called and answered.
+    const style: ChopStyle = l.sung ? "sung" : seed % 5 < 3 ? "bars" : seed % 5 === 3 ? "drums" : "call";
     const chop = vocal ? await chopBuffer(this.engine.ctx, shifted, a, a + len, beat, style, CHOP_BARS, seed) : null;
     if (chop) console.info(`layer vocal: ${l.title} over ${host.title}: ${chop.kind} (${style})`);
     // A riff is flipped like a bootleg most of the time (cuts, stabs,

@@ -911,7 +911,8 @@ async fn autoplay_config() -> Res<Option<(String, f64, bool, bool, [String; 2])>
         let min = std::env::var("SELECTA_AUTOPLAY_MIN").ok().and_then(|m| m.parse().ok()).unwrap_or(5.0);
         // SELECTA_AUTOPLAY_AI=1: the AI builds the set (uses the user's Claude quota).
         // SELECTA_AUTOPLAY_RECORD=1: record it (WAV + tracklist in Music/Selecta Recordings).
-        // SELECTA_AUTOPLAY_FROM=switch_up: start at the song before the set's first such move.
+        // SELECTA_AUTOPLAY_FROM=switch_up: start at the song before the set's first such move
+        // (sung: at the first song a voice lands on, as it was sung).
         // SELECTA_AUTOPLAY_DO="dropNow@20 steer:0.2@40": press a live control so many seconds in.
         let extra = ["SELECTA_AUTOPLAY_FROM", "SELECTA_AUTOPLAY_DO"].map(|k| std::env::var(k).unwrap_or_default());
         (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some(), std::env::var_os("SELECTA_AUTOPLAY_RECORD").is_some(), extra)

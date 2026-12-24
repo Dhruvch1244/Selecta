@@ -92,7 +92,8 @@ async function runAutoplayIfAsked() {
   if (prompt.startsWith("set:")) await useSet.getState().open(prompt.slice(4));
   else await useSet.getState().build(prompt, withAi ? {} : { noAi: true });
   const whole = useSet.getState().plan;
-  const start = whole && from ? whole.tracks.findIndex((t) => t.trans.kind === from) - 1 : 0;
+  // ("sung": at the first song with a voice landing on its drop.)
+  const start = !whole || !from ? 0 : from === "sung" ? whole.tracks.findIndex((t) => t.layers?.some((l) => l.sung)) : whole.tracks.findIndex((t) => t.trans.kind === from) - 1;
   if (whole && start > 0) useSet.setState({ plan: { ...whole, tracks: whole.tracks.slice(start) } });
   const plan = useSet.getState().plan;
   if (!plan) return void invoke("self_test_report", { lines: [], ok: false });
@@ -108,7 +109,7 @@ async function runAutoplayIfAsked() {
   log(`title: ${plan.title} | vibe: ${plan.intent.vibe ?? ""}`);
   plan.tracks.forEach((t, i) => log(`plan ${i}: ${t.trans.kind}${t.trans.loopFrom != null ? " (hook loop)" : ""} ${t.artist} - ${t.title} rate ${t.rate.toFixed(3)}${t.ramp ? ` ride ->${t.ramp.rate.toFixed(3)} bars ${t.ramp.fromBar}-${t.ramp.toBar}` : ""}${t.trans.air ? ` air ${t.trans.air}` : ""} keyShift ${t.keyShift} in ${t.inBar}`));
   plan.tracks.forEach((t, i) =>
-    t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
+    t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part}${l.sung ? " as sung" : ""} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
   );
   plan.notes.forEach((n) => log(`note: ${n}`));
   for (const [, name, value, at] of presses.matchAll(/(\w+)(?::([\d.]+))?@([\d.]+)/g)) {
