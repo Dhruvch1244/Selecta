@@ -56,7 +56,7 @@ pactl unload-module $MOD   # always
 
 `SELECTA_AUTOPLAY` rescans, plans by rules (no AI quota), plays, logs every
 conductor event and exits. `SELECTA_AUTOPLAY_FROM=switch_up` starts at the song
-before the set's first such move, and `SELECTA_AUTOPLAY_DO="dropNow@20
+before the set's first such move (`sung`: at the first voice on a drop), and `SELECTA_AUTOPLAY_DO="dropNow@20
 steer:0.2@40"` presses the live controls so many seconds in. Check the recording for dropouts, clicks and
 silences, and check that the logged transitions are what the prompt asked for.
 
