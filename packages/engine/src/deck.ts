@@ -7,6 +7,7 @@ import { type BaseLine, type GridSpec, barOfPos, beatAtBar, gridOf, nextGrid, po
 import { type MeterState, newMeter, stepMeter } from "./meter";
 import { type Waveform, waveformOf } from "./waveform";
 import { loopBuffer } from "./loop";
+import { type PartGains, switchPart } from "./stems";
 import type { Move, Target } from "./schedule";
 
 export type DeckId = "A" | "B";
@@ -75,6 +76,8 @@ export class Deck {
    * instrumental and `drums` has nothing to do. `music` and `drums` feed `inst`.
    */
   private readonly stem: Record<Stem, GainNode>;
+  /** The last press of a stem button, and the gains it is on its way to. */
+  private switched: { at: number; gains: PartGains } | null = null;
   /**
    * The isolation lift: the vocal stem's gain is `lift` when the
    * instrumental is muted and 1 when it plays, following the instrumental's
@@ -274,6 +277,7 @@ export class Deck {
   }
 
   load(track: LoadedTrack): void {
+    this.switched = null;
     this.stop();
     this.src = null;
     if (track.buffer.numberOfChannels === 1) {
@@ -416,6 +420,20 @@ export class Deck {
   /** Stem level 0..1 (a kill is 0). */
   setStem(stem: Stem, v: number): void {
     for (const p of this.stemParams(stem)) p.setTargetAtTime(v, this.ctx.currentTime, 0.008);
+  }
+  /** The music or the drums on or off by hand; the other one stays as it is. */
+  setPart(part: "music" | "drums", on: boolean): void {
+    if (!this.hasDrums) return part === "music" ? this.setStem("inst", on ? 1 : 0) : undefined;
+    // (Two buttons pressed at once: the gains haven't moved yet for the second.)
+    const now = this.ctx.currentTime;
+    const was = this.switched && now - this.switched.at < 0.1 ? this.switched.gains : { inst: this.stemLevel("inst"), music: this.stemLevel("music"), drums: this.stemLevel("drums") };
+    const g = switchPart(was, part, on);
+    this.switched = { at: now, gains: g };
+    for (const s of ["inst", "music", "drums"] as const) this.setStem(s, g[s]);
+  }
+  /** Whether the music or the drums can be heard, a set's own moves included. */
+  hearsPart(part: "music" | "drums"): boolean {
+    return this.stemLevel("inst") * this.stemLevel(part) > 0.5;
   }
   /** A stem's gain, plus the isolation probe that mirrors the instrumental (see `voxIso`). */
   private stemParams(stem: Stem): AudioParam[] {

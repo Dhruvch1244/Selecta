@@ -291,7 +291,7 @@ function HotCues({ id, deck, color, cues, setMine, locked }: { id: AnyDeckId; de
 
 const STEMS = [
   ["vox", "Vocal", "Vocals"],
-  ["inst", "Music", "Everything but the vocals"],
+  ["music", "Music", "Music"],
   ["drums", "Drums", "Drums"],
 ] as const;
 
@@ -300,11 +300,11 @@ const STEMS = [
  * so they also light up and go out when a set's mashups and drum swaps move them.
  */
 function Moves({ deck, color, enabled }: { deck: Deck; color: string; enabled: boolean }) {
-  const [st, setSt] = React.useState({ has: false, drumsToo: false, vox: true, inst: true, drums: true });
+  const [st, setSt] = React.useState({ has: false, drumsToo: false, vox: true, music: true, drums: true });
   React.useEffect(
     () =>
       onFrame(() => {
-        const n = { has: deck.hasStems, drumsToo: deck.hasDrums, vox: deck.stemLevel("vox") > 0.5, inst: deck.stemLevel("inst") > 0.5, drums: deck.stemLevel("drums") > 0.5 };
+        const n = { has: deck.hasStems, drumsToo: deck.hasDrums, vox: deck.stemLevel("vox") > 0.5, music: deck.hearsPart("music"), drums: deck.hearsPart("drums") };
         setSt((p) => ((Object.keys(n) as (keyof typeof n)[]).every((k) => p[k] === n[k]) ? p : n));
       }),
     [deck],
@@ -335,7 +335,7 @@ function Moves({ deck, color, enabled }: { deck: Deck; color: string; enabled: b
             type="button"
             aria-pressed={on}
             disabled={!has}
-            onClick={() => deck.setStem(stem, on ? 0 : 1)}
+            onClick={() => (stem === "vox" ? deck.setStem(stem, on ? 0 : 1) : deck.setPart(stem, !on))}
             className={cn(key, "truncate")}
             style={has && on ? { borderColor: color, color } : has ? { opacity: 0.55, textDecoration: "line-through" } : undefined}
             {...hintProps({ label: `${name} of deck ${deck.id}`, value: !has ? "Not separated yet (Settings → Stems)" : on ? "Click to mute" : "Muted: click to bring it back" })}
