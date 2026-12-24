@@ -18,6 +18,25 @@
 // by even a few samples leaves the vocal in the "instrumental", so the stem is
 // aligned to the original first, by cross-correlation on a loud passage.
 
+/** Gains of the instrumental and of its two parts, which feed it. */
+export interface PartGains {
+  inst: number;
+  music: number;
+  drums: number;
+}
+
+/**
+ * The gains after switching the music or the drums on or off by hand, leaving
+ * the other as it is heard now. (The Music button used to mute `inst`, which
+ * takes the drums with it: drums alone was silence.) With both off, `inst` is
+ * off too: that is what lifts a voice left on its own.
+ */
+export function switchPart(now: PartGains, part: "music" | "drums", on: boolean): PartGains {
+  const heard = (p: "music" | "drums") => p === part ? on : now.inst * now[p] > 0.5;
+  const [music, drums] = [heard("music"), heard("drums")];
+  return { inst: music || drums ? 1 : 0, music: music ? 1 : 0, drums: drums ? 1 : 0 };
+}
+
 /** Lag (in samples) to shift `voc` by so it lines up with `full`: voc[i - lag] ~ part of full[i]. */
 export function alignLag(full: Float32Array, voc: Float32Array, maxLag = 4096): number {
   const n = Math.min(full.length, voc.length);

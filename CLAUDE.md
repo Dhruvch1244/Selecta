@@ -355,6 +355,8 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   music + drums, so every older move works; `music`/`drums` are its parts.
   Tracks separated before drums were kept are re-separated in the background;
   a `drum_swap` on a deck without drums plays as a `bassswap`.
+- **`inst` carries the drums:** the Music button muted it, so drums alone was silence. Hands
+  switch `setPart`, which keeps the other part as it is heard; only a set's moves use `inst`.
 - **The stem worker must die with the app, and measure its GPU:** an app
   killed by `timeout` never closed the worker's stdin, and orphaned workers
   held the GPU at 100% for minutes (it now watches `getppid()`). A laptop GTX

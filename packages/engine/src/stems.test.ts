@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignLag, buildStemChannels } from "./stems";
+import { alignLag, buildStemChannels, switchPart } from "./stems";
 
 /** Deterministic noise-ish "vocal" and "beat" (no Math.random: repeatable). */
 function sig(n: number, seed: number, f: number): Float32Array {
@@ -62,5 +62,20 @@ describe("stem alignment", () => {
     }
     expect(resid).toBeLessThan(1e-6); // full mix untouched
     expect(leak).toBeLessThan(1e-6); // the music is the bass alone: no vocal, no kick
+  });
+});
+
+describe("the Music and Drums buttons", () => {
+  const all = { inst: 1, music: 1, drums: 1 };
+  it("leave the other part playing: drums alone, music alone", () => {
+    expect(switchPart(all, "music", false)).toEqual({ inst: 1, music: 0, drums: 1 });
+    expect(switchPart(all, "drums", false)).toEqual({ inst: 1, music: 1, drums: 0 });
+  });
+  it("both off is the whole instrumental off, and each comes back on its own", () => {
+    const none = switchPart(switchPart(all, "music", false), "drums", false);
+    expect(none.inst).toBe(0);
+    expect(switchPart(none, "drums", true)).toEqual({ inst: 1, music: 0, drums: 1 });
+    // A set's acapella mutes `inst` alone: the drums button still brings back the drums only.
+    expect(switchPart({ inst: 0, music: 1, drums: 1 }, "drums", true)).toEqual({ inst: 1, music: 0, drums: 1 });
   });
 });
