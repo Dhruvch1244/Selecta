@@ -564,9 +564,11 @@ pub struct Options {
 
 /// The tracks worth showing a curator: anything with some genre fit, plus
 /// anything the rules couldn't classify at all (the AI may know it), best first.
+/// One row per song: a quarter of the rows were second copies, and a pick spent
+/// on one was a song short in the set.
 pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], exclude: &[String], max: usize) -> Vec<&'a Candidate> {
-    let mut v: Vec<(&Candidate, f64)> = library
-        .iter()
+    let mut v: Vec<(&Candidate, f64)> = dedupe(library)
+        .into_iter()
         .filter(|c| !exclude.contains(&c.track.id))
         .map(|c| (c, fit(c, intent)))
         .filter(|(c, f)| *f >= 0.1 || c.genres.is_empty())
@@ -2592,15 +2594,17 @@ fn script(
         // the one semitone a full song may be shifted) they're better traded,
         // where only one is ever heard. Half a DnB set's double drops clashed.
         // Blends are the same two leads for 8 to 32 bars.
-        if confident && (ks.abs() > 1 || ksc < 0.5) {
+        // An unsure key is still the best guess there is: if that clashes, half the caution.
+        if ks.abs() > 1 || ksc < 0.5 {
             for (k, x) in weights.iter_mut() {
-                *x *= match k {
+                let m: f64 = match k {
                     TransitionKind::DoubleDrop | TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter => 0.3,
                     // (A roll-in has both leads up for four bars.)
                     TransitionKind::RollIn => 0.6,
                     TransitionKind::Trade | TransitionKind::DrumSwap => 1.5,
                     _ => 1.0,
                 };
+                *x *= if confident { m } else { m.sqrt() };
             }
         }
         // Drops in keys that fit are better heard together than traded.
@@ -3504,6 +3508,8 @@ pub(crate) mod tests {
         assert_eq!(dedupe(&lib).len(), 3);
         lib[1].track.artist = format!("{}, Someone", lib[0].track.artist);
         assert_eq!(dedupe(&lib).len(), 2, "shared artist + same title = duplicate");
+        // The AI is shown each song once.
+        assert_eq!(shortlist(&intent::parse("a good set", &[]), &lib, &[], 220).len(), 2);
     }
 
     #[test]

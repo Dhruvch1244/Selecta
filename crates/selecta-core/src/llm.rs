@@ -437,7 +437,8 @@ fn heard(wide: &[&Candidate], recent: &[Vec<String>]) -> String {
     format!(
         "Sets this listener just had, newest first (by n): {}.\n\
          They want a NEW set, not the same one again: open and close with other songs, and don't put the same two songs next to\n\
-         each other again unless nothing else mixes. Good songs may come back, in other places.\n\n",
+         each other again unless nothing else mixes. Good songs may come back, in other places, but bring in songs these sets\n\
+         didn't play wherever they suit the request just as well.\n\n",
         rows.join("; ")
     )
 }
@@ -468,7 +469,7 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
          - any tempo: echo_out, slam, backspin, tape_stop, rewind, loop_roll (use the turntable ones sparingly).\n\
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\
-         part \"vocal\" (its sung hook, needs a 'hook') or \"riff\" (its drop's bassline/lead, the host's bass is swapped out;\n\
+         part \"vocal\" (its sung hook, needs a 'hook'; over an instrumental drop it is played as it was sung) or \"riff\" (its drop's bassline/lead, the host's bass is swapped out;\n\
          needs close BPM and key) or \"drop\" (a triple drop: over a double_drop pick, a third track's lead joins a\n\
          phrase in; needs the same BPM and the same key; at most one a set unless the request asks for triple drops). The source can be an earlier pick (a callback), the next pick (a tease) or ANY library track,\n\
          even one not in the set (a tool: e.g. one iconic bassline riding several drum & bass tracks). A layer is an\n\
