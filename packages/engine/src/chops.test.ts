@@ -104,7 +104,7 @@ describe("vocal chops", () => {
     const level = (o: Float32Array, a: number, b: number) => Math.sqrt(o.subarray(beat(a), beat(b)).reduce((s, x) => s + x * x, 0) / (beat(b) - beat(a)));
     // No hole up to the next word, each echo quieter than the last.
     const steps = [0.5, 1, 1.5, 2, 2.5].map((b) => level(wet, b, b + 0.5));
-    expect(steps[0]! / level(dry, 0, 0.5)).toBeGreaterThan(0.3);
+    expect(steps[0]! / level(dry, 0, 0.5)).toBeGreaterThan(0.2);
     for (let i = 1; i < steps.length; i++) {
       expect(steps[i]!).toBeLessThan(0.8 * steps[i - 1]!);
       expect(steps[i]!).toBeGreaterThan(0.4 * steps[i - 1]!);

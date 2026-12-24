@@ -30,6 +30,9 @@ const VOCAL_LUFS = TARGET_LUFS - 1;
 /** Top-band lift on a layered vocal, so its words cut through the host. */
 const VOCAL_PRESENCE_DB = 3;
 
+/** How much of a vocal loop's last beat goes round once it has ended: a way out, not an echo. */
+const LOOP_ECHO = 0.35;
+
 const LOOKAHEAD = 1.2; // seconds: enough to schedule a transition sample-accurately
 const TICK_MS = 40;
 
@@ -478,7 +481,7 @@ export class Conductor {
     d.automate(moves);
     d.playLoop(t0, audio.a, audio.len, t1);
     // (Not where the host sings on alone, or the loop has stepped out already.)
-    if (vocal && !solos.some(([, b]) => b >= t1 - 0.05)) d.echo(t1 - hostBeat, t1, echoStep(hostBeat));
+    if (vocal && !solos.some(([, b]) => b >= t1 - 0.05)) d.echo(t1 - hostBeat, t1, echoStep(hostBeat), LOOP_ECHO);
     // The host makes room: its bass for a riff, its vocal for a vocal.
     // Its mids dip into a pocket for the vocal, and its own singer ducks.
     const pocket: Parameters<Deck["automate"]>[0] = [

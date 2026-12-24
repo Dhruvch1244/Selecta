@@ -305,6 +305,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **Echo adds up:** throws, a tail on every loop and echo outs together were
   "too much". Riff loops end dry, a vocal echoes out its last beat only, `finish` keeps a ringing effect to one song in
   four, and the deck echo's feedback is 0.42.
+- **A separated voice brings its room along:** on 31 real loops a word took 0.34 s to fall
+  25 dB (over 0.8 s in a fifth), and every cut repeated it: "too much echo" with none of ours
+  in it. `dry.ts` makes a loop's voice fall faster (0.12 s, words within 0.4 dB); songs and
+  acapellas keep theirs. The host's singer is muted under a loop, not ducked: at a fifth it was
+  a ghost between the words. Demucs at a higher overlap or two shifts separated no better
+  (9.0 dB SDR each on known mixes).
 - **Dry chops fall off the beat:** cut dry, with whole bars empty, vocal loops were
   heard as stopping and starting. `ringOn` fills each gap with the last beat of the
   word, every half beat (a whole one under 0.4 s), quieter and darker, and stops at

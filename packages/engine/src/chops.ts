@@ -414,7 +414,7 @@ export function renderChops(src: ChannelBuffer, slices: readonly Slice[], hits: 
 export const echoStep = (beat: number): number => (beat < 0.4 ? beat : beat / 2);
 
 /** First echo, and each one against the one before: gone after ~2.5 beats, or up to a bar when the gap is that long. */
-const ECHO = 0.45;
+const ECHO = 0.3;
 const ECHO_BACK = [0.62, 0.76] as const;
 
 /**
