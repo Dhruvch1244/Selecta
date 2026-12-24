@@ -305,6 +305,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **Echo adds up:** throws, a tail on every loop and echo outs together were
   "too much". Riff loops end dry, a vocal echoes out its last beat only, `finish` keeps a ringing effect to one song in
   four, and the deck echo's feedback is 0.42.
+- **Voices land on drops, loops go round in whole bars** (what the user asked for): a voice over a
+  drop nobody sings on is `sung`: eight bars as recorded, once. Other loops are mostly
+  `barPattern`: 1, 2 or 4 bars that stop between two words, six bars of it, then two played by
+  hand; `longestHole` sends a loop with over three empty beats back to `drumPattern`. Builds
+  loop whole bars and tighten in the last two only. Favouring drops in the *score* as well as
+  in the window pushed out the triple drops: most of the bonus comes off again.
 - **A separated voice brings its room along:** on 31 real loops a word took 0.34 s to fall
   25 dB (over 0.8 s in a fifth), and every cut repeated it: "too much echo" with none of ours
   in it. `dry.ts` makes a loop's voice fall faster (0.12 s, words within 0.4 dB); songs and

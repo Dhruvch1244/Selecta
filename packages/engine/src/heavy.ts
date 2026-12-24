@@ -3,7 +3,7 @@
 // through `offload.ts`) so that preparing the next track never stalls the
 // decks' animation, and are unit-tested here without one.
 
-import { type ChopStyle, drumPattern, echoStep, findHook, findPhrase, type Hit, lineBuild, linePattern, pattern, renderChops, ringOn } from "./chops";
+import { barPattern, type ChopStyle, drumPattern, echoStep, findHook, findPhrase, type Hit, lineBuild, linePattern, longestHole, pattern, renderChops, ringOn, sungPattern } from "./chops";
 import { dryVoice } from "./dry";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
@@ -66,6 +66,13 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   // The song's own room and delay come off first: every cut would repeat them.
   const [l, r] = dryVoice(channels[2]!, channels[3]!, sampleRate);
   const mono = l.map((x, i) => 0.5 * (x + r[i]!));
+  const src = { ...source([channels[0]!, channels[1]!, l, r, ...channels.slice(4)], sampleRate), length: l.length };
+  // On a drop it is the singer, not a sample: the passage as it was sung.
+  if (style === "sung") {
+    const out = renderChops(src, [{ at: from, score: 1 }], sungPattern(bars, Math.max(4, Math.round((to - from) / beat))), beat, bars);
+    const level = measureLoudness(source(out.slice(2, 4), sampleRate));
+    return level.lufs > -45 ? { channels: out, ...level, kind: "as sung" } : null;
+  }
   const hook = findHook(mono, sampleRate, from, to, beat);
   // The song's own line ("go back", "push the tempo") whenever one clearly
   // repeats: words people can sing along to. Chops of the hook word are for
@@ -73,7 +80,6 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const line = findPhrase(mono, sampleRate, from, to, beat);
   const useLine = line !== null;
   if (!hook && !useLine) return null;
-  const src = { ...source([channels[0]!, channels[1]!, l, r, ...channels.slice(4)], sampleRate), length: l.length };
   const slices = useLine ? [line, ...(hook ?? [])] : hook!;
   // Fast tempos are phrased half-time (DnB vocals ride two beats as one):
   // word chops and builds count in double beats there. At 175 BPM a 1/2-beat
@@ -85,13 +91,22 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   // Where in its bar the line was sung (`from` is a downbeat), in beats of `u`.
   const phase = (u: number) => ((((line!.at + 0.008 - from) / u) % 4) + 4) % 4;
   // (A word on its own is let run too: whatever the singer sang after it.)
-  if (style === "drums") hits = useLine ? drumPattern(bars, seed, line.beats, phase(beat), beat < 0.4, line.words, line.on) : drumPattern(bars, seed, 3.5, (((hook![0]!.at + 0.008 - from) / beat) % 4 + 4) % 4, beat < 0.4);
+  /** `n` bars of whole-bar loops, a beat being `u` seconds. */
+  const loops = (n: number, u: number) => {
+    const k = beat / u;
+    return line && barPattern(n, seed, { P: line.beats * k, phase: phase(u), words: line.words.map((w) => w * k), gaps: line.gaps.map((w) => w * k), on: line.on * k, room: line.room * k }, u < 0.4);
+  };
+  // (A singer who rests in the middle of it leaves the loop empty: over three beats, it is played by hand.)
+  const tried = style === "bars" ? loops(bars, beat) : null;
+  const round = tried && longestHole(renderChops(src, slices, tried, beat, bars)[2]!, sampleRate) <= 3 * beat ? tried : null;
+  if (round) hits = round;
+  else if (style === "drums" || style === "bars") hits = useLine ? drumPattern(bars, seed, line.beats, phase(beat), beat < 0.4, line.words, line.on) : drumPattern(bars, seed, 3.5, (((hook![0]!.at + 0.008 - from) / beat) % 4 + 4) % 4, beat < 0.4);
   else if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4, line.words);
-  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb))), cb];
+  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb)), (n) => loops(n, cb)), cb];
   else [hits, unit] = [pattern(style, cbars, seed), cb];
   const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
   // Between the words, and on to the next one, they echo on the beat. (Not in
   // a build: its last half beat is empty for the drop.)
   if (style === "call" || style === "bounce") ringOn(out, sampleRate, hits, unit, echoStep(beat));
-  return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
+  return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: round ? `whole bars, ${phase(beat).toFixed(2)} beats in` : useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
 }

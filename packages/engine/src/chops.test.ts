@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drumPattern, echoStep, findHook, findPhrase, lineBuild, linePattern, pattern, renderChops, ringOn, type Slice } from "./chops";
+import { barPattern, drumPattern, echoStep, findHook, findPhrase, lineBuild, linePattern, longestHole, pattern, renderChops, ringOn, type Slice, sungPattern } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -272,5 +272,56 @@ describe("vocal chops", () => {
     let z = 0;
     for (let i = 1; i < seg.length; i++) if (seg[i - 1]! < 0 !== seg[i]! < 0) z++;
     expect(z / 2 / (seg.length / SR)).toBeCloseTo(660, -1);
+  });
+});
+
+describe("whole bars", () => {
+  const line = { P: 3, phase: 0.5, words: [1.1, 2], on: 7, gaps: [1.1, 2, 3, 5.2, 7, 11.1, 14.9], room: 30 };
+  const from = (x: { phase: number }) => (x.phase > 2.5 ? x.phase - 4 : x.phase);
+
+  it("goes round on the bar line for six bars, then the last two are played", () => {
+    const lengths = new Set<number>();
+    for (let seed = 0; seed < 40; seed++) {
+      for (const l of [line, { ...line, phase: 3.7 }]) {
+        const hits = barPattern(8, seed, l)!;
+        const body = hits.filter((x) => x.at < 24 - 0.5 && !x.off);
+        const gap = body.length > 1 ? body[1]!.at - body[0]!.at : 16;
+        lengths.add(gap / 4);
+        // Every round starts a whole number of bars from the last, where it was sung.
+        for (const x of body) expect((((x.at - from(l)) % 4) + 4) % 4).toBeCloseTo(0, 6);
+        expect([1, 2, 4]).toContain(Math.round(1e6 * (gap / 4)) / 1e6);
+        // It stops between two words, or where the next round cuts it off.
+        for (const x of body) if (x.whole) expect(l.gaps.some((g) => Math.abs(g - x.len) < 0.01) || x.len === l.P).toBe(true);
+        expect(hits[0]!.at).toBeLessThan(1.1);
+        expect(hits.some((x) => x.at >= 24)).toBe(true);
+        hits.forEach((x, i) => expect(x.at + x.len).toBeLessThanOrEqual((hits[i + 1]?.at ?? 32) + 1e-6));
+      }
+    }
+    expect(lengths.size).toBeGreaterThan(1);
+  });
+
+  it("is refused when the singing leaves most of the loop empty", () => {
+    expect(barPattern(8, 1, { P: 1, phase: 0, words: [], on: 1, gaps: [1], room: 30 })).toBeNull();
+    // At 175 BPM a one-bar loop is over in 1.4 s: two bars at least.
+    const fast = barPattern(8, 1, line, true)!;
+    expect(fast[1]!.at - fast[0]!.at).toBeGreaterThan(7.9);
+  });
+
+  it("builds loop whole bars and tighten in the last two", () => {
+    const b = lineBuild(8, 3, 3, 0.5, [1.1, 2], (n) => barPattern(n, 3, line));
+    expect(b.filter((x) => x.at < 23 && x.len < 1)).toHaveLength(0);
+    expect(b.filter((x) => x.at >= 24).length).toBeGreaterThan(8);
+    expect(Math.max(...b.map((x) => x.at + x.len))).toBeLessThanOrEqual(31.5 + 1e-6);
+  });
+
+  it("a voice as sung plays through once, a short one twice", () => {
+    expect(sungPattern(8, 32)).toEqual([{ at: 0, len: 32, src: 0, whole: true }]);
+    expect(sungPattern(8, 16).map((x) => [x.at, x.len])).toEqual([[0, 16], [16, 16]]);
+    expect(sungPattern(8, 64)[0]!.len).toBe(32);
+  });
+
+  it("finds the longest hole in a voice", () => {
+    const v = new Float32Array(44100 * 4).map((_, i) => (i > 44100 && i < 2.5 * 44100 ? 0 : 0.3 * Math.sin(i / 20)));
+    expect(longestHole(v, 44100)).toBeCloseTo(1.5, 1);
   });
 });

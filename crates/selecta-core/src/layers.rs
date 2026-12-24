@@ -82,6 +82,9 @@ pub struct Layer {
     /// bars: both decks' vocals make room for it.
     #[serde(default)]
     pub over_mix: bool,
+    /// A voice that lands on a drop: played as it was sung, not cut up.
+    #[serde(default)]
+    pub sung: bool,
 }
 
 /// An AI request: loop `src`'s `part` over the tracks in `over`.
@@ -196,6 +199,7 @@ struct Opt {
     loop_at: (u32, u32),
     score: f64,
     over_mix: bool,
+    sung: bool,
 }
 
 /// Effects that take over the host deck's playback (rolls, stutters, stops):
@@ -299,6 +303,9 @@ pub fn place(
                         0.0
                     }
                 };
+                // A real voice coming in on the drop is what people remember of a
+                // set: there, over a drop nobody sings on, it is played as sung.
+                let lands = |b: u32| part == LayerPart::Vocal && h.vocals.is_some() && ha.drops.contains(&b) && vox(h, b, b + len) < 0.3;
                 let window = |b: u32| -> f64 {
                     let energy = energy_at(b);
                     let free = match (part, h.vocals.is_some()) {
@@ -307,7 +314,7 @@ pub fn place(
                         (LayerPart::Riff | LayerPart::Drop, _) => 1.0,
                     };
                     let late = if kind == LayerKind::Tease { (b + len) as f64 / hi as f64 } else { 0.5 };
-                    energy * if part == LayerPart::Riff { 1.4 } else { 0.8 } + free + 0.6 * late
+                    energy * if part == LayerPart::Riff { 1.4 } else { 0.8 } + free + 0.6 * late + if lands(b) { 0.6 } else { 0.0 }
                 };
                 let best = starts.iter().filter_map(|b| Some((*b, window(*b), fit_at(*b)?))).max_by(|a, b| a.1.total_cmp(&b.1));
                 let Some((from, wscore, (ratio, rate))) = best else { continue };
@@ -334,9 +341,23 @@ pub fn place(
                     LayerPart::Riff if want_riff => 0.0,
                     LayerPart::Riff | LayerPart::Drop => -0.2,
                 };
-                let score =
-                    wscore + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + ai_bonus + asked + voice + rng.gauss(0.08);
-                opts.push(Opt { host: i, src: si, part, kind, from, to: from + len, ratio, shift, loop_at, score, over_mix: false });
+                let score = wscore + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + ai_bonus + asked + voice + rng.gauss(0.08)
+                    // (That bonus finds the drop; most of it doesn't count against a triple drop.)
+                    - if lands(from) { 0.4 } else { 0.0 };
+                opts.push(Opt {
+                    host: i,
+                    src: si,
+                    part,
+                    kind,
+                    from,
+                    to: from + len,
+                    ratio,
+                    shift,
+                    loop_at,
+                    score,
+                    over_mix: false,
+                    sung: lands(from),
+                });
             }
         }
     }
@@ -392,7 +413,20 @@ pub fn place(
             // The room hears the double drop first; the third drop is the next
             // phrase's surprise, and leaves with the outgoing.
             let (from, to) = (drop + 8, drop + 16);
-            opts.push(Opt { host: i, src: si, part: LayerPart::Drop, kind, from, to, ratio, shift, loop_at, score, over_mix: true });
+            opts.push(Opt {
+                host: i,
+                src: si,
+                part: LayerPart::Drop,
+                kind,
+                from,
+                to,
+                ratio,
+                shift,
+                loop_at,
+                score,
+                over_mix: true,
+                sung: false,
+            });
             if !triple_hosts.contains(&i) {
                 triple_hosts.push(i);
             }
@@ -420,7 +454,22 @@ pub fn place(
                 || ai_wants(&s.track.id, &hosts[i + 1].track.id, LayerPart::Vocal);
             let bonus = if kind == LayerKind::Callback { 0.3 } else { 0.5 * fit.min(1.0) - 0.1 };
             let score = 3.0 + 0.8 * key + 0.5 * (1.0 - 6.0 * (rate - 1.0).abs()) + bonus + if ai { 2.0 } else { 0.0 } + rng.gauss(0.08);
-            opts.push(Opt { host: i, src: si, part: LayerPart::Vocal, kind, from: drop, to, ratio, shift, loop_at, score, over_mix: true });
+            // Every other one as sung: two full drops also carry a loop well.
+            let sung = i % 2 == 0;
+            opts.push(Opt {
+                host: i,
+                src: si,
+                part: LayerPart::Vocal,
+                kind,
+                from: drop,
+                to,
+                ratio,
+                shift,
+                loop_at,
+                score,
+                over_mix: true,
+                sung,
+            });
             if !dd_hosts.contains(&i) {
                 dd_hosts.push(i);
             }
@@ -431,7 +480,7 @@ pub fn place(
     // track in three. A 26-song set with 21 loops (a voice, a bassline or a
     // drop from another song over nearly every track) had no songs left in
     // it: "everything feels random, not a proper set".
-    let dens = (0.08 + 0.12 * intent.chaos + 0.12 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
+    let dens = (0.13 + 0.12 * intent.chaos + 0.12 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
     let max = (n / 3).max(1);
     // Two loops at once over one host only when the prompt is about that.
     let stack = said(&["mashup", "mash up", "bootleg", "4 deck", "four deck"]);
@@ -497,6 +546,7 @@ pub fn place(
         };
         let reason = match kind {
             _ if o.part == LayerPart::Drop => format!("triple drop: {}'s drop joins the double drop", s.track.title),
+            _ if o.sung && !o.over_mix => format!("{}'s voice lands on the drop, as it was sung", s.track.title),
             _ if o.over_mix => format!("{}'s {what} over the double drop", s.track.title),
             LayerKind::Callback => format!("{}'s {what} comes back over this one", s.track.title),
             LayerKind::Tease => format!("teases {}'s {what} before it drops", s.track.title),
@@ -522,6 +572,7 @@ pub fn place(
             key_shift: o.shift,
             reason,
             over_mix: o.over_mix,
+            sung: o.sung,
         });
     }
     let total: usize = tracks.iter().map(|t| t.layers.len()).sum();

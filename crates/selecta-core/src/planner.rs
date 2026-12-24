@@ -3985,6 +3985,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn voices_land_on_drops_as_they_were_sung() {
+        // Sung in the breakdown, instrumental drops: a voice has room on them.
+        let base = library().remove(0);
+        let plan_of: &[(&str, usize)] =
+            &[("intro", 16), ("build", 8), ("drop", 32), ("break", 16), ("build", 8), ("drop", 32), ("outro", 16)];
+        let lib: Vec<Candidate> = (0..16)
+            .map(|i| {
+                let mut c = mapped_on(&base, &format!("song {i}"), 174.0, "8A", plan_of);
+                c.vocals = Some((0..c.analysis.bars).map(|b| if (56..80).contains(&b) { 0.9 } else { 0.0 }).collect());
+                c
+            })
+            .collect();
+        let of = |id: &str| lib.iter().find(|c| c.track.id == id).unwrap();
+        let it = intent::parse("dnb vocals 20 min", &[]);
+        let (mut landed, mut voices) = (0, 0);
+        for seed in 1..12 {
+            let p =
+                plan(&it, &lib, &Options { seed, exclude: vec![], curation: None, keylock: true, whole: false, recent: vec![] }).unwrap();
+            for t in &p.tracks {
+                for l in t.layers.iter().filter(|l| !l.over_mix && l.part == crate::layers::LayerPart::Vocal) {
+                    voices += 1;
+                    if !l.sung {
+                        continue;
+                    }
+                    landed += 1;
+                    let h = of(&t.id);
+                    assert!(h.analysis.drops.contains(&l.from_bar), "{} is no drop of {}", l.from_bar, t.title);
+                    assert!(vox(h, l.from_bar, l.to_bar) < 0.3, "two singers over {}'s drop", t.title);
+                }
+            }
+        }
+        assert!(landed > 0, "none of {voices} voices landed on a drop");
+    }
+
+    #[test]
     fn ai_layer_requests_are_used_even_from_outside_the_set() {
         let lib = dnb_keyed();
         let it = intent::parse("dnb set 8 min", &[]);

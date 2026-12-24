@@ -27,4 +27,8 @@ keyShift: number, reason: string,
  * Rides a transition (a double drop) rather than one track's solo
  * bars: both decks' vocals make room for it.
  */
-overMix: boolean, };
+overMix: boolean, 
+/**
+ * A voice that lands on a drop: played as it was sung, not cut up.
+ */
+sung: boolean, };
