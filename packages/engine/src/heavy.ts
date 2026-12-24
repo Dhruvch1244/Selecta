@@ -4,6 +4,7 @@
 // decks' animation, and are unit-tested here without one.
 
 import { type ChopStyle, drumPattern, echoStep, findHook, findPhrase, type Hit, lineBuild, linePattern, pattern, renderChops, ringOn } from "./chops";
+import { dryVoice } from "./dry";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
 import { computeWaveform, type Waveform } from "./waveform";
@@ -62,7 +63,8 @@ export interface ChopsOut {
 
 /** The hook of a vocal as a chop rhythm, or null when nobody clearly sings one. */
 export function chopHook({ sampleRate, channels, from, to, beat, style, bars, seed }: ChopsIn): ChopsOut | null {
-  const [l, r] = [channels[2]!, channels[3]!];
+  // The song's own room and delay come off first: every cut would repeat them.
+  const [l, r] = dryVoice(channels[2]!, channels[3]!, sampleRate);
   const mono = l.map((x, i) => 0.5 * (x + r[i]!));
   const hook = findHook(mono, sampleRate, from, to, beat);
   // The song's own line ("go back", "push the tempo") whenever one clearly
@@ -71,7 +73,7 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const line = findPhrase(mono, sampleRate, from, to, beat);
   const useLine = line !== null;
   if (!hook && !useLine) return null;
-  const src = { ...source(channels, sampleRate), length: l.length };
+  const src = { ...source([channels[0]!, channels[1]!, l, r, ...channels.slice(4)], sampleRate), length: l.length };
   const slices = useLine ? [line, ...(hook ?? [])] : hook!;
   // Fast tempos are phrased half-time (DnB vocals ride two beats as one):
   // word chops and builds count in double beats there. At 175 BPM a 1/2-beat

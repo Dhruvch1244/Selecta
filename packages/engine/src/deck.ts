@@ -761,13 +761,13 @@ export class Deck {
     }
   }
 
-  /** Feed the echo for [at, until] with a delay of `delaySec`; the tail decays on its own. */
-  echo(at: number, until: number, delaySec: number): void {
+  /** Feed the echo for [at, until] with a delay of `delaySec`; the tail decays on its own. `send`: how loud its first repeat is. */
+  echo(at: number, until: number, delaySec: number, send = 0.7): void {
     const t0 = Math.max(at, this.ctx.currentTime);
     this.echoDelay.delayTime.setValueAtTime(Math.min(3.9, Math.max(0.02, delaySec)), t0);
     this.echoSend.gain.setValueAtTime(0, t0);
-    this.echoSend.gain.linearRampToValueAtTime(0.7, t0 + 0.01);
-    this.echoSend.gain.setValueAtTime(0.7, Math.max(t0 + 0.01, until - 0.01));
+    this.echoSend.gain.linearRampToValueAtTime(send, t0 + 0.01);
+    this.echoSend.gain.setValueAtTime(send, Math.max(t0 + 0.01, until - 0.01));
     this.echoSend.gain.linearRampToValueAtTime(0, until);
   }
 

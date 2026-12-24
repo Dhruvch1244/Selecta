@@ -6,8 +6,8 @@
 import type { ChannelBuffer } from "./loop";
 import type { Move } from "./schedule";
 
-/** What is left of a host's voice under a vocal loop. */
-export const VOX_DUCK = 0.2;
+/** What is left of a host's voice under a vocal loop: nothing. (At a fifth it was a ghost in every gap between the loop's words, 18 dB down.) */
+export const VOX_DUCK = 0;
 /** With its voice down, the host must keep at least this much of its level (-9 dB). */
 const LEFT = 0.35;
 /** Every 8th sample is plenty for a level, and keeps 8 bars of stems to a millisecond or two. */
