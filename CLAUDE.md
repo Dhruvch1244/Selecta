@@ -294,6 +294,14 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **The same prompt gets built again and again:** two DnB sets in a row shared 7 of 16
   hand-overs and opened alike. `Options.recent` holds the last six running orders:
   `Flow` marks their hand-overs, openers and closers down, and the AI is shown three.
+- **A prompt is read against the library** (`request.rs`): a folder it names is a playlist, and an
+  artist or folder asked for by itself is the whole set (`alone`), as long as its songs last. "Weird
+  bass music with voices" is a folder here, and was read as dubstep: 7 songs. A folder with just a
+  genre's name ("DnB") means the genre.
+- **The AI sees 220 songs, so not always the same 220:** 581 of 745 suit "dnb set", nearly all with
+  the same fit, and sorting by fit showed the first 220 every time: the rest was never
+  offered. `shortlist` draws by the seed and holds back what the last sets played. Fits that only
+  differ in how sure they are count the same (`fit`), or the folder named "DnB" wins every place.
 - **Ask the AI for as many songs as the time takes:** at 110 s a song it picked 14 for
   a half-hour party, over in 18 minutes. `song_secs` goes by genre, from saved sets.
 - **Calm is a mood, not a low onset rate:** a big-room anthem and a metalcore song

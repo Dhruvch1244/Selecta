@@ -42,7 +42,7 @@ pub fn build_set(
     let mut curation = None;
     if ai_on && ai.curate {
         // A hand-picked list is shown whole, whatever its genres.
-        let wide = if whole { cands.iter().take(220).collect() } else { planner::shortlist(it, cands, &[], 220) };
+        let wide = if whole { cands.iter().take(220).collect() } else { planner::shortlist(it, cands, 220, seed, &recent) };
         if !wide.is_empty() {
             let per = song_secs(it);
             let need = ((it.duration_min * 60.0 / per).round() as usize).max(3);
@@ -97,7 +97,7 @@ pub fn build_set(
 /// them: 26 saved sets ran 74-87 s a song in hip hop, bollywood and drum & bass
 /// and 113 s in house. (Asked at 110 for everything, the AI picked 14 songs for
 /// a half-hour bollywood party and they were over in 18 minutes.)
-fn song_secs(it: &Intent) -> f64 {
+pub(crate) fn song_secs(it: &Intent) -> f64 {
     if it.rapid {
         return 60.0;
     }

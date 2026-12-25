@@ -18,6 +18,7 @@ pub mod llm;
 pub mod lyrics;
 pub mod planner;
 pub mod record;
+pub mod request;
 pub mod spotify;
 pub mod stems;
 pub mod update;

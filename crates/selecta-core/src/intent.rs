@@ -28,6 +28,12 @@ pub struct Intent {
     pub genres: BTreeMap<String, f64>,
     /// Normalised artist names the prompt asked for.
     pub artists: Vec<String>,
+    /// Library folders the prompt names, normalised (see `request.rs`).
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// Those artists or folders are the whole set: there is enough of them, and nothing else was asked for.
+    #[serde(default)]
+    pub alone: bool,
     pub energy: Energy,
     /// 0..1: how adventurous transitions are (and, later, how much FX).
     pub chaos: f64,
@@ -214,16 +220,84 @@ const MASHUP: &[&str] = &[
     "acapella over",
 ];
 
-fn duration(text: &str) -> Option<f64> {
-    let toks: Vec<&str> = text.split_whitespace().collect();
-    for w in toks.windows(2) {
-        if let Ok(n) = w[0].parse::<f64>() {
-            match w[1] {
-                "h" | "hr" | "hrs" | "hour" | "hours" => return Some(n * 60.0),
-                "m" | "min" | "mins" | "minute" | "minutes" => return Some(n),
-                _ => {}
+/// The length asked for, in minutes: "45min", "1.5 hours", "1h30", "an hour and a half",
+/// "hour long". A pace isn't a length: "a new song every 2 minutes" was a 2-minute set.
+fn asked_minutes(prompt: &str) -> Option<f64> {
+    let low = prompt.to_lowercase();
+    let cs: Vec<char> = low.chars().collect();
+    let mut spaced = String::new();
+    for (i, c) in cs.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| cs[j]);
+        let digit = |c: Option<&char>| c.is_some_and(char::is_ascii_digit);
+        let point = *c == '.' && digit(prev.as_ref()) && digit(cs.get(i + 1));
+        if prev.is_some_and(|p| p.is_ascii_digit() && c.is_alphabetic() || p.is_alphabetic() && c.is_ascii_digit()) {
+            spaced.push(' ');
+        }
+        spaced.push(if c.is_alphanumeric() || point { *c } else { ' ' });
+    }
+    let toks: Vec<&str> = spaced.split_whitespace().collect();
+    let word = |i: Option<usize>| i.and_then(|i| toks.get(i)).copied().unwrap_or("");
+    let number = |w: &str| -> Option<f64> {
+        const WORDS: [(&str, f64); 17] = [
+            ("a", 1.0),
+            ("an", 1.0),
+            ("one", 1.0),
+            ("two", 2.0),
+            ("couple", 2.0),
+            ("three", 3.0),
+            ("four", 4.0),
+            ("five", 5.0),
+            ("ten", 10.0),
+            ("fifteen", 15.0),
+            ("twenty", 20.0),
+            ("thirty", 30.0),
+            ("forty", 40.0),
+            ("fifty", 50.0),
+            ("sixty", 60.0),
+            ("ninety", 90.0),
+            ("half", 0.5),
+        ];
+        w.parse().ok().or_else(|| WORDS.iter().find(|(x, _)| *x == w).map(|x| x.1))
+    };
+    let pace = |i: Option<usize>| ["every", "each", "per", "after"].contains(&word(i));
+    let mut total = 0.0;
+    for (i, w) in toks.iter().enumerate() {
+        let unit = match *w {
+            "h" | "hr" | "hrs" | "hour" | "hours" => 60.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 1.0,
+            _ => continue,
+        };
+        // "half an hour", "a couple of hours": the number is one word further back.
+        let near = i.checked_sub(1);
+        let far =
+            i.checked_sub(2).filter(|_| matches!(word(near), "a" | "an" | "of") && matches!(word(i.checked_sub(2)), "half" | "couple"));
+        let at = far.or(near);
+        if pace(near) || pace(at.and_then(|a| a.checked_sub(1))) || pace(Some(i + 1)) {
+            continue;
+        }
+        match number(word(at)) {
+            Some(n) => total += n * unit,
+            None if *w == "hour" && matches!(word(Some(i + 1)), "long" | "set" | "mix") && word(near) != "happy" => total += 60.0,
+            None => continue,
+        }
+        if unit == 60.0 {
+            if (word(Some(i + 1)), word(Some(i + 2)), word(Some(i + 3))) == ("and", "a", "half") {
+                total += 30.0;
+            }
+            // "1h30"
+            let after = toks.get(i + 1).and_then(|w| w.parse::<f64>().ok());
+            if after.is_some_and(|n| (1.0..60.0).contains(&n)) && !matches!(word(Some(i + 2)), "m" | "min" | "mins" | "minute" | "minutes")
+            {
+                total += after.unwrap_or(0.0);
             }
         }
+    }
+    (total > 0.0).then(|| total.clamp(3.0, 240.0))
+}
+
+fn duration(prompt: &str, text: &str) -> Option<f64> {
+    if let Some(n) = asked_minutes(prompt) {
+        return Some(n);
     }
     let any = |ws: &[&str]| ws.iter().any(|p| has_phrase(text, p));
     if any(&["full set", "long set", "all night", "marathon"]) {
@@ -322,11 +396,13 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
         }
     };
     let arc = shape(&text, energy).map_or(arc, String::from);
-    let dur = duration(&text);
+    let dur = duration(prompt, &text);
     let mut it = Intent {
         prompt: prompt.trim().to_string(),
         genres,
         artists,
+        folders: vec![],
+        alone: false,
         energy,
         chaos,
         arc,
@@ -345,8 +421,21 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
     if rapid {
         it.artists.retain(|a| lib.iter().any(|l| l == a || l.contains(a.as_str())));
     }
-    it.title = title_for(&it, top.as_deref());
+    it.retitle();
     it
+}
+
+/// Whether the text names a genre by any of its words.
+pub(crate) fn names_genre(text: &str) -> bool {
+    let text = pad(text);
+    SYNONYMS.iter().any(|(_, words)| words.iter().any(|w| has_phrase(&text, w)))
+}
+
+impl Intent {
+    pub(crate) fn retitle(&mut self) {
+        let top = self.genres.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(g, _)| g.clone());
+        self.title = title_for(self, top.as_deref());
+    }
 }
 
 /// The set's shape, when the prompt says it. ("Starts liquid and builds up to jump
@@ -400,17 +489,16 @@ fn shape(text: &str, energy: Energy) -> Option<&'static str> {
 }
 
 fn title_for(it: &Intent, top: Option<&str>) -> String {
+    let caps = |s: &str| -> String {
+        let word = |w: &str| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>();
+        s.split(' ').map(word).collect::<Vec<_>>().join(" ")
+    };
     let label = top.and_then(genres::profile).map(|p| p.label).unwrap_or("Selecta");
     if let Some(a) = it.artists.first() {
-        let lead: String = a
-            .split(' ')
-            .map(|w| {
-                let mut c = w.chars();
-                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        return format!("{lead} Takeover");
+        return format!("{} Takeover", caps(a));
+    }
+    if let Some(f) = it.folders.first() {
+        return caps(f);
     }
     if it.rapid {
         return format!("{label} Rapid Fire");
@@ -466,6 +554,29 @@ mod tests {
         // Build-ups before drops, and sets that are simply calm, aren't a shape.
         assert_eq!(arc("dnb with crazy build ups"), "rave");
         assert_eq!(arc("chill set to wind down"), "chill");
+    }
+
+    #[test]
+    fn lengths_are_read_however_they_are_said() {
+        let of = |p: &str| duration(p, &pad(p));
+        for (p, min) in [
+            ("hour long hip hop set", 60.0), // was half an hour
+            ("1.5 hours of dnb", 90.0),      // was five hours
+            ("an hour and a half of house", 90.0),
+            ("1h30 techno", 90.0),
+            ("1 hour 15 min", 75.0),
+            ("half an hour of garage", 30.0),
+            ("a couple of hours", 120.0),
+            ("two hour set", 120.0),
+            ("45min dnb", 45.0),
+            ("20-minute warm up", 20.0),
+        ] {
+            assert_eq!(of(p), Some(min), "{p}");
+        }
+        for p in ["dnb, a new song every 2 minutes", "1 minute each, house", "happy hour set", "4 deck dnb"] {
+            assert_eq!(of(p), None, "{p}");
+        }
+        assert_eq!(of("30 min, new song every 1 minute"), Some(30.0));
     }
 
     #[test]

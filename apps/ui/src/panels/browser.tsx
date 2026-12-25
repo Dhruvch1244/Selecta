@@ -6,12 +6,16 @@ import { Button } from "@/components/dsgn/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/dsgn/context-menu";
 import { Input } from "@/components/dsgn/input";
 import { Progress } from "@/components/dsgn/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/dsgn/select";
 import { useCover } from "@/lib/covers";
+import { folderOf, foldersOf } from "@/lib/folders";
 import { hintProps } from "@/lib/hint";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 const ROW = 26;
+/** Every folder: "/" can't be a folder's name. */
+const ALL = "/";
 /** Title, artist, genre, mood, tempo, key, length, stems. The middle ones go first when it's narrow. */
 const COLS = "grid grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,0.9fr)_4rem_3rem_3.5rem_4rem] items-center gap-3 px-3";
 type SortKey = "title" | "artist" | "genreTag" | "mood" | "bpm" | "camelot" | "duration" | "stems";
@@ -39,6 +43,7 @@ export function Browser() {
   const stemming = useApp((s) => s.stemming);
   const { scan, load, setMusicDirs } = useApp.getState();
   const [q, setQ] = React.useState("");
+  const [picked, setPicked] = React.useState(ALL);
   const [scrollTop, setScrollTop] = React.useState(0);
   const [height, setHeight] = React.useState(400);
   const [sort, setSort] = React.useState<{ by: SortKey; down: boolean } | null>(null);
@@ -53,14 +58,18 @@ export function Browser() {
     return () => ro.disconnect();
   }, []);
 
+  const folders = React.useMemo(() => foldersOf(tracks), [tracks]);
+  // (A folder that has gone since shows everything, not nothing.)
+  const folder = folders.some((f) => f.name === picked) ? picked : ALL;
   const rows = React.useMemo(() => {
+    const here = folder === ALL ? tracks : tracks.filter((t) => folderOf(t) === folder);
     const n = q.trim().toLowerCase();
-    const found = n ? tracks.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag} ${t.mood ?? ""} ${t.camelot ?? ""}`.toLowerCase().includes(n)) : tracks;
+    const found = n ? here.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag} ${t.mood ?? ""} ${t.camelot ?? ""}`.toLowerCase().includes(n)) : here;
     if (!sort) return found;
     const keyed = found.map((t) => [rank(t, sort.by), t] as const);
     keyed.sort(([a], [b]) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) * (sort.down ? -1 : 1));
     return keyed.map((x) => x[1]);
-  }, [tracks, q, sort]);
+  }, [tracks, folder, q, sort]);
   const first = Math.max(0, Math.floor(scrollTop / ROW) - 4);
   const visible = rows.slice(first, first + Math.ceil(height / ROW) + 8);
   const analysed = tracks.filter((t) => t.analyzed).length;
@@ -75,6 +84,27 @@ export function Browser() {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-2 px-3 pb-2">
         <Input id="library-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, artist, genre, mood or key" aria-label="Search library" className="h-7 max-w-sm text-[12px]" {...hintProps({ label: "Search library", keys: "/" })} />
+        {folders.length > 1 && (
+          <Select
+            value={folder}
+            onValueChange={(f) => {
+              setPicked(f);
+              listRef.current?.scrollTo({ top: 0 });
+            }}
+          >
+            <SelectTrigger className="h-7 w-44 shrink-0 px-2 text-[12px]" aria-label="Folder" {...hintProps({ label: "Folder", value: "Show one folder of your library. Its name works in a prompt too" })}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All folders</SelectItem>
+              {folders.map((f) => (
+                <SelectItem key={f.name} value={f.name}>
+                  {f.name} ({f.songs})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <span className="text-[11px] tabular-nums text-muted-foreground" {...hintProps({ label: "Analysed songs", value: `${analysed} of ${tracks.length}${failed ? `, ${failed} unreadable (point at the ⚠ for why)` : ""}` })}>
           {rows.length === tracks.length ? `${tracks.length} songs` : `${rows.length} of ${tracks.length} songs`}
           {failed > 0 && <span className="ml-2 text-destructive">⚠ {failed}</span>}
@@ -107,7 +137,7 @@ export function Browser() {
         ))}
       </div>
         {rows.length === 0 ? (
-          tracks.length ? <p className="p-4 text-center text-muted-foreground">Nothing in your library matches “{q}”.</p> : <EmptyLibrary hasDirs={!!settings?.musicDirs.length} onAdd={pickFolder} onScan={scan} scanning={scanning} />
+          tracks.length ? <p className="p-4 text-center text-muted-foreground">Nothing in {folder === ALL ? "your library" : folder} matches “{q}”.</p> : <EmptyLibrary hasDirs={!!settings?.musicDirs.length} onAdd={pickFolder} onScan={scan} scanning={scanning} />
         ) : (
           <div style={{ height: rows.length * ROW }} className="relative">
             {visible.map((t, k) => (

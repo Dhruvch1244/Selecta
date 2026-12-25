@@ -446,7 +446,7 @@ fn heard(wide: &[&Candidate], recent: &[Vec<String>]) -> String {
 pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[Vec<String>]) -> String {
     let rows: Vec<String> = wide.iter().enumerate().map(|(i, c)| track_row(i, c)).collect();
     format!(
-        "You are a world-class DJ (think the energy and precision of top club and festival DJs) who knows Bollywood, Punjabi,\n\
+        "{folder}You are a world-class DJ (think the energy and precision of top club and festival DJs) who knows Bollywood, Punjabi,\n\
          desi hip hop, hip hop, drum & bass, house and pop deeply. Build the set for this request: \"{prompt}\"\n\
          Parsed so far: genres={genres}; energy={energy:?}; rapid mixing={rapid}; mashup appetite={mash:.1}; about {mins:.0} minutes,\n\
          so about {need} tracks (fewer if tracks are long, more for rapid mixing).\n\n\
@@ -480,6 +480,11 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
           \"layers\": [{{\"src\": 40, \"over\": [12, 25], \"part\": \"riff\"}}],\n\
           \"avoid\": [3, 7]}}\n\n\
          My library (n | artist | title | bpm | camelot key | energy 0-1 | vocals% | sung hook | drops at | length | genre | mood | language):\n{rows}",
+        folder = if it.folders.is_empty() || !it.alone {
+            String::new()
+        } else {
+            format!("(The request names the listener's own playlist \"{}\"; every song below is from it.)\n", it.folders.join("\", \""))
+        },
         heard = heard(wide, recent),
         prompt = it.prompt,
         genres = if it.genres.is_empty() { "open".to_string() } else { it.genres.keys().cloned().collect::<Vec<_>>().join(",") },

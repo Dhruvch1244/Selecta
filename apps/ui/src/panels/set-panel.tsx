@@ -7,8 +7,10 @@ import { Knob } from "@/components/studio/knob";
 import { MOVE_LABEL } from "@/lib/decks";
 import { onFrame } from "@/lib/frame";
 import { useCover } from "@/lib/covers";
+import { foldersOf } from "@/lib/folders";
 import { hintProps } from "@/lib/hint";
 import { getConductor, useSet } from "@/lib/set-store";
+import { useApp } from "@/lib/store";
 import { switchesTempo } from "@selecta/engine";
 import { cn } from "@/lib/utils";
 import { SpotifyDialog } from "./spotify-dialog";
@@ -62,6 +64,12 @@ export function SetPanel() {
     ...(chaos >= 0 ? { chaos } : {}),
     ...Object.fromEntries(Object.entries(style).filter(([, on]) => on)),
   });
+  const tracks = useApp((s) => s.tracks);
+  // The listener's own playlists first, then as many of ours as the row holds.
+  const chips = React.useMemo(() => {
+    const own = foldersOf(tracks).slice(0, 5).map(({ name }): [string, string] => [name, `${name} set`]);
+    return [...own, ...CHIPS].slice(0, Math.max(CHIPS.length, own.length));
+  }, [tracks]);
   const submit = (reroll = false) => {
     const mid = useSet.getState().playing;
     void build(prompt || (source || mid ? "" : (plan?.prompt ?? "")), opts(), reroll).then(() => mid && !useSet.getState().error && setPrompt(""));
@@ -121,7 +129,7 @@ export function SetPanel() {
             </button>
           ))}
           <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
-          {CHIPS.map(([label, p]) => (
+          {chips.map(([label, p]) => (
             <button key={label} type="button" onClick={() => setPrompt(p)} className="h-6 rounded-full px-2 text-[12px] text-muted-foreground hover:bg-secondary hover:text-foreground" {...hintProps({ label: "Use this prompt", value: p })}>
               {label}
             </button>
