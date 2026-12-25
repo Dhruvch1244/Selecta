@@ -579,7 +579,8 @@ pub fn place(
     if total > 0 {
         let names: Vec<String> = motifs.iter().map(|m| srcs[*m].0.track.title.clone()).collect();
         notes.push(format!(
-            "{total} layered loops on the extra decks{}.",
+            "{total} layered loop{} on the extra decks{}.",
+            if total == 1 { "" } else { "s" },
             if names.is_empty() { String::new() } else { format!("; recurring: {}", names.join(", ")) }
         ));
     }

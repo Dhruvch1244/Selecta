@@ -13,9 +13,9 @@ use std::path::Path;
 use selecta_core::analysis::analyze_pcm;
 use selecta_core::compose;
 use selecta_core::decode::{decode_mono, to_analysis_rate};
-use selecta_core::intent;
 use selecta_core::library::Library;
 use selecta_core::planner::{plan, Options};
+use selecta_core::request;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,12 +41,11 @@ fn main() {
         eprintln!("re-analysed {} tracks in {:.1}s", todo.len(), t.elapsed().as_secs_f64());
     }
     let cands = lib.candidates().expect("candidates");
-    let artists: Vec<String> = cands.iter().map(|c| c.track.artist.clone()).collect();
     let remember = rest.iter().any(|a| a == "--recent");
     let mut recent = if remember { lib.recent_orders(6).expect("sets") } else { vec![] };
     let mut out = BTreeMap::new();
     for (i, prompt) in rest.iter().filter(|a| !a.starts_with("--")).enumerate() {
-        let mut it = intent::parse(prompt, &artists);
+        let mut it = request::read(prompt, &cands);
         let p = if use_ai {
             // Exactly the app's pipeline: Claude reads, places the songs, then writes the notes.
             let ai = selecta_core::llm::AiConfig::default();

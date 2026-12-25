@@ -519,8 +519,8 @@ pub fn song_key(artist: &str, title: &str) -> Option<(String, Vec<String>)> {
 
 /// One candidate per song: same title core and at least one shared artist
 /// (two different songs called "Intro" stay apart). Keeps the copy with a
-/// vocal stem, else the first.
-fn dedupe(library: &[Candidate]) -> Vec<&Candidate> {
+/// vocal stem, else the first; one in an asked-for folder before either.
+pub(crate) fn one_each<'a>(library: &'a [Candidate], folders: &[String]) -> Vec<&'a Candidate> {
     let mut seen: HashMap<String, Vec<(Vec<String>, usize)>> = HashMap::new();
     let mut out: Vec<&Candidate> = vec![];
     for c in library {
@@ -531,7 +531,8 @@ fn dedupe(library: &[Candidate]) -> Vec<&Candidate> {
         let group = seen.entry(core).or_default();
         match group.iter().find(|(a, _)| a.iter().any(|x| artists.contains(x))) {
             Some(&(_, i)) => {
-                if c.vocals.is_some() && out[i].vocals.is_none() {
+                let rank = |c: &Candidate| (crate::request::in_folder(&c.track.path, folders), c.vocals.is_some());
+                if rank(c) > rank(out[i]) {
                     out[i] = c;
                 }
             }
@@ -566,15 +567,31 @@ pub struct Options {
 /// anything the rules couldn't classify at all (the AI may know it), best first.
 /// One row per song: a quarter of the rows were second copies, and a pick spent
 /// on one was a song short in the set.
-pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], exclude: &[String], max: usize) -> Vec<&'a Candidate> {
-    let mut v: Vec<(&Candidate, f64)> = dedupe(library)
+///
+/// Which ones, where more suit than there is room for, changes with the seed, and
+/// songs the last sets (`recent`) played wait a little: by fit alone a DnB prompt
+/// showed the same 220 of 581 every time, and the rest of the library never played.
+pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], max: usize, seed: u64, recent: &[Vec<String>]) -> Vec<&'a Candidate> {
+    let mut rng = Rng::new(seed ^ 0x5407);
+    let mut v: Vec<(&Candidate, f64)> = one_each(library, &intent.folders)
         .into_iter()
-        .filter(|c| !exclude.contains(&c.track.id))
         .map(|c| (c, fit(c, intent)))
         .filter(|(c, f)| *f >= 0.1 || c.genres.is_empty())
         .collect();
-    v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    only_asked(intent, &mut v);
+    for (c, f) in v.iter_mut() {
+        let heard = recent.iter().any(|set| set.contains(&c.track.id));
+        *f -= 0.25 * rng.next_f64() + if heard { 0.12 } else { 0.0 };
+    }
+    v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.into_iter().take(max).map(|(c, _)| c).collect()
+}
+
+/// A set asked to be one artist's, or one folder's, holds nothing else.
+fn only_asked(it: &Intent, songs: &mut Vec<(&Candidate, f64)>) {
+    if it.alone && songs.iter().filter(|(_, f)| *f > 1.0).count() >= 2 {
+        songs.retain(|(_, f)| *f > 1.0);
+    }
 }
 
 /// Energy a curator's role implies; blended with the measured energy.
@@ -624,7 +641,25 @@ fn fit(c: &Candidate, it: &Intent) -> f64 {
                     .flat_map(move |p| p.related.iter().map(move |r| 0.35 * w * c.genres.get(*r).copied().unwrap_or(0.0)))
             })
             .fold(0.0, f64::max);
-        (direct / max_w + related).min(1.0)
+        // A drum & bass song with a rapper on it isn't hip hop: one that is mainly something
+        // else, and nothing near what was asked, stays out ("hour long hip hop set" had five).
+        let near = |g: &str| it.genres.keys().any(|a| a == g || genres::profile(a).is_some_and(|p| p.related.contains(&g)));
+        let main = crate::request::main_genre(c);
+        let of = |g: &str| c.genres.get(g).copied().unwrap_or(0.0);
+        let stray = main.is_some_and(|m| !near(m) && it.genres.keys().all(|g| of(g) < 0.6 * of(m)));
+        // Surely this genre is enough: the last tenth only says whether the file's folder has the
+        // genre's name too, and a DnB set took all 18 songs from "DnB" and none from the others.
+        let sure = direct / max_w + related;
+        // (Big room in a house set is welcome, after the house there is.)
+        let its_own = main.is_none_or(|m| it.genres.contains_key(m));
+        let sure = if !its_own {
+            sure.min(0.7)
+        } else if sure >= 0.8 {
+            1.0
+        } else {
+            sure
+        };
+        sure * if stray { 0.15 } else { 1.0 }
     };
     // A mood prompt that names no genre is about the mood: every song fitted
     // "chill evening" equally, and it opened with a festival anthem. With a
@@ -642,11 +677,9 @@ fn fit(c: &Candidate, it: &Intent) -> f64 {
             _ => 0.0,
         };
     f = f.clamp(0.0, 1.0);
-    if !it.artists.is_empty() {
-        let names = genres::split_artists(&c.track.artist);
-        if it.artists.iter().any(|a| names.iter().any(|n| n == a || n.contains(a.as_str()))) {
-            f += 1.0;
-        }
+    // Asked for by name: over 1 whatever else it is.
+    if crate::request::is_by(&c.track.artist, &it.artists) || crate::request::in_folder(&c.track.path, &it.folders) {
+        f = f.max(0.05) + 1.0;
     }
     f
 }
@@ -1280,7 +1313,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     let mut notes = vec![];
 
     // 1. Select.
-    let unique = dedupe(library);
+    let unique = one_each(library, &intent.folders);
     if unique.len() < library.len() {
         notes.push(format!("{} duplicate files of the same songs were set aside.", library.len() - unique.len()));
     }
@@ -1289,7 +1322,15 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     if scored.is_empty() {
         return Err("No analysed tracks yet: add a music folder and let analysis finish.".into());
     }
+    if !opts.whole {
+        only_asked(intent, &mut scored);
+    }
     let cur = opts.curation.as_ref();
+    if cur.is_none() && intent.genres.is_empty() && intent.folders.is_empty() && !opts.whole {
+        if let Some(s) = crate::request::unknown_style(&intent.prompt) {
+            notes.push(format!("Selecta can't tell which of your songs are {s}, so it went by mood and tempo alone."));
+        }
+    }
     if let Some(cur) = cur {
         // A hand-picked list has no vetoes: every song in it was asked for.
         scored.retain(|(c, _)| opts.whole || !cur.avoid.contains(&c.track.id));
@@ -1324,11 +1365,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         None => scored.iter().filter(|s| s.1 >= 0.45).cloned().collect(),
     };
     if (pool.len() as f64) < need && !opts.whole {
-        let more: Vec<_> = scored.iter().filter(|s| (0.15..0.45).contains(&s.1)).cloned().collect();
-        if !more.is_empty() {
-            notes.push(format!("Only {} strong matches; widened to {} related tracks.", pool.len(), more.len()));
-        }
-        pool.extend(more);
+        pool.extend(scored.iter().filter(|s| (0.15..0.45).contains(&s.1)).cloned());
     }
     if (pool.len() as f64) < need.min(4.0) && !opts.whole {
         notes.push("Your library is thin for this prompt, so the set is padded with the closest tracks you have.".into());
@@ -1570,6 +1607,21 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         if intent.duration_explicit && goal - total > 0.1 * goal {
             notes.push(format!("Your library has about {:.0} minutes that suit this prompt.", total / 60.0));
         }
+    }
+    let near = seq.iter().filter(|w| w.fit < 0.45).count();
+    if near > 0 && !opts.whole {
+        notes.push(format!(
+            "{near} of these {} songs are close relatives: your library has {strong} that suit this prompt well.",
+            seq.len()
+        ));
+    }
+    if intent.alone && !intent.duration_explicit && total < 1500.0 {
+        notes.push(format!(
+            "Only what you asked for: about {:.0} minutes of it. Ask for a length to add songs that go with it.",
+            total / 60.0
+        ));
+    } else if !intent.duration_explicit && !opts.whole && total < 0.6 * target {
+        notes.push(format!("Your library has about {:.0} minutes that suit this prompt.", total / 60.0));
     }
     // 4. Layers: loops of other songs over these, on the extra decks. Tools
     // are tracks outside the set that still fit the prompt.
@@ -3003,7 +3055,7 @@ pub(crate) mod tests {
         let lib = library();
         // Nothing here is what the prompt asks for, and it is all played anyway.
         let it = intent::parse("chill bollywood", &[]);
-        let songs = dedupe(&lib).len();
+        let songs = one_each(&lib, &[]).len();
         let p =
             plan(&it, &lib, &Options { seed: 7, exclude: vec![], curation: None, keylock: false, whole: true, recent: vec![] }).unwrap();
         assert_eq!(p.tracks.len(), songs);
@@ -3505,11 +3557,11 @@ pub(crate) mod tests {
         let mut lib = library();
         lib.truncate(3);
         lib[1].track.title = lib[0].track.title.clone();
-        assert_eq!(dedupe(&lib).len(), 3);
+        assert_eq!(one_each(&lib, &[]).len(), 3);
         lib[1].track.artist = format!("{}, Someone", lib[0].track.artist);
-        assert_eq!(dedupe(&lib).len(), 2, "shared artist + same title = duplicate");
+        assert_eq!(one_each(&lib, &[]).len(), 2, "shared artist + same title = duplicate");
         // The AI is shown each song once.
-        assert_eq!(shortlist(&intent::parse("a good set", &[]), &lib, &[], 220).len(), 2);
+        assert_eq!(shortlist(&intent::parse("a good set", &[]), &lib, 220, 1, &[]).len(), 2);
     }
 
     #[test]
@@ -3550,6 +3602,59 @@ pub(crate) mod tests {
         assert_eq!(titles, ["Liquid Sky", "Watercolour", "Come Alive", "Solar"]);
         assert_eq!(p.tracks[2].trans.kind, TransitionKind::EchoOut, "a feasible suggested move is used");
         assert_ne!(p.tracks[3].trans.kind, TransitionKind::Bootleg, "an infeasible one (no stems) is not");
+    }
+
+    #[test]
+    fn the_ai_is_shown_all_of_a_big_library_in_turn() {
+        // 581 songs suited "dnb set" and the AI was only ever offered the same 220.
+        let base = &library()[0];
+        let lib: Vec<Candidate> = (0..60)
+            .map(|i| {
+                let mut c = base.clone();
+                c.track.id = format!("s{i}");
+                c.track.title = format!("Song number {i}");
+                c
+            })
+            .collect();
+        let it = intent::parse("dnb set", &[]);
+        let ids = |seed: u64, recent: &[Vec<String>]| -> Vec<String> {
+            shortlist(&it, &lib, 20, seed, recent).iter().map(|c| c.track.id.clone()).collect()
+        };
+        assert_eq!(ids(1, &[]), ids(1, &[]), "one seed, one list");
+        let seen: std::collections::HashSet<String> = (0..12).flat_map(|s| ids(s, &[])).collect();
+        assert!(seen.len() >= 55, "{} of 60 ever shown", seen.len());
+        // Songs just played wait a little, without being shut out.
+        let played: Vec<String> = (0..20).map(|i| format!("s{i}")).collect();
+        let again = |recent: &[Vec<String>]| (0..12).flat_map(|s| ids(s, recent)).filter(|id| played.contains(id)).count();
+        let (fresh, heard) = (again(&[]), again(std::slice::from_ref(&played)));
+        assert!(heard > 0 && heard * 2 < fresh, "{heard} against {fresh}");
+    }
+
+    #[test]
+    fn a_song_that_is_mainly_something_else_stays_out() {
+        let mut c = library()[0].clone();
+        let mut fits = |g: &[(&str, f64)], prompt: &str| {
+            c.genres = g.iter().map(|(g, w)| (g.to_string(), *w)).collect();
+            fit(&c, &intent::parse(prompt, &[]))
+        };
+        assert!(fits(&[("dnb", 1.0), ("hiphop", 0.4)], "hip hop set") < 0.1, "a rapper on a drum & bass song");
+        assert!(fits(&[("trap", 1.0), ("hiphop", 0.4)], "hip hop set") > 0.45, "trap is next door");
+        assert!(fits(&[("pop", 0.8), ("hiphop", 0.7)], "hip hop set") > 0.45, "as much one as the other");
+        assert!(fits(&[("dnb", 1.0), ("hiphop", 0.4)], "hip hop and dnb") > 0.45);
+    }
+
+    #[test]
+    fn an_artists_set_plays_nobody_else() {
+        let mut lib = library();
+        for i in 0..6 {
+            let mut c = lib[6].clone();
+            c.track.id = format!("sm{i}");
+            c.track.title = format!("{} {i}", ["Aurora", "Bricks", "Cinder", "Delta", "Ember", "Falcon"][i]);
+            lib.push(c);
+        }
+        let p = plan(&crate::request::read("seedhe maut set", &lib), &lib, &opts(3)).unwrap();
+        assert!(p.tracks.iter().all(|t| t.artist == "Seedhe Maut"), "{:?}", p.tracks.iter().map(|t| &t.artist).collect::<Vec<_>>());
+        assert!(p.notes.iter().any(|n| n.contains("Only what you asked for")), "{:?}", p.notes);
     }
 
     /// The DnB part of the test library with confident, shared keys, so riffs can layer.

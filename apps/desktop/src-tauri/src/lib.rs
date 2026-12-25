@@ -24,6 +24,7 @@ use selecta_core::llm::{self, AiConfig, AiStatus};
 use selecta_core::lyrics;
 use selecta_core::planner::{self, SetPlan};
 use selecta_core::record;
+use selecta_core::request;
 use selecta_core::spotify::{self, PlaylistExport, PlaylistImport, Spotify, SpotifyPlaylist, SpotifyStatus};
 use selecta_core::stems::{self, Separator, StemPaths, StemQueue, StemsStatus};
 use serde::{Deserialize, Serialize};
@@ -438,8 +439,8 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
                 }
             };
             say("Reading the prompt");
-            let lib_artists: Vec<String> = lib.tracks().map_err(err)?.into_iter().map(|t| t.artist).collect();
-            let mut it = intent::parse(&prompt, &lib_artists);
+            let mut cands = lib.candidates().map_err(err)?;
+            let mut it = request::read(&prompt, &cands);
             if let Some(d) = o.duration_min.filter(|d| *d > 0.0) {
                 it.duration_min = d;
                 it.duration_explicit = true;
@@ -450,7 +451,6 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
             let seed = o.seed.unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
             });
-            let mut cands = lib.candidates().map_err(err)?;
             let mut pending = lib.needs_analysis().map_err(err)?.len();
             if let Some(only) = &o.only {
                 cands.retain(|c| only.contains(&c.track.id));

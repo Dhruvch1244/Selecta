@@ -9,7 +9,15 @@ genres: { [key in string]: number },
 /**
  * Normalised artist names the prompt asked for.
  */
-artists: Array<string>, energy: Energy, 
+artists: Array<string>, 
+/**
+ * Library folders the prompt names, normalised (see `request.rs`).
+ */
+folders: Array<string>, 
+/**
+ * Those artists or folders are the whole set: there is enough of them, and nothing else was asked for.
+ */
+alone: boolean, energy: Energy, 
 /**
  * 0..1: how adventurous transitions are (and, later, how much FX).
  */
