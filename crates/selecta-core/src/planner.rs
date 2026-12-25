@@ -442,10 +442,12 @@ fn home_tempo(it: &Intent, pool: &[(&Candidate, f64)]) -> Option<f64> {
     if named.next().is_some() || asks_switch_ups(&it.prompt) {
         return None;
     }
-    let mut v: Vec<f64> = pool.iter().map(|(c, _)| c.analysis.bpm).filter(|b| (g.bpm.0..=g.bpm.1).contains(b)).collect();
+    // (A folder's or an artist's own songs say where they live: hardstyle is filed under EDM, at 150.)
+    let mut v: Vec<f64> = pool.iter().map(|(c, _)| c.analysis.bpm).filter(|b| it.alone || (g.bpm.0..=g.bpm.1).contains(b)).collect();
     v.sort_by(f64::total_cmp);
     let mid = *v.get(v.len() / 2)?;
-    (pool.iter().filter(|(c, _)| at_home(&c.analysis, mid)).count() >= 6).then_some(mid)
+    let there = pool.iter().filter(|(c, _)| at_home(&c.analysis, mid)).count();
+    (there >= 6 && (!it.alone || 2 * there > pool.len())).then_some(mid)
 }
 
 /// Comes in and goes out within a natural stretch of `home` (half and double count).

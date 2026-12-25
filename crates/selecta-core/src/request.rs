@@ -41,6 +41,8 @@ fn names_folder(text: &str, folder: &str) -> bool {
     }
     let start = words[..words.len().min(2)].join(" ");
     has_phrase(text, folder)
+        // "Hard Style", and a prompt that says hardstyle.
+        || words.len() == 2 && has_phrase(text, &words.concat())
         || words.len() >= 3 && (words.iter().all(|w| has_phrase(text, w)) || !intent::names_genre(&start) && has_phrase(text, &start))
 }
 
@@ -72,6 +74,9 @@ pub fn read(prompt: &str, library: &[Candidate]) -> Intent {
         let mut rest = text;
         for w in it.folders.iter().flat_map(|f| f.split(' ')).chain(["music"]) {
             rest = rest.replace(&format!(" {w} "), " ");
+        }
+        for f in &it.folders {
+            rest = rest.replace(&format!(" {} ", f.replace(' ', "")), " ");
         }
         let mut genres = intent::parse(&rest, &artists).genres;
         let share = |g: &str| {
@@ -147,6 +152,7 @@ mod tests {
             ("Tech House", "Third", "house", 20),
             ("Liked Songs", "Seedhe Maut", "desi_hiphop", 10),
             ("Liked Songs", "Fourth", "pop", 14),
+            ("Hard Style", "Fifth", "edm", 14),
         ])
     }
 
@@ -161,6 +167,10 @@ mod tests {
             assert!(it.alone, "{p}");
         }
         assert_eq!(read("tech house set", &lib).folders, ["tech house"]);
+        for p in ["hardstyle set", "hard style"] {
+            let it = read(p, &lib);
+            assert!(it.folders == ["hard style"] && it.alone && it.genres.contains_key("edm"), "{p}: {it:?}");
+        }
         assert_eq!(read("my liked songs, 20 min", &lib).folders, ["liked songs"]);
         // A genre is every song of it, and a folder's words in passing name nothing.
         for p in ["dnb set", "bass music", "music for the car", "songs we all liked"] {
