@@ -89,6 +89,8 @@ export const api = {
   planEdit: (plan: SetPlan, edit: SetEdit, locked: number, save: boolean) => call<SetPlan>("plan_edit", { plan, edit, locked, save }),
   /** Songs that could play instead of the one at `at`. */
   planSwaps: (plan: SetPlan, at: number, only?: string[]) => call<Swap[]>("plan_swaps", { plan, at, only }),
+  /** The hand-overs (transition kinds) that work into the song at `at`. */
+  planWays: (plan: SetPlan, at: number) => call<string[]>("plan_ways", { plan, at }),
   saveSet: (plan: SetPlan) => call<void>("set_save", { plan }),
   /** 1 a favourite, -1 never in a set, 0 neither. */
   taste: (id: string, taste: number) => call<void>("track_taste", { id, taste }),

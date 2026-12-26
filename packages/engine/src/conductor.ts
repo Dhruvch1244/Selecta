@@ -23,6 +23,7 @@ import { floorPlan, SLOT_BARS, SLOTS, type Weight, weigh } from "./answers";
 import { flipPattern } from "./bassflip";
 import { TARGET_LUFS } from "./loudness";
 import { POCKET_DB } from "./schedule";
+import { freeBuffer } from "./free";
 import { hostVoice, loopFader, soloBars } from "./solo";
 
 /** Loudness a layered vocal hook is levelled to: 1 dB under the host's loud parts, over its pocket. */
@@ -105,17 +106,40 @@ interface Pending {
   rushed?: boolean;
 }
 
+/** What `slotWeights` found, by first bar and slot. */
+const weighed = new WeakMap<AudioBuffer, Map<string, Weight[]>>();
+
+/** `slotWeights` ahead of the move, a slot a turn: 32 bars of stems at once froze the picture right on the drop. */
+async function weighAhead(track: LoadedTrack, bar: number): Promise<void> {
+  if (track.buffer.numberOfChannels < 6) return;
+  for (let i = 0; i < SLOTS; i++) {
+    slotWeights(track, bar, i, i + 1);
+    await new Promise((ok) => setTimeout(ok, 0));
+  }
+}
+
 /** How hard a stem track's bassline, top and kit hit in the 16 bars from `bar`; copies two bars at a time. */
-function slotWeights(track: LoadedTrack, bar: number): Weight[] {
+function slotWeights(track: LoadedTrack, bar: number, first = 0, end = SLOTS): Weight[] {
   const [g, b] = [gridOf(track.analysis), track.buffer];
-  return Array.from({ length: SLOTS }, (_, i) => i).flatMap((i) => {
+  const known = weighed.get(b) ?? new Map<string, Weight[]>();
+  weighed.set(b, known);
+  return Array.from({ length: end - first }, (_, i) => first + i).flatMap((i) => {
+    const key = `${bar}:${i}`;
+    const had = known.get(key);
+    if (had) return had;
+    const w = weighSlot(i);
+    known.set(key, w);
+    return w;
+  });
+
+  function weighSlot(i: number): Weight[] {
     const [a, z] = [i, i + 1].map((k) => Math.round(posOfBar(g, bar + k * SLOT_BARS) * b.sampleRate)) as [number, number];
     if (z > b.length) return [];
     const [music, drums] = [new Float32Array(z - a), new Float32Array(z - a)];
     b.copyFromChannel(music, 0, a);
     b.copyFromChannel(drums, 4, a);
     return [weigh(music, drums, b.sampleRate, track.analysis.gainDb)];
-  });
+  }
 }
 
 export class Conductor {
@@ -157,26 +181,28 @@ export class Conductor {
     return this.pending?.handedOver ? this.pending.inn : this.live;
   }
 
-  async start(plan: SetPlan): Promise<void> {
+  /** Play the set, from its start or from bar `bar` of song `from`. */
+  async start(plan: SetPlan, from = 0, bar?: number): Promise<void> {
     this.stop();
     if (!plan.tracks.length) throw new Error("This set has no tracks.");
     await this.engine.resume();
     this.plan = plan;
-    this.index = 0;
+    this.index = from;
     this.loaded.clear();
     this.fired.clear();
     this.ending = false;
     // A first track that won't load is dropped, not a dead set.
     let track: LoadedTrack | null = null;
-    while (plan.tracks.length && !track) {
-      track = await this.prepare(0).catch(() => null);
+    while (plan.tracks.length > from && !track) {
+      track = await this.prepare(from).catch(() => null);
       if (!track) {
-        plan.tracks.splice(0, 1);
+        bar = undefined;
+        plan.tracks.splice(from, 1);
         this.loaded.clear();
       }
     }
     if (!track) throw new Error("None of this set's tracks could be loaded.");
-    const first = plan.tracks[0]!;
+    const first = plan.tracks[from]!;
     first.trans = { ...first.trans, kind: "start" };
     const deck = this.engine.decks.A;
     this.engine.decks.B.stop();
@@ -186,10 +212,10 @@ export class Conductor {
     const t = this.engine.ctx.currentTime + 0.15;
     deck.fader.gain.setValueAtTime(0, t);
     deck.fader.gain.linearRampToValueAtTime(1, t + 1.5);
-    deck.play(t, posOfBar(deck.grid!, first.inBar));
+    deck.play(t, posOfBar(deck.grid!, bar ?? first.inBar));
     this.live = deck;
-    this.host.onEvent?.({ type: "track", index: 0, deck: ab(deck) });
-    void this.prepare(1);
+    this.host.onEvent?.({ type: "track", index: from, deck: ab(deck) });
+    void this.prepare(from + 1);
     this.timer = setInterval(() => this.tick(), TICK_MS);
   }
 
@@ -323,7 +349,18 @@ export class Conductor {
     // `Deck.load` it ran at the start of every transition and hitched the decks.
     await waveformAsync(track.buffer).catch(() => {});
     await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
+    void this.weighDrops(t, track);
     return track;
+  }
+
+  /** Both songs of a double drop into or out of `t`, weighed long before they share the floor. */
+  private async weighDrops(t: SetTrack, track: LoadedTrack): Promise<void> {
+    const shared = (x: SetTrack | undefined) => (x?.trans.kind === "double_drop" ? x.trans.swapAt : null);
+    const swap = shared(t);
+    if (swap !== null) await weighAhead(track, t.inBar + swap - t.trans.enterAt);
+    const tracks = this.plan?.tracks ?? [];
+    const out = shared(tracks[tracks.indexOf(t) + 1]);
+    if (out !== null) await weighAhead(track, out);
   }
 
   /**
@@ -345,6 +382,8 @@ export class Conductor {
       const wave = await waveformAsync(track.buffer);
       const buffer = await shiftPitch(track.buffer, semis, { from, to });
       setWaveform(buffer, wave);
+      // (Loaded for this set alone, and never played.)
+      if (buffer !== track.buffer) freeBuffer(track.buffer);
       return { ...track, buffer };
     } catch (e) {
       console.warn("keylock render failed, playing the original:", e);
@@ -403,6 +442,8 @@ export class Conductor {
     if (s1 - s0 < len * b.sampleRate) return null;
     const part = new AudioBuffer({ numberOfChannels: b.numberOfChannels, length: s1 - s0, sampleRate: b.sampleRate });
     for (let c = 0; c < b.numberOfChannels; c++) part.copyToChannel(b.getChannelData(c).subarray(s0, s1), c);
+    // (The rest of the song was loaded for these few bars.)
+    freeBuffer(b);
     // The host's rate where the loop plays (a loop over the mix comes after its tempo ride).
     const hostBpm = host.change && l.fromBar >= host.change.bar ? 60 / host.change.beat : host.bpm;
     const hostBeat = 60 / (hostBpm * rateAtBar(host, l.fromBar));
@@ -430,6 +471,8 @@ export class Conductor {
     if (flip) console.info(`layer riff: ${l.title} over ${host.title}: flipped`);
     const buffer = vocal ? chop?.buffer : (flip ?? loopBuffer(this.engine.ctx, shifted, a, len));
     if (!buffer) return null;
+    // (Its picture too: `Deck.load` drew it as the loop came in, and the decks stood still for 120 ms.)
+    await waveformAsync(buffer).catch(() => {});
     let gainDb = src.analysis.gainDb;
     if (chop) {
       // A sung hook alone is far quieter than the song it came from, and

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use rayon::prelude::*;
-use selecta_core::edit::{apply, swaps, SetEdit};
+use selecta_core::edit::{apply, swaps, ways, SetEdit};
 use selecta_core::library::Library;
 use selecta_core::planner::{plan, Options, Rng, SetPlan, TransitionKind};
 use selecta_core::request;
@@ -73,13 +73,17 @@ fn main() {
                 let len = p.tracks.len();
                 let locked = roll(len.min(6));
                 let at = locked + roll(len - locked);
-                let e = match roll(4) {
+                let e = match roll(5) {
                     0 => match swaps(&p, &lib, at, 5, true).get(roll(5)) {
                         Some(s) => SetEdit::Swap { at: at as u32, id: s.id.clone() },
                         None => continue,
                     },
                     1 if len > 6 => SetEdit::Remove { at: at as u32 },
                     2 => SetEdit::Move { at: at as u32, to: (locked + roll(len - locked)) as u32 },
+                    3 if at > 0 => match ways(&p, &lib, at, true) {
+                        w if w.is_empty() => continue,
+                        w => SetEdit::Enter { at: at as u32, how: w[roll(w.len())].clone() },
+                    },
                     _ => match swaps(&p, &lib, at, 5, true).get(roll(5)) {
                         Some(s) => SetEdit::Add { id: s.id.clone() },
                         None => continue,
@@ -88,7 +92,8 @@ fn main() {
                 let t = Instant::now();
                 let q = match apply(&p, &lib, &e, locked, true) {
                     Ok(q) => q,
-                    Err(_) => {
+                    Err(why) => {
+                        eprintln!("{prompt}: {e:?}: {why}");
                         refused += 1;
                         continue;
                     }

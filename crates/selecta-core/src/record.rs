@@ -93,6 +93,39 @@ pub struct TracklistEntry {
     pub how: Option<String>,
 }
 
+/// A song as a record shop writes it: "It's That Time (FISHER Remix)", not
+/// "It's That Time - FISHER Remix", and no guest named twice.
+pub fn song_name(artist: &str, title: &str) -> String {
+    let mut artists: Vec<&str> = vec![];
+    for a in artist.split(", ").map(str::trim).filter(|a| !a.is_empty()) {
+        if !artists.iter().any(|x| x.eq_ignore_ascii_case(a)) {
+            artists.push(a);
+        }
+    }
+    let mut title = title.trim().to_string();
+    if let Some((song, version)) = title.rsplit_once(" - ") {
+        let last = version.trim_end_matches(')').rsplit(' ').next().unwrap_or("").to_lowercase();
+        if ["remix", "edit", "mix", "version", "vip", "bootleg", "rework", "remaster", "remastered"].contains(&last.as_str())
+            && !song.trim().is_empty()
+        {
+            title = format!("{} ({})", song.trim(), version.trim());
+        }
+    }
+    // "(feat. X)" and "(with X)" go when X stands among the artists already.
+    for open in ["(feat. ", "(ft. ", "(with ", "[feat. "] {
+        let Some(from) = title.find(open) else { continue };
+        let Some(len) = title[from..].find([')', ']']) else { continue };
+        let guest = &title[from + open.len()..from + len];
+        if guest.split(['&', ',']).all(|g| artists.iter().any(|a| a.eq_ignore_ascii_case(g.trim()))) {
+            title = format!("{} {}", title[..from].trim_end(), title[from + len + 1..].trim_start()).trim().to_string();
+        }
+    }
+    if artists.is_empty() {
+        return title;
+    }
+    format!("{} - {title}", artists.join(", "))
+}
+
 fn stamp(at: f64) -> String {
     let s = at.max(0.0);
     format!("{:02}:{:02}", (s / 60.0) as u64, (s % 60.0) as u64)
@@ -124,7 +157,7 @@ pub fn cue_sheet(wav: &Path, title: &str, entries: &[TracklistEntry]) -> String 
 pub fn tracklist_text(title: &str, entries: &[TracklistEntry]) -> String {
     let mut s = format!("{title}\n\n");
     for e in entries {
-        s += &format!("{} {} - {}", stamp(e.at), e.artist, e.title);
+        s += &format!("{} {}", stamp(e.at), song_name(&e.artist, &e.title));
         if let Some(h) = e.how.as_deref().filter(|h| !h.is_empty() && *h != "start") {
             s += &format!("  ({})", h.replace('_', " "));
         }
@@ -146,11 +179,15 @@ pub fn chapters(title: &str, entries: &[TracklistEntry], seconds: f64) -> String
         })
     };
     let ms = |at: f64| (at.clamp(0.0, seconds) * 1000.0).round() as u64;
-    let mut s = format!(";FFMETADATA1\ntitle={}\nartist=Selecta\n", q(title));
+    // (An ffmetadata value may hold a line break when it is escaped: the tracklist reads as one.)
+    let list = tracklist_text(title, entries)
+        .split_once("\n\n")
+        .map_or(String::new(), |(_, l)| l.trim_end().lines().map(q).collect::<Vec<_>>().join("\\\n"));
+    let mut s = format!(";FFMETADATA1\ntitle={0}\nalbum={0}\nartist=Selecta\nalbum_artist=Selecta\ncomment={list}\n", q(title));
     for (i, e) in entries.iter().enumerate() {
         let (from, to) = (ms(e.at), entries.get(i + 1).map_or(ms(seconds), |n| ms(n.at)));
         if to > from {
-            s += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={from}\nEND={to}\ntitle={}\n", q(&format!("{} - {}", e.artist, e.title)));
+            s += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={from}\nEND={to}\ntitle={}\n", q(&song_name(&e.artist, &e.title)));
         }
     }
     s
@@ -285,6 +322,22 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "only the WAV, its cover and the MP3");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn songs_are_named_as_on_a_record() {
+        assert_eq!(
+            song_name("Marlon Hoffstadt, FISHER", "It's That Time - FISHER Remix"),
+            "Marlon Hoffstadt, FISHER - It's That Time (FISHER Remix)"
+        );
+        assert_eq!(
+            song_name("Sunday Scaries, Kaleena Zanders", "Dance No More (with Kaleena Zanders)"),
+            "Sunday Scaries, Kaleena Zanders - Dance No More"
+        );
+        assert_eq!(song_name("A, a, B", "One (feat. C)"), "A, B - One (feat. C)");
+        assert_eq!(song_name("ShockOne, Hayley", "Gone (feat. Hayley) [ShockOne Remix]"), "ShockOne, Hayley - Gone [ShockOne Remix]");
+        assert_eq!(song_name("Phibes", "Left - Right"), "Phibes - Left - Right");
+        assert_eq!(song_name("", "Alone"), "Alone");
     }
 
     #[test]

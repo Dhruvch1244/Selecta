@@ -1,6 +1,7 @@
 export { Engine, interleave16, xfGain, type XfAssign, type XfCurve } from "./engine";
 export { Deck, EQ_KILL_DB, type Band, type AnyDeckId, DECK_IDS, type DeckId, type LayerDeckId, type LoadedTrack, type Stem } from "./deck";
 export { alignLag, buildStemChannels } from "./stems";
+export { freeBuffer, freeChannels } from "./free";
 export { prepareTrack, workerActive, writeChannels } from "./offload";
 export * from "./grid";
 export * from "./meter";

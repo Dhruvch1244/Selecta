@@ -512,10 +512,19 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   to the host's rate. A ramp ends 2 bars before the next move, and layers
   are kept out of its bars (`solo_range`).
 
+- **A hand-over chosen by hand is tried, not promised** (`edit::ways`): every move is scripted on the two songs and only
+  those that come out are offered; a later change keeps it as long as it still fits.
 - **A set changed while it plays is scripted again from a locked song** (`rescript_as`: steering, a new style,
   `edit.rs`): it placed no loops, so every steer lost the rest of the set's. The locked song may itself come in
   over another: taken for an opener, it was sent out while still coming in (30 of 352 random edits). Pairs that
   stay neighbours keep their move. `Conductor.adopt` renders the locked song's loops and keylock again if they changed.
+- **The webview cleans up on a timer:** WebKitGTK looks at its size every 30 s and over 1.5 GB frees every cache and
+  all compiled JS, ~100 ms each time, and a set with stems was always over it. `webview_memory.rs` ties the limit to the
+  computer's memory; so what a song leaves behind is freed by hand (`free.ts`, `ArrayBuffer.transfer(0)`: ~700 MB a song).
+  Never free a buffer that a source node played.
+- **Freezes hide in what a move measures:** a sweep's levels (260 ms), a double drop's basslines (280 ms), a loop's
+  waveform (120 ms) were all worked out as the move began. Do it when the track is prepared (`weighDrops`), or a step a
+  turn (`spread` in `fx.ts`). Autoplay's `stalls` line up with the event that caused them: compare the seconds.
 - **Reading the library is most of planning a set:** 863 analyses of 20 kB took 0.6 s, one query each, and
   `tracks()` parsed them all for three fields. `candidates` reads them side by side; ask `tracks()` for fields, not whole analyses.
 

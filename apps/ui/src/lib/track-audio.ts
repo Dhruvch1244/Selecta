@@ -3,7 +3,7 @@
 // 6-channel stem buffer (see packages/engine/src/stems.ts); a missing or
 // unreadable stem is never an error, the track just plays without that control.
 
-import { type LoadedTrack, normGain, prepareTrack, setWaveform, writeChannels } from "@selecta/engine";
+import { freeBuffer, freeChannels, type LoadedTrack, normGain, prepareTrack, setWaveform, writeChannels } from "@selecta/engine";
 import { api, readAudio } from "./api";
 import { getEngine } from "./store";
 
@@ -32,6 +32,9 @@ export async function loadTrackAudio(t: { id: string; path: string; artist: stri
   if (p.stems) {
     out = eng.ctx.createBuffer(p.stems.length, buffer.length, buffer.sampleRate);
     await writeChannels(out, p.stems);
+    // All four were only copied from: a good 700 MB a song.
+    freeChannels(p.stems);
+    for (const b of [buffer, vocals, drums]) freeBuffer(b);
   }
   setWaveform(out, p.wave);
   return { id: t.id, artist: t.artist, title: t.title, analysis, buffer: out, ...(p.voxLufs !== undefined ? { voxLufs: p.voxLufs } : {}) };

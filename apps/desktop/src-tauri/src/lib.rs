@@ -8,6 +8,8 @@
 
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "linux")]
+mod webview_memory;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -526,6 +528,14 @@ async fn plan_edit(app: State<'_, App>, plan: SetPlan, edit: edit::SetEdit, lock
         Ok(out)
     })
     .await
+}
+
+/// The hand-overs that work into the song at `at`.
+#[tauri::command(async)]
+async fn plan_ways(app: State<'_, App>, plan: SetPlan, at: u32) -> Res<Vec<String>> {
+    let lib = app.lib.clone();
+    let keylock = app.settings.lock().unwrap().keylock;
+    blocking(move || Ok(edit::ways(&plan, &lib.candidates().map_err(err)?, at as usize, keylock))).await
 }
 
 /// Songs that could play instead of the one at `at`.
@@ -1062,6 +1072,8 @@ fn allow_dirs(handle: &tauri::AppHandle, dirs: &[String]) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    webview_memory::follow_the_computers();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -1118,6 +1130,7 @@ pub fn run() {
             set_save,
             plan_edit,
             plan_swaps,
+            plan_ways,
             track_taste,
             library_tag,
             ai_status,

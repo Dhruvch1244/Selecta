@@ -35,6 +35,8 @@ export const useRecording = create<RecordingState>((set, get) => {
   let title = "";
   /** Loudness of every block recorded: the waveform on the mix's cover. */
   let levels: number[] = [];
+  /** Seconds of silence before the first sound, left out of the file; null until there is one. */
+  let lead: number | null = null;
 
   /** The mix's cover, from the covers of the songs in it. A mix without one is still a mix. */
   const drawCover = async (seconds: number): Promise<void> => {
@@ -69,7 +71,15 @@ export const useRecording = create<RecordingState>((set, get) => {
         await api.recordStart(title, stamp(), eng.ctx.sampleRate);
         failed = false;
         levels = [];
+        let quiet = 0;
+        lead = null;
         await eng.startRecording((pcm) => {
+          // The mix starts with its first sound: a set's first song can take half a minute to load.
+          if (lead === null) {
+            if (!pcm.some((x) => Math.abs(x) > 8)) return void (quiet += pcm.length / 2 / eng.ctx.sampleRate);
+            const gone = (lead = quiet);
+            set((s) => ({ since: s.since === null ? null : s.since + gone, entries: s.entries.map((e) => ({ ...e, at: Math.max(0, e.at - gone) })) }));
+          }
           let sum = 0;
           for (let i = 0; i < pcm.length; i += 16) sum += pcm[i]! * pcm[i]!;
           levels.push(Math.sqrt(sum / Math.max(1, pcm.length / 16)) / 32768);
@@ -78,10 +88,10 @@ export const useRecording = create<RecordingState>((set, get) => {
             failed = true;
           });
         });
-        set({ recording: true, since: eng.recordingSince, entries: [], error: null });
+        set({ recording: true, since: (eng.recordingSince ?? 0) + (lead ?? 0), entries: [], error: null });
         // Whatever is already playing opens the tracklist.
-        const lead = Object.values(useApp.getState().decks).find((d) => d.playing && d.trackId);
-        if (lead) get().noteTrack(lead.artist, lead.title);
+        const first = Object.values(useApp.getState().decks).find((d) => d.playing && d.trackId);
+        if (first) get().noteTrack(first.artist, first.title);
         useApp.getState().setStatus("Recording the mix…");
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });

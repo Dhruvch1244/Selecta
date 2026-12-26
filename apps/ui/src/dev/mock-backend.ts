@@ -153,11 +153,13 @@ function editHandlers(lib: Record<string, (args: Record<string, unknown>) => unk
       const set = (a.plan as SetPlan).tracks.map((t) => t.id);
       return songs().filter((t) => !set.includes(t.id)).slice(0, 5).map((t, i) => ({ id: t.id, artist: t.artist, title: t.title, bpm: t.bpm ?? 0, camelot: t.camelot ?? "", why: ["in key with both neighbours", "a favourite, in key with the song before", "a change of key"][i % 3] }));
     },
+    plan_ways: () => ["blend", "bassswap", "double_drop", "trade", "roll_in", "slam", "rewind", "echo_out"],
     plan_edit: (a) => {
       const plan = structuredClone(a.plan as SetPlan);
       const e = a.edit as SetEdit;
       const entry = (id: string) => ({ ...structuredClone(plan.tracks[1]!), ...(({ artist, title, path, bpm }) => ({ artist, title, path, bpm: bpm ?? 120 }))(songs().find((t) => t.id === id)!), id });
       if (e.kind === "swap") plan.tracks[e.at] = { ...plan.tracks[e.at]!, ...entry(e.id) };
+      else if (e.kind === "enter") plan.tracks[e.at]!.trans.kind = e.how as SetPlan["tracks"][number]["trans"]["kind"];
       else if (e.kind === "remove") plan.tracks.splice(e.at, 1);
       else if (e.kind === "move") plan.tracks.splice(e.to, 0, ...plan.tracks.splice(e.at, 1));
       else plan.tracks.push(entry(e.id));

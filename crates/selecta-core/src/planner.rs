@@ -87,6 +87,29 @@ pub enum TransitionKind {
 }
 
 impl TransitionKind {
+    /// Every way into a song, in the order a menu lists them: long ones, drops, voices, cuts.
+    pub const ALL: [Self; 20] = [
+        Self::Blend,
+        Self::BassSwap,
+        Self::Filter,
+        Self::Melt,
+        Self::DrumSwap,
+        Self::DoubleDrop,
+        Self::Trade,
+        Self::RollIn,
+        Self::ChopIn,
+        Self::SwitchUp,
+        Self::Mashup,
+        Self::Bootleg,
+        Self::AcapellaBuild,
+        Self::VocalOut,
+        Self::Slam,
+        Self::LoopRoll,
+        Self::Rewind,
+        Self::EchoOut,
+        Self::Backspin,
+        Self::TapeStop,
+    ];
     pub fn from_id(id: &str) -> Option<Self> {
         Some(match id {
             "blend" => Self::Blend,
