@@ -447,6 +447,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   shifted 28%, and 56% in the sunrise style. `SHIFT_COST` weighs it in the order; moves that never play two
   songs' notes together (trade, chop, drum swap) don't shift. A blend hands the mids over slowly too, and
   bass music blends for 16 bars at most.
+- **Fit goes by the notes, not the key labels** (`harmony.rs`): told from the same pair a wrong number of
+  semitones apart, labels score 0.68 (0.57 for a voice over its own music; 0.5 is guessing), the notes 0.91 and
+  0.84. By label only 40% of overlapping moves had bars that fit, by notes 70%. The song order uses the whole
+  song's notes, a placed move the bars it overlaps, a loop its own bars. A test that sets `camelot` by hand must
+  clear `notes` (`relabel`). Sensory roughness is no judge: it picked the right shift for 27% of songs.
+- **Neighbours should sound alike** (`TONE_COST`): what real DJ sets are ordered by, before key (ISMIR 2013).
 - **A set that keeps going is planned by rules** (`carry_on`), two songs before its end: it has to be there
   in time and may run all night. `adopt` puts the new songs in; asked during the last song it can be too late.
 - **The outro is a section boundary:** `outro_bar` wasn't one, so a last drop

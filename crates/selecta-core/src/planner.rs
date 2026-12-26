@@ -19,6 +19,7 @@ use ts_rs::TS;
 
 use crate::analysis::Analysis;
 use crate::genres::{self, Profile};
+use crate::harmony;
 use crate::intent::{Energy, Intent};
 use crate::library::TrackSummary;
 
@@ -868,6 +869,27 @@ fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&c
 /// What a key shift of 0, 1 or 2 semitones takes off a pair that then fits.
 const SHIFT_COST: [f64; 3] = [0.0, 0.35, 0.6];
 
+/// What following a song by one that sounds as different as these songs get takes off.
+/// In recorded DJ sets neighbours sound alike, more than their keys fit (Kell and
+/// Tzanetakis, ISMIR 2013).
+const TONE_COST: f64 = 0.5;
+
+/// How differently each two songs sound, 0..1 against the widest usual difference among
+/// them (`from * n + to`). Nothing known counts as nothing.
+fn tone_steps(work: &[Work]) -> Vec<f64> {
+    let apart = |a: &[f32], b: &[f32]| {
+        if a.len() != b.len() || a.is_empty() {
+            return 0.0;
+        }
+        (a.iter().zip(b).map(|(x, y)| ((x - y) as f64).powi(2)).sum::<f64>() / a.len() as f64).sqrt()
+    };
+    let all: Vec<f64> = work.iter().flat_map(|p| work.iter().map(move |w| apart(&p.a().tone, &w.a().tone))).collect();
+    let mut sorted = all.clone();
+    sorted.sort_by(f64::total_cmp);
+    let wide = sorted.get(all.len() * 9 / 10).copied().unwrap_or(0.0).max(1.0);
+    all.iter().map(|d| (d / wide).min(1.0)).collect()
+}
+
 /// What a whole running order is worth: every song near the energy arc, every
 /// neighbour a mix that works. Picking song after song (the beam search
 /// alone) leaves the misfits for the end: a 45-minute hip hop set changed
@@ -896,16 +918,18 @@ impl Flow {
         let n = work.len();
         let mut edge = vec![0.0; n * n];
         let mut jump = vec![false; n * n];
+        let far = tone_steps(work);
         for (i, p) in work.iter().enumerate() {
             for (j, w) in work.iter().enumerate().filter(|x| x.0 != i) {
-                let (ks, key) = best_key_shift(&p.a().camelot, &w.a().camelot, keylock);
+                let (ks, key, _) = harmony::pair(p.a(), 0, w.a(), keylock);
                 let (from, to) = (p.a().exit_bpm(), w.a().bpm);
                 jump[i * n + j] = (fold_ratio(from, to) - 1.0).abs() > match_window(keylock);
                 // (Only stem moves may shift by two semitones; anything else would play the clash.)
                 // A song in its own key comes first: in 1,557 recorded DJ sets 2.5% were shifted
                 // (Kim et al., ISMIR 2020), and at 0.08 a semitone it was 28% of ours.
                 edge[i * n + j] = 0.7 * (key - SHIFT_COST[ks.unsigned_abs().min(2) as usize]) + 1.0 * tempo_score(from, to)
-                    - if p.genre.map(|g| g.id) != w.genre.map(|g| g.id) { 0.2 } else { 0.0 };
+                    - if p.genre.map(|g| g.id) != w.genre.map(|g| g.id) { 0.2 } else { 0.0 }
+                    - TONE_COST * far[i * n + j];
             }
         }
         // A hand-over heard in the last sets is a repeat, however well it fits:
@@ -1570,7 +1594,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
                 let pw = &work[p];
                 let bm = pw.genre.is_some_and(|g| g.beatmatch) && w.genre.is_some_and(|g| g.beatmatch);
                 // With keylock a clash can be fixed by a small key shift (a little worse than a natural match).
-                let (ks, key) = best_key_shift(&pw.a().camelot, &w.a().camelot, opts.keylock);
+                let (ks, key, _) = harmony::pair(pw.a(), 0, w.a(), opts.keylock);
                 let key = key - SHIFT_COST[ks.unsigned_abs().min(2) as usize];
                 s += 0.7 * key * if pw.genre.is_some_and(|g| g.beatmatch) { 1.0 } else { 0.6 };
                 // Tempo flow matters in every genre: neighbours within the match
@@ -2832,8 +2856,19 @@ fn script(
         // The outgoing's *heard* key: its own, plus any shift it was given.
         let prev_key = shift_camelot(&pa_key, out[i - 1].key_shift);
         // Only shift keys we trust: a shift computed from a shaky key estimate is a guess.
-        let confident = a.key_conf >= 0.6 && p.a().key_conf >= 0.6;
-        let (ks, ksc) = if confident { best_key_shift(&prev_key, &a.camelot, keylock) } else { (0, camelot_score(&prev_key, &a.camelot)) };
+        let (ks, ksc, confident) = harmony::pair(p.a(), out[i - 1].key_shift, a, keylock);
+        // The bars a move plays together: the shift that fits them, and how well it does.
+        let heard = |mv: &Placed| -> Option<(i32, f64)> {
+            let t = &mv.trans;
+            if !t.kind.beatmatched() || matches!(t.kind, TransitionKind::Trade | TransitionKind::ChopIn | TransitionKind::DrumSwap) {
+                return None;
+            }
+            let from = t.enter_at.min(t.from_bar);
+            let len = (t.from_bar + t.len).saturating_sub(t.enter_at).max(4);
+            let (x, y) = (harmony::over(p.a(), from, t.from_bar + t.len)?, harmony::over(a, mv.in_bar, mv.in_bar + len)?);
+            let reach = i32::from(keylock) * if t.kind.stems() { 2 } else { 1 };
+            Some(harmony::shift_for(&x, out[i - 1].key_shift, &y, reach))
+        };
         let stem_ok = p.c.vocals.is_some() && w.c.vocals.is_some() && ksc >= 0.85;
         let mut hist = History { used: HashMap::new(), prev: Some(out[i - 1].trans.kind) };
         for t in &out {
@@ -2865,7 +2900,7 @@ fn script(
         // What a move that plays two whole songs gets to hear: it may shift by one
         // semitone. (`ksc` allows two, which only stem moves make: melts went by
         // it, and 23 of 79 melted into a clash.)
-        let full = if ks.abs() <= 1 { ksc } else { camelot_score(&prev_key, &a.camelot) };
+        let full = if ks.abs() <= 1 { ksc } else { harmony::pair(p.a(), out[i - 1].key_shift, a, false).1 };
         // A breakdown is all harmony: only melt into a key that fits it.
         if full < 0.7 {
             weights.retain(|x| x.0 != TransitionKind::Melt);
@@ -2912,7 +2947,9 @@ fn script(
             if mv.trans.from_bar < free || (k.beatmatched() && match_at(&mv).is_none()) {
                 continue;
             }
-            let q = quality(&mv, p, w, prev_in, prev_rate);
+            // (The song as a whole may fit where these bars don't.)
+            let clash = heard(&mv).map_or(0.0, |(_, fit)| (0.7 - fit).max(0.0));
+            let q = quality(&mv, p, w, prev_in, prev_rate) - 0.5 * clash;
             // A little Gumbel noise keeps near-equal options varied across seeds.
             let noise = -(-(rng.next_f64().max(1e-9)).ln()).ln();
             // Variety: the same move three times running stops being a move,
@@ -2934,6 +2971,7 @@ fn script(
                 .expect("a slam always places"),
         };
         let kind = mv.trans.kind;
+        let ks = heard(&mv).map_or(ks, |h| h.0);
         let mut r = match_at(&mv).unwrap_or(1.0);
         st.in_bar = mv.in_bar;
         out[i - 1].out_bar = mv.out_bar;
@@ -3052,6 +3090,12 @@ pub(crate) mod tests {
     use crate::analysis::tests::{synth, LAYOUT};
     use crate::intent;
 
+    /// Another key by its label: the notes the fixture was read with go, or they'd win.
+    fn relabel(c: &mut Candidate, camelot: impl Into<String>) {
+        c.analysis.camelot = camelot.into();
+        c.analysis.notes.clear();
+    }
+
     /// A song from its section map, for checking where moves land.
     fn mapped(id: &str, bpm: f64, camelot: &str, layout: &[(&str, usize)]) -> Candidate {
         mapped_on(&library().remove(0), id, bpm, camelot, layout)
@@ -3064,6 +3108,7 @@ pub(crate) mod tests {
         c.track.title = id.into();
         let a = &mut c.analysis;
         (a.bpm, a.beat, a.camelot, a.key_conf, a.grid_conf) = (bpm, 60.0 / bpm, camelot.into(), 1.0, 6.0);
+        a.notes.clear();
         (a.start_bar, a.drops, a.breaks, a.sections) = (0, vec![], vec![], vec![]);
         (a.bar_energy, a.bar_bass, a.bar_drums) = (vec![], vec![], vec![]);
         for (part, bars) in layout {
@@ -3357,7 +3402,7 @@ pub(crate) mod tests {
             .into_iter()
             .filter(|c| c.genres.get("dnb").copied().unwrap_or(0.0) > 0.5)
             .map(|mut c| {
-                c.analysis.camelot = "8A".into();
+                relabel(&mut c, "8A");
                 c.vocals = Some((0..c.analysis.bars).map(|b| if b < 8 { 0.0 } else { 0.8 }).collect());
                 c
             })
@@ -3370,7 +3415,7 @@ pub(crate) mod tests {
         // moves that never play two leads at once, drum swaps among them.
         let mut clash = sung_dnb();
         for (i, c) in clash.iter_mut().enumerate() {
-            c.analysis.camelot = ["8A", "11A"][i % 2].into();
+            relabel(c, ["8A", "11A"][i % 2]);
             c.analysis.key_conf = 0.9;
         }
         let runs = [
@@ -3452,6 +3497,7 @@ pub(crate) mod tests {
                 let k = a.beat / (60.0 / bpm);
                 (a.bpm, a.beat, a.downbeat0, a.duration) = (bpm, 60.0 / bpm, a.downbeat0 / k, a.duration / k);
                 (a.camelot, a.key_conf) = (["8A", "9A", "3B"][(i / 2) % 3].into(), 0.9);
+                a.notes.clear();
                 a.onset_rate = 2.0 + ((i * 7) % 24) as f64 / 6.0;
                 c.track.id = format!("m{i}");
                 c.track.title = format!("Song {i}");
@@ -3525,12 +3571,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn songs_that_overlap_fit_by_their_notes_whatever_their_labels_say() {
+        // Every song is labelled 8A; half of them sound three semitones away.
+        const AM: [u8; 12] = [200, 0, 120, 0, 190, 90, 0, 120, 0, 255, 0, 80];
+        let mut lib = sung_dnb();
+        for (i, c) in lib.iter_mut().enumerate() {
+            relabel(c, "8A");
+            let up = 3 * (i % 2);
+            c.analysis.notes = vec![std::array::from_fn(|n| AM[(n + 12 - up) % 12]); c.analysis.bars.div_ceil(4) as usize];
+        }
+        let it = intent::parse("dnb set 20 min", &[]);
+        let (mut clash, mut fits) = (0, 0);
+        for seed in 0..12 {
+            for w in plan(&it, &lib, &opts(seed)).unwrap().tracks.windows(2) {
+                if matches!(w[1].trans.kind, TransitionKind::DoubleDrop | TransitionKind::Melt | TransitionKind::Blend) {
+                    let of = |t: &SetTrack| harmony::whole(&lib.iter().find(|c| c.track.id == t.id).unwrap().analysis).unwrap();
+                    let fit = harmony::fit(&of(&w[0]), &of(&w[1]), w[1].key_shift - w[0].key_shift);
+                    *if fit >= 0.7 { &mut fits } else { &mut clash } += 1;
+                }
+            }
+        }
+        assert!(fits > 8 * clash.max(1), "{fits} fit, {clash} clash");
+    }
+
+    #[test]
     fn nothing_melts_into_a_clash() {
         let song: &[(&str, usize)] = &[("intro", 16), ("drop", 32), ("break", 16), ("drop", 32), ("outro", 8)];
         let mut lib: Vec<Candidate> =
             sung_dnb().iter().enumerate().map(|(i, c)| mapped_on(c, &format!("s{i}"), 174.0, "8A", song)).collect();
         for (i, c) in lib.iter_mut().enumerate() {
-            c.analysis.camelot = ["8A", "11A"][i % 2].into();
+            relabel(c, ["8A", "11A"][i % 2]);
             c.analysis.key_conf = 0.9;
         }
         let it = intent::parse("dnb set 20 min", &[]);
@@ -3646,7 +3716,7 @@ pub(crate) mod tests {
     fn clashing_drops_are_traded_not_stacked() {
         let mut lib = sung_dnb();
         for (i, c) in lib.iter_mut().enumerate() {
-            c.analysis.camelot = ["8A", "11A"][i % 2].into();
+            relabel(c, ["8A", "11A"][i % 2]);
             c.analysis.key_conf = 0.9;
         }
         let it = intent::parse("crazy dnb 20 min", &[]);
@@ -3744,7 +3814,7 @@ pub(crate) mod tests {
             .filter(|c| c.genres.get("dnb").copied().unwrap_or(0.0) > 0.5)
             .enumerate()
             .map(|(i, mut c)| {
-                c.analysis.camelot = keys[i % keys.len()].into();
+                relabel(&mut c, keys[i % keys.len()]);
                 c
             })
             .collect();
@@ -4148,7 +4218,7 @@ pub(crate) mod tests {
     fn dnb_keyed() -> Vec<Candidate> {
         let mut lib: Vec<Candidate> = library().into_iter().filter(|c| c.track.genre_tag == "Drum & Bass").collect();
         for c in lib.iter_mut() {
-            c.analysis.camelot = "8A".into();
+            relabel(c, "8A");
             c.analysis.key_conf = 0.9;
         }
         lib

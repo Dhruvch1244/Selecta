@@ -34,7 +34,8 @@ const ONSET_LAG: f64 = 0.039;
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
 /// 11: section kinds, per-bar bass and drums, bar line checked against the snare.
-pub const ANALYSIS_VERSION: u32 = 14;
+/// 15: the notes heard in every four bars, and what the song sounds like.
+pub const ANALYSIS_VERSION: u32 = 15;
 /// The oldest results that still mean the same, if a little less exact: used until the
 /// song has been read again. Raise it with the version only when an old field would mislead.
 pub const ANALYSIS_USABLE: u32 = 13;
@@ -143,7 +144,21 @@ pub struct Analysis {
     /// `bpm`, `beat` and `downbeat0` hold until here (None: one tempo throughout).
     #[serde(default)]
     pub change: Option<TempoChange>,
+    /// How strongly the twelve notes (from C) sound in every `NOTE_BARS` bars, 0..255
+    /// (see `harmony.rs`). Empty in results from before version 15.
+    #[serde(default)]
+    #[ts(skip)]
+    pub notes: Vec<[u8; 12]>,
+    /// What its loud parts sound like: the level of `TONE` bands from low to high, dB
+    /// around their mean.
+    #[serde(default)]
+    #[ts(skip)]
+    pub tone: Vec<f32>,
 }
+
+/// Bars to an entry of `Analysis::notes`.
+pub const NOTE_BARS: u32 = 4;
+const TONE: usize = 8;
 
 impl Analysis {
     /// Track time of a bar line.
@@ -789,10 +804,10 @@ const MIN: [f64; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.
 const CAM_MAJ: [u8; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
 const CAM_MIN: [u8; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
 
-/// Chroma -> Krumhansl correlation. Only spectral *peaks* above 100 Hz vote:
+/// How strongly each note sounds in every frame. Only spectral *peaks* above 100 Hz vote:
 /// below that a 10.8 Hz bin spacing spans several semitones (the kick alone
 /// read as A), and whitening each frame stops noisy hats from voting.
-fn key(sp: &Spectrum) -> (String, String, f64) {
+fn note_frames(sp: &Spectrum) -> Vec<[f32; 12]> {
     let (lo, hi) = (sp.bin_of(100.0).max(1), sp.bin_of(2500.0));
     let pcs: Vec<usize> = (lo..hi)
         .map(|k| {
@@ -800,9 +815,9 @@ fn key(sp: &Spectrum) -> (String, String, f64) {
             ((12.0 * (hz / 440.0).log2()).round() as i64 + 9).rem_euclid(12) as usize
         })
         .collect();
-    let mut chroma = [0f64; 12];
+    let mut out = vec![[0f32; 12]; sp.frames];
     let mut row: Vec<f32> = vec![0.0; hi - lo];
-    for f in 0..sp.frames {
+    for (f, chroma) in out.iter_mut().enumerate() {
         let r = sp.row(f);
         for (i, k) in (lo..hi).enumerate() {
             row[i] = log1p10(r[k]);
@@ -813,9 +828,52 @@ fn key(sp: &Spectrum) -> (String, String, f64) {
         for i in 1..row.len() - 1 {
             let v = row[i] - med;
             if v > 0.0 && row[i] > row[i - 1] && row[i] > row[i + 1] {
-                chroma[pcs[i]] += v as f64;
+                chroma[pcs[i]] += v;
             }
         }
+    }
+    out
+}
+
+/// The notes of every `NOTE_BARS` bars, each block against its own strongest.
+fn notes(frames: &[[f32; 12]], fps: f64, a: &Analysis) -> Vec<[u8; 12]> {
+    (0..a.bars)
+        .step_by(NOTE_BARS as usize)
+        .map(|b| {
+            let at = |bar: u32| ((a.bar_time(bar) * fps) as usize).min(frames.len());
+            let (from, to) = (at(b), at((b + NOTE_BARS).min(a.bars)));
+            let mut sum = [0f64; 12];
+            for f in &frames[from.min(to)..to] {
+                sum.iter_mut().zip(f).for_each(|(s, v)| *s += *v as f64);
+            }
+            let top = sum.iter().cloned().fold(1e-9, f64::max);
+            sum.map(|v| (255.0 * (v / top).sqrt()).round() as u8)
+        })
+        .collect()
+}
+
+/// The level of `TONE` bands (60 Hz to 10 kHz) over the louder half of the song.
+fn tone(sp: &Spectrum) -> Vec<f32> {
+    let edge = |i: usize| sp.bin_of(60.0 * (10_000f64 / 60.0).powf(i as f64 / TONE as f64));
+    let loud: Vec<f32> = (0..sp.frames).map(|f| sp.row(f).iter().map(|v| v * v).sum()).collect();
+    let half = percentile(&loud, 50.0);
+    let mut sum = [0f64; TONE];
+    for f in (0..sp.frames).filter(|f| loud[*f] >= half) {
+        for (i, s) in sum.iter_mut().enumerate() {
+            let (a, b) = (edge(i), edge(i + 1).max(edge(i) + 1).min(BINS));
+            *s += sp.row(f)[a.min(b)..b].iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        }
+    }
+    let db = sum.map(|v| 10.0 * (v + 1e-12).log10());
+    let mean = db.iter().sum::<f64>() / TONE as f64;
+    db.iter().map(|v| ((v - mean) * 10.0).round() as f32 / 10.0).collect()
+}
+
+/// Notes -> Krumhansl correlation.
+fn key(frames: &[[f32; 12]]) -> (String, String, f64) {
+    let mut chroma = [0f64; 12];
+    for f in frames {
+        chroma.iter_mut().zip(f).for_each(|(s, v)| *s += *v as f64);
     }
     let norm = |v: &[f64; 12]| {
         let m = v.iter().sum::<f64>() / 12.0;
@@ -1298,7 +1356,7 @@ fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -
     // Named again as one song: the first part's outro is not the song's.
     let (drops, outro_bar) = (joined(&p1.drops, &p2.drops), bar + p2.outro_bar);
     name_sections(&mut sections, &drops, outro_bar, &bar_bass, &bar_drums);
-    Some(Analysis {
+    let mut done = Analysis {
         bpm: p1.bpm,
         beat: p1.beat,
         first_beat: p1.first_beat,
@@ -1315,7 +1373,9 @@ fn join_parts(pcm: &Pcm, range: Option<(f64, f64)>, whole: &Analysis, at: f64) -
         bar_drums,
         change: Some(TempoChange { bar, time, beat: p2.beat }),
         ..whole.clone()
-    })
+    };
+    done.notes = notes(&note_frames(&sp), sp.fps(), &done);
+    Some(done)
 }
 
 fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
@@ -1487,7 +1547,8 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     let mut secs = sections(&feats, &bar_energy, start_bar, &extra);
     name_sections(&mut secs, &drops, outro_bar, &bar_bass, &bar_drums);
 
-    let (key_name, camelot, key_conf) = key(&sp);
+    let heard = note_frames(&sp);
+    let (key_name, camelot, key_conf) = key(&heard);
     let peak_db = 20.0 * (x.iter().fold(0f32, |m, v| m.max(v.abs())) as f64 + 1e-9).log10();
     let loudness = loud_parts_lufs(x, rate as f64);
     let gain_db = norm_gain(loudness, peak_db);
@@ -1504,7 +1565,7 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     let osd = (onset.iter().map(|v| (v - om).powi(2)).sum::<f64>() / onset.len() as f64).sqrt();
     let onset_rate = onset.iter().filter(|v| **v > om + osd).count() as f64 / onset.len() as f64 * fps;
 
-    Analysis {
+    let mut done = Analysis {
         version: ANALYSIS_VERSION,
         duration: dur,
         bpm: (bpm * 1000.0).round() / 1000.0,
@@ -1531,7 +1592,11 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
         onset_rate,
         wave: overview(&sp, x, low_bins.max(1), hi_bin),
         change: None,
-    }
+        notes: vec![],
+        tone: tone(&sp),
+    };
+    done.notes = notes(&heard, sp.fps(), &done);
+    done
 }
 
 fn overview(sp: &Spectrum, x: &[f32], _low: usize, hi_bin: usize) -> WaveOverview {
