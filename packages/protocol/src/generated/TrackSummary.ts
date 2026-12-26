@@ -12,4 +12,8 @@ error: string | null,
 /**
  * A current vocal stem exists (mashups, acapellas, vocal kills work).
  */
-stems: boolean, };
+stems: boolean, 
+/**
+ * The listener's word on it: 1 a favourite, -1 never in a set, 0 nothing said.
+ */
+taste: number, };

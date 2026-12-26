@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use lofty::prelude::*;
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -43,6 +44,8 @@ pub struct TrackSummary {
     pub error: Option<String>,
     /// A current vocal stem exists (mashups, acapellas, vocal kills work).
     pub stems: bool,
+    /// The listener's word on it: 1 a favourite, -1 never in a set, 0 nothing said.
+    pub taste: i32,
 }
 
 #[derive(Serialize, TS, Clone, Debug)]
@@ -115,6 +118,7 @@ impl Library {
             ("hot_cues", "TEXT"),
             // Synced lyrics (LRC) from lrclib; "" = asked, none found.
             ("lyrics", "TEXT"),
+            ("taste", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.iter().any(|c| c == col) {
                 conn.execute(&format!("ALTER TABLE tracks ADD COLUMN {col} {ty}"), [])?;
@@ -180,15 +184,18 @@ impl Library {
     pub fn tracks(&self) -> Result<Vec<TrackSummary>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, path, artist, title, album, genre_tag, duration, analysis, analysis_mtime >= mtime AND analysis_version >= ?1,
+            "SELECT id, path, artist, title, album, genre_tag, duration,
+                    CASE WHEN json_valid(analysis) THEN json_extract(analysis, '$.bpm', '$.key', '$.camelot') END,
+                    analysis_mtime >= mtime AND analysis_version >= ?1,
                     json_extract(llm_tags, '$.mood'),
                     CASE WHEN analysis_mtime >= mtime THEN analysis_error END,
-                    vocals IS NOT NULL AND stems_mtime >= mtime
+                    vocals IS NOT NULL AND stems_mtime >= mtime, taste
              FROM tracks ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE",
         )?;
         let rows = st.query_map([ANALYSIS_USABLE], |r| {
-            let a: Option<String> = r.get(7)?;
-            let parsed = a.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+            // (Only these three: a whole analysis is 20 kB, and reading every one of them took most
+            // of the time it takes to show a library or build a set.)
+            let parsed = r.get::<_, Option<String>>(7)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
             Ok(TrackSummary {
                 id: r.get(0)?,
                 path: r.get(1)?,
@@ -198,12 +205,13 @@ impl Library {
                 genre_tag: r.get(5)?,
                 duration: r.get(6)?,
                 analyzed: r.get::<_, bool>(8)? && parsed.is_some(),
-                bpm: parsed.as_ref().and_then(|v| v["bpm"].as_f64()),
-                key: parsed.as_ref().and_then(|v| v["key"].as_str().map(String::from)),
-                camelot: parsed.as_ref().and_then(|v| v["camelot"].as_str().map(String::from)),
+                bpm: parsed.as_ref().and_then(|v| v[0].as_f64()),
+                key: parsed.as_ref().and_then(|v| v[1].as_str().map(String::from)),
+                camelot: parsed.as_ref().and_then(|v| v[2].as_str().map(String::from)),
                 mood: r.get::<_, Option<String>>(9)?.filter(|m| !m.is_empty()),
                 error: r.get(10)?,
                 stems: r.get(11)?,
+                taste: r.get(12)?,
             })
         })?;
         rows.collect::<std::result::Result<_, _>>().map_err(Into::into)
@@ -229,17 +237,29 @@ impl Library {
     /// Genres are classified on read (cheap string work), so they always
     /// reflect the current profiles without a migration.
     pub fn candidates(&self) -> Result<Vec<Candidate>> {
-        let analysed: Vec<TrackSummary> = self.tracks()?.into_iter().filter(|t| t.analyzed).collect();
-        let mut out = Vec::with_capacity(analysed.len());
-        for t in analysed {
-            if let Some(a) = self.analysis(&t.id)? {
-                let tags = self.tags(&t.id)?;
+        type Raw = (Option<String>, Option<String>, Option<String>);
+        let mut raw: std::collections::HashMap<String, Raw> = {
+            let conn = self.conn.lock().unwrap();
+            let mut st = conn.prepare("SELECT id, analysis, llm_tags, vocal_env FROM tracks")?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let analysed: Vec<(TrackSummary, Raw)> =
+            self.tracks()?.into_iter().filter(|t| t.analyzed).filter_map(|t| raw.remove(&t.id).map(|r| (t, r))).collect();
+        // Side by side: one after the other, a library of 863 songs took 0.6 s each time it was asked.
+        let read: Result<Vec<Option<Candidate>>> = analysed
+            .into_par_iter()
+            .map(|(t, (analysis, tags, env))| {
+                let Some(a) = analysis else { return Ok(None) };
+                let a: Analysis = serde_json::from_str(&a)?;
+                let tags: Option<TrackTags> = tags.and_then(|j| serde_json::from_str(&j).ok());
                 let genres = genres::classify_with(&t.genre_tag, &t.artist, &t.path, Some(a.bpm), tags.as_ref());
-                let vocals = if t.stems { self.vocal_env(&t.id)?.map(|env| crate::stems::vocal_bars(&env, &a)) } else { None };
-                out.push(Candidate { track: t, analysis: a, genres, tags, vocals });
-            }
-        }
-        Ok(out)
+                let env: Option<Vec<f32>> = env.filter(|_| t.stems).and_then(|j| serde_json::from_str(&j).ok());
+                let vocals = env.map(|e| crate::stems::vocal_bars(&e, &a));
+                Ok(Some(Candidate { track: t, analysis: a, genres, tags, vocals }))
+            })
+            .collect();
+        Ok(read?.into_iter().flatten().collect())
     }
 
     /// Remember a failed analysis so it isn't retried every scan, and so the UI
@@ -307,6 +327,12 @@ impl Library {
             Some(j) => Some(serde_json::from_str(&j)?),
             None => None,
         })
+    }
+
+    /// A favourite (1), never in a set (-1), or neither (0).
+    pub fn set_taste(&self, id: &str, taste: i32) -> Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE tracks SET taste=?1 WHERE id=?2", params![taste.signum(), id])?;
+        Ok(())
     }
 
     pub fn delete_set(&self, id: &str) -> Result<()> {

@@ -37,6 +37,7 @@ fn main() {
                 mood: None,
                 error: None,
                 stems: false,
+                taste: 0,
             };
             Some(Candidate { genres: genres::classify("", &artist, p, Some(a.bpm)), track, analysis: a, tags: None, vocals: None })
         })

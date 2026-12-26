@@ -8,6 +8,7 @@ pub mod art;
 pub mod compose;
 pub mod decode;
 pub mod downloads;
+pub mod edit;
 pub mod fx;
 pub mod genres;
 pub mod harmony;

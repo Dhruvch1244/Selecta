@@ -204,10 +204,24 @@ export class Conductor {
     if (!cur || this.index > from || (this.pending && this.pending.index > from)) return false;
     for (let i = 0; i <= from; i++) if (cur.tracks[i]?.id !== plan.tracks[i]?.id) return false;
     // Same objects up to `from` (pending callbacks compare identity); fresh data.
-    Object.assign(cur.tracks[from]!, plan.tracks[from]);
+    const last = cur.tracks[from]!;
+    const was = { layers: JSON.stringify(last.layers), ramp: JSON.stringify(last.ramp), outBar: last.outBar };
+    Object.assign(last, plan.tracks[from]);
     cur.tracks.splice(from + 1, cur.tracks.length, ...plan.tracks.slice(from + 1));
     Object.assign(cur, { ...plan, tracks: cur.tracks });
     for (const i of [...this.loaded.keys()]) if (i > from) this.loaded.delete(i);
+    const ready = this.loaded.get(from);
+    if (ready && JSON.stringify(last.layers) !== was.layers) {
+      this.layerAudio.delete(last);
+      void ready.then(() => this.prepareLayers(last)).catch(() => {});
+    }
+    // Its key was rendered along the old tempo ride, and only as far as the old exit. Not
+    // started yet, it is rendered again; the old one stands in until that is done.
+    const coming = this.index < from && this.pending?.index !== from;
+    if (ready && coming && (JSON.stringify(last.ramp) !== was.ramp || last.outBar > was.outBar + 16)) {
+      const again = this.load(last);
+      again.then(() => this.plan === cur && this.loaded.get(from) === ready && this.index < from && this.pending?.index !== from && this.loaded.set(from, again)).catch(() => {});
+    }
     void this.prepare(this.index + 1).catch(() => {});
     return true;
   }
@@ -291,16 +305,7 @@ export class Conductor {
     if (!t) return Promise.reject(new Error("no such track"));
     let p = this.loaded.get(i);
     if (!p) {
-      // The display waveform is computed here, in slices, a track ahead: in
-      // `Deck.load` it ran at the start of every transition and hitched the decks.
-      p = this.host
-        .loadTrack(t)
-        .then((track) => this.keylocked(t, track))
-        .then(async (track) => {
-          await waveformAsync(track.buffer).catch(() => {});
-          await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
-          return track;
-        });
+      p = this.load(t);
       // Its layers' loops render alongside (a whole track ahead of use).
       void p.then(() => this.prepareLayers(t)).catch(() => {});
       p.catch((e) => {
@@ -310,6 +315,15 @@ export class Conductor {
       this.loaded.set(i, p);
     }
     return p;
+  }
+
+  private async load(t: SetTrack): Promise<LoadedTrack> {
+    const track = await this.keylocked(t, await this.host.loadTrack(t));
+    // The display waveform is computed here, in slices, a track ahead: in
+    // `Deck.load` it ran at the start of every transition and hitched the decks.
+    await waveformAsync(track.buffer).catch(() => {});
+    await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
+    return track;
   }
 
   /**

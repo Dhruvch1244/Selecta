@@ -760,6 +760,7 @@ mod tests {
             mood: None,
             error: None,
             stems: false,
+            taste: 0,
         }
     }
 

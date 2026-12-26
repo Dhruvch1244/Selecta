@@ -17,6 +17,7 @@ use std::time::Duration;
 use selecta_core::analysis::{analyze_pcm, Analysis};
 use selecta_core::compose;
 use selecta_core::decode::{decode_mono, to_analysis_rate};
+use selecta_core::edit;
 use selecta_core::intent;
 use selecta_core::jobs::{GroupProgress, Priority, Scheduler};
 use selecta_core::library::{HotCue, Library, ScanReport, SetSummary, TrackSummary};
@@ -511,6 +512,51 @@ async fn plan_splice(
     .await
 }
 
+/// A set changed by hand (see `edit::apply`). `locked`: how many songs from the start can't
+/// change any more. `save`: keep it as the saved set (not while it plays: the cues in it move).
+#[tauri::command(async)]
+async fn plan_edit(app: State<'_, App>, plan: SetPlan, edit: edit::SetEdit, locked: u32, save: bool) -> Res<SetPlan> {
+    let lib = app.lib.clone();
+    let keylock = app.settings.lock().unwrap().keylock;
+    blocking(move || {
+        let out = edit::apply(&plan, &lib.candidates().map_err(err)?, &edit, locked as usize, keylock)?;
+        if save {
+            lib.save_set(&out).map_err(err)?;
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// Songs that could play instead of the one at `at`.
+#[tauri::command(async)]
+async fn plan_swaps(app: State<'_, App>, plan: SetPlan, at: u32, only: Option<Vec<String>>) -> Res<Vec<edit::Swap>> {
+    let lib = app.lib.clone();
+    let keylock = app.settings.lock().unwrap().keylock;
+    blocking(move || {
+        let mut cands = lib.candidates().map_err(err)?;
+        if let Some(only) = only {
+            cands.retain(|c| only.contains(&c.track.id) || plan.tracks.iter().any(|t| t.id == c.track.id));
+        }
+        Ok(edit::swaps(&plan, &cands, at as usize, 5, keylock))
+    })
+    .await
+}
+
+/// Keep a set as it is now (an edit taken back).
+#[tauri::command(async)]
+async fn set_save(app: State<'_, App>, plan: SetPlan) -> Res<()> {
+    let lib = app.lib.clone();
+    blocking(move || lib.save_set(&plan).map_err(err)).await
+}
+
+/// A favourite (1), never in a set (-1), or neither (0).
+#[tauri::command(async)]
+async fn track_taste(app: State<'_, App>, id: String, taste: i32) -> Res<()> {
+    let lib = app.lib.clone();
+    blocking(move || lib.set_taste(&id, taste).map_err(err)).await
+}
+
 /// More songs for a set that is about to run out (see `planner::carry_on`). By rules: it
 /// has to be there in time, and a set left on all night shouldn't use up anyone's AI.
 #[tauri::command(async)]
@@ -944,7 +990,8 @@ async fn autoplay_config() -> Res<Option<(String, f64, bool, bool, [String; 2])>
         // SELECTA_AUTOPLAY_RECORD=1: record it (WAV + tracklist in Music/Selecta Recordings).
         // SELECTA_AUTOPLAY_FROM=switch_up: start at the song before the set's first such move
         // (sung: at the first song a voice lands on, as it was sung).
-        // SELECTA_AUTOPLAY_DO="dropNow@20 steer:0.2@40": press a live control so many seconds in.
+        // SELECTA_AUTOPLAY_DO="dropNow@20 steer:0.2@40 swap:3@50 takeOut:4@60": press a live control,
+        // or change a song of the set, so many seconds in.
         let extra = ["SELECTA_AUTOPLAY_FROM", "SELECTA_AUTOPLAY_DO"].map(|k| std::env::var(k).unwrap_or_default());
         (p, min, std::env::var_os("SELECTA_AUTOPLAY_AI").is_some(), std::env::var_os("SELECTA_AUTOPLAY_RECORD").is_some(), extra)
     }))
@@ -1068,6 +1115,10 @@ pub fn run() {
             sets_list,
             set_get,
             set_delete,
+            set_save,
+            plan_edit,
+            plan_swaps,
+            track_taste,
             library_tag,
             ai_status,
             ai_test,

@@ -5,7 +5,7 @@
 //   cargo run --release -p selecta-core --example analyze -- *.mp3 > library.json
 // Never bundled: main.tsx only imports this when import.meta.env.DEV is true.
 
-import type { Analysis, SetPlan, TrackSummary } from "@selecta/protocol";
+import type { Analysis, SetEdit, SetPlan, TrackSummary } from "@selecta/protocol";
 
 interface Fixture {
   path: string;
@@ -24,7 +24,7 @@ async function installRealLibrary(): Promise<boolean> {
   const plans: Record<string, SetPlan> = await fetch("/__fixtures__/real-plans.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
   if (!lib) return false;
   const byId = new Map(lib.map((t) => [t.id, t]));
-  const tracks: TrackSummary[] = lib.map((t) => ({ id: t.id, path: t.path, artist: t.artist, title: t.title, album: t.album, genreTag: t.genreTag, duration: t.duration, analyzed: true, bpm: t.analysis.bpm, key: t.analysis.key, camelot: t.analysis.camelot, mood: t.mood, error: null, stems: !!t.vocals }));
+  const tracks: TrackSummary[] = lib.map((t) => ({ id: t.id, path: t.path, artist: t.artist, title: t.title, album: t.album, genreTag: t.genreTag, duration: t.duration, analyzed: true, bpm: t.analysis.bpm, key: t.analysis.key, camelot: t.analysis.camelot, mood: t.mood, error: null, stems: !!t.vocals, taste: 0 }));
   const planList = Object.entries(plans).map(([prompt, p], i) => ({ ...p, id: `real${i}`, prompt }));
   const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     settings_get: () => ({ musicDirs: ["/__fixtures__/lib"], ai: { provider: "off", model: "sonnet", baseUrl: "", binary: "claude", curate: false, tagLibrary: false }, stems: true, keylock: true, outputDelayMs: null, lyricsOnline: true, spotifyClientId: "", setupDone: !new URLSearchParams(location.search).has("setup"), checkUpdates: false }),
@@ -144,8 +144,36 @@ function spotifyHandlers(lib: Record<string, (args: Record<string, unknown>) => 
   };
 }
 
+/** Edits without the planner: the order changes, every song keeps the script it had. */
+function editHandlers(lib: Record<string, (args: Record<string, unknown>) => unknown>): Record<string, (args: Record<string, unknown>) => unknown> {
+  const songs = () => (lib.library_tracks?.({}) ?? []) as TrackSummary[];
+  return {
+    plan_swaps: async (a) => {
+      await new Promise((r) => setTimeout(r, 400));
+      const set = (a.plan as SetPlan).tracks.map((t) => t.id);
+      return songs().filter((t) => !set.includes(t.id)).slice(0, 5).map((t, i) => ({ id: t.id, artist: t.artist, title: t.title, bpm: t.bpm ?? 0, camelot: t.camelot ?? "", why: ["in key with both neighbours", "a favourite, in key with the song before", "a change of key"][i % 3] }));
+    },
+    plan_edit: (a) => {
+      const plan = structuredClone(a.plan as SetPlan);
+      const e = a.edit as SetEdit;
+      const entry = (id: string) => ({ ...structuredClone(plan.tracks[1]!), ...(({ artist, title, path, bpm }) => ({ artist, title, path, bpm: bpm ?? 120 }))(songs().find((t) => t.id === id)!), id });
+      if (e.kind === "swap") plan.tracks[e.at] = { ...plan.tracks[e.at]!, ...entry(e.id) };
+      else if (e.kind === "remove") plan.tracks.splice(e.at, 1);
+      else if (e.kind === "move") plan.tracks.splice(e.to, 0, ...plan.tracks.splice(e.at, 1));
+      else plan.tracks.push(entry(e.id));
+      return plan;
+    },
+    set_save: () => null,
+    track_taste: (a) => {
+      const t = songs().find((x) => x.id === a.id);
+      if (t) t.taste = Number(a.taste);
+      return null;
+    },
+  };
+}
+
 function install(handlers: Record<string, (args: Record<string, unknown>) => unknown>) {
-  Object.assign(handlers, recordingHandlers(), cueHandlers(), spotifyHandlers(handlers));
+  Object.assign(handlers, editHandlers(handlers), recordingHandlers(), cueHandlers(), spotifyHandlers(handlers));
   Object.assign(window, {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     __TAURI_INTERNALS__: {
@@ -169,7 +197,7 @@ export async function installMockBackend(): Promise<void> {
     const [artist, title] = file.replace(/\.[^.]+$/, "").split(" - ");
     const id = `mock${i}`;
     byId.set(id, f);
-    return { id, path: `/__fixtures__/${file}`, artist: artist ?? "", title: title ?? file, album: "", genreTag: "", duration: f.analysis.duration, analyzed: true, bpm: f.analysis.bpm, key: f.analysis.key, camelot: f.analysis.camelot, mood: null, error: null, stems: false };
+    return { id, path: `/__fixtures__/${file}`, artist: artist ?? "", title: title ?? file, album: "", genreTag: "", duration: f.analysis.duration, analyzed: true, bpm: f.analysis.bpm, key: f.analysis.key, camelot: f.analysis.camelot, mood: null, error: null, stems: false, taste: 0 };
   });
   // Vocal stems, if made for the fixtures: dev-fixtures/stems/<file name without extension>.ogg
   const stemOf = (t: TrackSummary) => `/__fixtures__/stems/${(t.path.split("/").pop() ?? "").replace(/\.[^.]+$/, "")}.ogg`;

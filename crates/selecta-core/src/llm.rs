@@ -405,7 +405,7 @@ fn track_row(i: usize, c: &Candidate) -> String {
         "{} | {} | {} | {} | {} | {:.2} | {} | {} | {} | {} | {} | {} | {}",
         i + 1,
         c.track.artist,
-        c.track.title,
+        if c.track.taste > 0 { format!("{} \u{2665}", c.track.title) } else { c.track.title.clone() },
         a.change.map_or(format!("{:.0}", a.bpm), |c| format!("{:.0}->{:.0}", a.bpm, 60.0 / c.beat)),
         a.camelot,
         hot,
@@ -479,7 +479,7 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
           \"picks\": [{{\"n\": 12, \"score\": 9, \"role\": \"opener|builder|peak|closer\", \"move\": \"bootleg\"}}],\n\
           \"layers\": [{{\"src\": 40, \"over\": [12, 25], \"part\": \"riff\"}}],\n\
           \"avoid\": [3, 7]}}\n\n\
-         My library (n | artist | title | bpm | camelot key | energy 0-1 | vocals% | sung hook | drops at | length | genre | mood | language):\n{rows}",
+         My library (n | artist | title | bpm | camelot key | energy 0-1 | vocals% | sung hook | drops at | length | genre | mood | language):\n{liked}{rows}",
         folder = if it.folders.is_empty() || !it.alone {
             String::new()
         } else {
@@ -509,6 +509,11 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
         rapid = it.rapid,
         mash = it.mashups,
         mins = it.duration_min,
+        liked = if wide.iter().any(|c| c.track.taste > 0) {
+            "(\u{2665} marks the listener's favourites: pick them first where they suit the request.)\n"
+        } else {
+            ""
+        },
         rows = rows.join("\n"),
     )
 }

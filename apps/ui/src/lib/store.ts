@@ -66,6 +66,8 @@ interface State {
   status: string;
   decks: Record<AnyDeckId, DeckView>;
   refreshLibrary: () => Promise<void>;
+  /** 1 a favourite, -1 never in a set, 0 neither. */
+  setTaste: (id: string, taste: number) => Promise<void>;
   scan: () => Promise<void>;
   setMusicDirs: (dirs: string[]) => Promise<void>;
   saveSettings: (s: Settings) => Promise<void>;
@@ -124,6 +126,13 @@ export const useApp = create<State>((set, get) => {
       const output = get().output ?? (await api.audioOutput().catch(() => null));
       set({ settings, tracks, output });
       applyOutputDelay(settings, output);
+    },
+
+    setTaste: async (id, taste) => {
+      await api.taste(id, taste);
+      set((s) => ({ tracks: s.tracks.map((t) => (t.id === id ? { ...t, taste } : t)) }));
+      const t = get().tracks.find((x) => x.id === id);
+      if (t) get().setStatus(taste > 0 ? `“${t.title}” is a favourite: sets pick it more often.` : taste < 0 ? `“${t.title}” won't be in a set again.` : `“${t.title}” is treated like any other song.`);
     },
 
     setMusicDirs: async (musicDirs) => {

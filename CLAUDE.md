@@ -26,6 +26,7 @@ cargo run --release -p selecta-core --example analyze -- FILE...   # analyse rea
 cargo run --release -p selecta-core --example grid_check -- FILE... # beat-grid error vs real kicks (ms), per third
 cargo run --release -p selecta-core --example loudness_check -- FILE... # analyser LUFS/peak/gain per file
 cargo run --release -p selecta-core --example plan_db -- COPY.db --keylock [--reanalyse] "PROMPT"...  # real plans
+cargo run --release -p selecta-core --example edit_check -- COPY.db 25 "PROMPT"...  # random edits to real sets, faults counted
 SELECTA_SELFTEST=1 ./target/release/selecta-desktop                  # audio self-test inside the real webview
 ```
 
@@ -57,7 +58,7 @@ pactl unload-module $MOD   # always
 `SELECTA_AUTOPLAY` rescans, plans by rules (no AI quota), plays, logs every
 conductor event and exits. `SELECTA_AUTOPLAY_FROM=switch_up` starts at the song
 before the set's first such move (`sung`: at the first voice on a drop), and `SELECTA_AUTOPLAY_DO="dropNow@20
-steer:0.2@40"` presses the live controls so many seconds in. Check the recording for dropouts, clicks and
+steer:0.2@40 swap:3@50 takeOut:4@60"` presses the live controls (or changes the set) so many seconds in. Check the recording for dropouts, clicks and
 silences, and check that the logged transitions are what the prompt asked for.
 
 ### The landing page (`apps/site`, selecta.dhruvchoudhary.com)
@@ -510,6 +511,13 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   scheduled from `timeOfBar` on a steady grid, and loops on C/D are locked
   to the host's rate. A ramp ends 2 bars before the next move, and layers
   are kept out of its bars (`solo_range`).
+
+- **A set changed while it plays is scripted again from a locked song** (`rescript_as`: steering, a new style,
+  `edit.rs`): it placed no loops, so every steer lost the rest of the set's. The locked song may itself come in
+  over another: taken for an opener, it was sent out while still coming in (30 of 352 random edits). Pairs that
+  stay neighbours keep their move. `Conductor.adopt` renders the locked song's loops and keylock again if they changed.
+- **Reading the library is most of planning a set:** 863 analyses of 20 kB took 0.6 s, one query each, and
+  `tracks()` parsed them all for three fields. `candidates` reads them side by side; ask `tracks()` for fields, not whole analyses.
 
 - **A tempo fader is for hands:** `setTempo` turns the deck at once and re-renders
   keylock 350 ms after the hand rests (a whole song is seconds of work). While a set
