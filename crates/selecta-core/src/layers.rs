@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::analysis::Analysis;
+use crate::harmony;
 use crate::intent::Intent;
 use crate::planner::{
     break_cut_of, camelot_score, phrases, pull_up_of, shift_camelot, vocal_hook, vox, Candidate, Rng, SetTrack, TransitionKind,
@@ -159,21 +161,34 @@ pub fn fit_tempo(src_bpm: f64, host_bpm: f64, part: LayerPart) -> Option<(f64, f
 
 /// (semitones, harmonic score) for the source over the host's key. Riffs
 /// carry a bassline, so they need confident keys and a real match.
-pub fn fit_key(src: &Candidate, host: &SetTrack, host_conf: f64, part: LayerPart) -> Option<(i32, f64)> {
+pub fn fit_key(src: &Candidate, host: &SetTrack, host_a: &Analysis, part: LayerPart) -> Option<(i32, f64)> {
+    // One semitone at most (two bends a voice or a lead audibly), none for a
+    // third drop over two others.
+    let reach = if part == LayerPart::Drop { 0 } else { 1 };
+    // By the notes of the bars it is taken from, where they are known.
+    if let Some((x, y)) = harmony::whole(host_a).zip(material(src, part).and_then(|(b, n)| harmony::over(&src.analysis, b, b + n))) {
+        let (ks, score) = harmony::shift_for(&x, host.key_shift, &y, reach);
+        return (score >= 0.85).then_some((ks, score - 0.06 * (ks as f64).abs()));
+    }
     let hk = shift_camelot(&host.camelot, host.key_shift);
-    let confident = src.analysis.key_conf >= 0.6 && host_conf >= 0.6;
+    let confident = src.analysis.key_conf >= 0.6 && host_a.key_conf >= 0.6;
     if !confident {
         // A guess at the key is how a loop ends up sung out of tune.
         return None;
     }
-    // One semitone at most (two bends a voice or a lead audibly), none for a
-    // third drop over two others.
-    let reach = if part == LayerPart::Drop { 0 } else { 1 };
     let need = 0.85;
     (-reach..=reach)
         .map(|ks| (ks, camelot_score(&shift_camelot(&src.analysis.camelot, ks), &hk) - 0.06 * (ks as f64).abs()))
         .filter(|(ks, s)| *s + 0.06 * (*ks as f64).abs() >= need)
         .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Whether bars `at` of `src`, moved by `shift`, fit `t` as it is heard.
+fn in_key_with(src: &Candidate, at: (u32, u32), shift: i32, t: &SetTrack, a: &Analysis) -> bool {
+    if let Some((x, y)) = harmony::whole(a).zip(harmony::over(&src.analysis, at.0, at.0 + at.1)) {
+        return harmony::fit(&x, &y, shift - t.key_shift) >= 0.85;
+    }
+    a.key_conf >= 0.6 && camelot_score(&shift_camelot(&src.analysis.camelot, shift), &shift_camelot(&t.camelot, t.key_shift)) >= 0.85
 }
 
 /// Host bars free of transitions, for track `i`: after the previous track
@@ -289,7 +304,7 @@ pub fn place(
                 if !starts.iter().any(|b| fit_at(*b).is_some()) {
                     continue;
                 }
-                let Some((shift, key)) = fit_key(s, &tracks[i], ha.key_conf, part) else {
+                let Some((shift, key)) = fit_key(s, &tracks[i], ha, part) else {
                     continue;
                 };
                 // The best window: over the host's energetic bars, and for a
@@ -385,7 +400,6 @@ pub fn place(
         let inc = |x: u32| (nt.in_bar + x).saturating_sub(nt.trans.enter_at);
         // Over the mix: the host has finished any tempo ride by now.
         let host_bpm = hosts[i].analysis.bpm_at(drop) * tracks[i].exit_rate();
-        let in_key = shift_camelot(&nt.camelot, nt.key_shift);
         for (si, (s, set_at, fit)) in srcs.iter().enumerate() {
             let ai = ai_wants(&s.track.id, &hosts[i].track.id, LayerPart::Drop)
                 || ai_wants(&s.track.id, &hosts[i + 1].track.id, LayerPart::Drop);
@@ -401,8 +415,8 @@ pub fn place(
             let Some(loop_at) = material(s, LayerPart::Drop) else { continue };
             let Some((ratio, rate)) = fit_tempo(s.analysis.bpm_at(loop_at.0), host_bpm, LayerPart::Drop) else { continue };
             // A lead over two tracks: in key with both, and the keys known.
-            let Some((shift, key)) = fit_key(s, &tracks[i], hosts[i].analysis.key_conf, LayerPart::Drop) else { continue };
-            if hosts[i + 1].analysis.key_conf < 0.6 || camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.85 {
+            let Some((shift, key)) = fit_key(s, &tracks[i], &hosts[i].analysis, LayerPart::Drop) else { continue };
+            if !in_key_with(s, loop_at, shift, nt, &hosts[i + 1].analysis) {
                 continue;
             }
             let bonus = if kind == LayerKind::Callback { 0.3 } else { 0.5 * fit.min(1.0) - 0.1 };
@@ -446,8 +460,8 @@ pub fn place(
             };
             let Some(loop_at) = material(s, LayerPart::Vocal) else { continue };
             let Some((ratio, rate)) = fit_tempo(s.analysis.bpm_at(loop_at.0), host_bpm, LayerPart::Vocal) else { continue };
-            let Some((shift, key)) = fit_key(s, &tracks[i], hosts[i].analysis.key_conf, LayerPart::Vocal) else { continue };
-            if hosts[i + 1].analysis.key_conf < 0.6 || camelot_score(&shift_camelot(&s.analysis.camelot, shift), &in_key) < 0.85 {
+            let Some((shift, key)) = fit_key(s, &tracks[i], &hosts[i].analysis, LayerPart::Vocal) else { continue };
+            if !in_key_with(s, loop_at, shift, nt, &hosts[i + 1].analysis) {
                 continue;
             }
             let ai = ai_wants(&s.track.id, &hosts[i].track.id, LayerPart::Vocal)

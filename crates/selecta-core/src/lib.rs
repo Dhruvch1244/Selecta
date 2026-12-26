@@ -10,6 +10,7 @@ pub mod decode;
 pub mod downloads;
 pub mod fx;
 pub mod genres;
+pub mod harmony;
 pub mod intent;
 pub mod jobs;
 pub mod layers;
