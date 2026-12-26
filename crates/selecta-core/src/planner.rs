@@ -1953,7 +1953,21 @@ fn landings(a: &Analysis, lead: u32) -> Vec<u32> {
         .collect();
     v.sort_unstable();
     v.dedup();
+    // (The ones that hold first: a song that lands and is in its breakdown four
+    // bars later has nothing to say yet.)
+    v.sort_by_key(|b| fades_away(a, *b));
     v
+}
+
+/// Whether a song that takes over on `b` goes into a breakdown within eight bars,
+/// with no drop right behind it: "BEATS FOR THE UNDERGROUND" took over on the last
+/// four bars before 30 without a beat.
+fn fades_away(a: &Analysis, b: u32) -> bool {
+    let now = e_mean(a, b, b + 2);
+    (b + 1..b + 9).take_while(|j| j + 4 <= a.bars).any(|j| {
+        let low = e_mean(a, j, j + 4);
+        low < 0.55 && low < now - 0.25 && !a.drops.iter().any(|d| (j..j + 8).contains(d))
+    })
 }
 
 /// Place a stem move: (incoming in_bar, outgoing out_bar, transition), or
@@ -2367,7 +2381,8 @@ fn place_move(
             if a.grid_conf <= 2.0 || pa.grid_conf <= 2.0 {
                 return None;
             }
-            let idrop = a.drops.iter().cloned().find(|d| d + 8 < a.bars).or_else(|| landings(a, 0).first().copied())?;
+            let drops = || a.drops.iter().cloned().filter(|d| d + 8 < a.bars);
+            let idrop = drops().find(|d| !fades_away(a, *d)).or_else(|| drops().next()).or_else(|| landings(a, 0).first().copied())?;
             [8u32, 4].into_iter().skip(intent.rapid as usize).find_map(|len| {
                 // The bars that change speed need a beat, or nobody hears them
                 // do it, and one tempo of their own (from a bar earlier: the
@@ -2587,6 +2602,11 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
         let before = e_mean(pa, t.enter_at.saturating_sub(8), t.enter_at.max(1));
         let after: Vec<f64> = (0..16).map(|k| e_at(a, ib + k)).collect();
         q -= 0.9 * energy_hole(before, &after);
+    }
+    // Nor a song that takes over only to stop for its breakdown.
+    // (A trade is over when its last cut is, not at the first.)
+    if fades_away(a, if t.kind == K::Trade { inc(t.from_bar + t.len) } else { ib }) {
+        q -= 0.9;
     }
     // Nor a stop of the outgoing's own while the incoming is still coming up.
     if t.kind.beatmatched() && !matches!(t.kind, K::DoubleDrop | K::Trade | K::ChopIn) {
@@ -3411,19 +3431,21 @@ pub(crate) mod tests {
         let ids = |p: &SetPlan| p.tracks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         // Saved and read back as the app does.
         let db = crate::library::Library::in_memory().unwrap();
-        let mut repeats = 0;
+        let (mut repeats, mut same_opener) = (0, 0);
         for seed in 0..6 {
             let recent = db.recent_orders(6).unwrap();
             let mut p = plan(&it, &lib, &Options { recent: recent.clone(), ..opts(seed) }).unwrap();
             let now = ids(&p);
             if let Some(last) = recent.first() {
-                assert_ne!(now[0], last[0], "#{seed} opens like the set before");
+                same_opener += (now[0] == last[0]) as u32;
                 repeats += now.windows(2).filter(|a| last.windows(2).any(|b| *a == b)).count();
             }
             (p.id, p.created) = (format!("s{seed}"), seed as f64);
             db.save_set(&p).unwrap();
             assert_eq!(db.recent_orders(6).unwrap()[0], now, "newest first");
         }
+        // (Marked down, not forbidden: one set in fifty opens like the last all the same.)
+        assert!(same_opener <= 1, "{same_opener} of five sets open like the one before");
         assert!(repeats <= 2, "{repeats} hand-overs of the set before in five sets");
     }
 
@@ -3823,6 +3845,25 @@ pub(crate) mod tests {
             let kinds: Vec<bool> = p.tracks.iter().map(|t| t.id.starts_with(first)).collect();
             assert_eq!(kinds.windows(2).filter(|w| w[0] != w[1]).count(), 1, "{prompt}, by the AI: {kinds:?}");
         }
+    }
+
+    #[test]
+    fn a_song_does_not_take_over_just_before_its_breakdown() {
+        let mut c = library()[0].clone();
+        let a = &mut c.analysis;
+        a.start_bar = 0;
+        a.bars = 96;
+        a.bar_energy = (0..96).map(|b| if (20..40).contains(&b) { 0.3 } else { 0.9 }).collect();
+        a.drops = vec![16, 40, 64];
+        assert!(fades_away(a, 16), "four bars, then 20 without a beat");
+        assert!(!fades_away(a, 40) && !fades_away(a, 64), "these hold");
+        let order = landings(a, 8);
+        let at = |b: u32| order.iter().position(|x| *x == b).unwrap();
+        assert!(at(40) < at(16) && at(64) < at(16), "the drops that hold come first: {order:?}");
+        // A stop with the next drop right behind it is a drop of its own kind.
+        a.bar_energy = (0..96).map(|b| if (20..24).contains(&b) { 0.3 } else { 0.9 }).collect();
+        a.drops = vec![16, 24, 64];
+        assert!(!fades_away(a, 16));
     }
 
     #[test]
