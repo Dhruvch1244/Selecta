@@ -105,17 +105,40 @@ interface Pending {
   rushed?: boolean;
 }
 
+/** What `slotWeights` found, by first bar and slot. */
+const weighed = new WeakMap<AudioBuffer, Map<string, Weight[]>>();
+
+/** `slotWeights` ahead of the move, a slot a turn: 32 bars of stems at once froze the picture right on the drop. */
+async function weighAhead(track: LoadedTrack, bar: number): Promise<void> {
+  if (track.buffer.numberOfChannels < 6) return;
+  for (let i = 0; i < SLOTS; i++) {
+    slotWeights(track, bar, i, i + 1);
+    await new Promise((ok) => setTimeout(ok, 0));
+  }
+}
+
 /** How hard a stem track's bassline, top and kit hit in the 16 bars from `bar`; copies two bars at a time. */
-function slotWeights(track: LoadedTrack, bar: number): Weight[] {
+function slotWeights(track: LoadedTrack, bar: number, first = 0, end = SLOTS): Weight[] {
   const [g, b] = [gridOf(track.analysis), track.buffer];
-  return Array.from({ length: SLOTS }, (_, i) => i).flatMap((i) => {
+  const known = weighed.get(b) ?? new Map<string, Weight[]>();
+  weighed.set(b, known);
+  return Array.from({ length: end - first }, (_, i) => first + i).flatMap((i) => {
+    const key = `${bar}:${i}`;
+    const had = known.get(key);
+    if (had) return had;
+    const w = weighSlot(i);
+    known.set(key, w);
+    return w;
+  });
+
+  function weighSlot(i: number): Weight[] {
     const [a, z] = [i, i + 1].map((k) => Math.round(posOfBar(g, bar + k * SLOT_BARS) * b.sampleRate)) as [number, number];
     if (z > b.length) return [];
     const [music, drums] = [new Float32Array(z - a), new Float32Array(z - a)];
     b.copyFromChannel(music, 0, a);
     b.copyFromChannel(drums, 4, a);
     return [weigh(music, drums, b.sampleRate, track.analysis.gainDb)];
-  });
+  }
 }
 
 export class Conductor {
@@ -323,7 +346,18 @@ export class Conductor {
     // `Deck.load` it ran at the start of every transition and hitched the decks.
     await waveformAsync(track.buffer).catch(() => {});
     await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
+    void this.weighDrops(t, track);
     return track;
+  }
+
+  /** Both songs of a double drop into or out of `t`, weighed long before they share the floor. */
+  private async weighDrops(t: SetTrack, track: LoadedTrack): Promise<void> {
+    const shared = (x: SetTrack | undefined) => (x?.trans.kind === "double_drop" ? x.trans.swapAt : null);
+    const swap = shared(t);
+    if (swap !== null) await weighAhead(track, t.inBar + swap - t.trans.enterAt);
+    const tracks = this.plan?.tracks ?? [];
+    const out = shared(tracks[tracks.indexOf(t) + 1]);
+    if (out !== null) await weighAhead(track, out);
   }
 
   /**
@@ -430,6 +464,8 @@ export class Conductor {
     if (flip) console.info(`layer riff: ${l.title} over ${host.title}: flipped`);
     const buffer = vocal ? chop?.buffer : (flip ?? loopBuffer(this.engine.ctx, shifted, a, len));
     if (!buffer) return null;
+    // (Its picture too: `Deck.load` drew it as the loop came in, and the decks stood still for 120 ms.)
+    await waveformAsync(buffer).catch(() => {});
     let gainDb = src.analysis.gainDb;
     if (chop) {
       // A sung hook alone is far quieter than the song it came from, and

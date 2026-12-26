@@ -15,10 +15,19 @@ export interface Level {
  * `unsung`: without the voice, where the track has it apart (channels 2 and 3).
  */
 export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0, unsung = false): Level {
+  return above(mixOf(src, from, secs, unsung), src.sampleRate, hz);
+}
+
+/** The song's level, and what a high-pass at `hz` leaves of it (`unsung`: without the voice). */
+export function thinned(src: ChannelBuffer, from: number, secs: number, hz: number, unsung = false): [full: Level, left: Level] {
+  const mix = mixOf(src, from, secs, false);
+  return [above(mix, src.sampleRate, 0), above(unsung ? mixOf(src, from, secs, true) : mix, src.sampleRate, hz)];
+}
+
+function mixOf(src: ChannelBuffer, from: number, secs: number, unsung: boolean): Float32Array {
   const sr = src.sampleRate;
   const a = Math.min(src.length, Math.max(0, Math.round(from * sr)));
   const b = Math.min(src.length, Math.max(a, Math.round((from + secs) * sr)));
-  if (b <= a) return { rms: 0, peak: 0 };
   const mix = new Float32Array(b - a);
   // Pairs of channels: half of each is the mono of its stem.
   const scale = src.numberOfChannels > 1 ? 0.5 : 1;
@@ -27,6 +36,11 @@ export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0, 
     const d = src.getChannelData(c);
     for (let i = a; i < b; i++) mix[i - a]! += d[i]! * scale;
   }
+  return mix;
+}
+
+function above(mix: Float32Array, sr: number, hz: number): Level {
+  if (!mix.length) return { rms: 0, peak: 0 };
   // Butterworth high-pass, second order.
   const w = (2 * Math.PI * Math.max(hz, 1)) / sr;
   const alpha = Math.sin(w) / Math.SQRT2;
@@ -34,12 +48,26 @@ export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0, 
   const a0 = 1 + alpha;
   const [b0, a1, a2] = [(1 + cos) / 2 / a0, (-2 * cos) / a0, (1 - alpha) / a0];
   // (From where the audio is: starting at 0 is a click of its own.)
-  let [x1, x2, y1, y2, sum, peak] = [mix[0]!, mix[0]!, 0, 0, 0, 0];
-  for (const x of mix) {
-    const y = hz > 0 ? b0 * (x - 2 * x1 + x2) - a1 * y1 - a2 * y2 : x;
-    [x2, x1, y2, y1] = [x1, x, y1, y];
+  // (Plain variables: swapping them as arrays made this loop most of a 260 ms freeze.)
+  let x1 = mix[0]!;
+  let x2 = x1;
+  let y1 = 0;
+  let y2 = 0;
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < mix.length; i++) {
+    const x = mix[i]!;
+    let y = x;
+    if (hz > 0) {
+      y = b0 * (x - 2 * x1 + x2) - a1 * y1 - a2 * y2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+    }
     sum += y * y;
-    if (Math.abs(y) > peak) peak = Math.abs(y);
+    const m = y < 0 ? -y : y;
+    if (m > peak) peak = m;
   }
   return { rms: Math.sqrt(sum / mix.length), peak };
 }

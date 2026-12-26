@@ -11,7 +11,7 @@
 import { gridOf, posOfBar } from "./grid";
 import { switchAt, switchCurve } from "./ramp";
 import { type Deck, EQ_KILL_DB, EQ_LOW_HZ } from "./deck";
-import { bassCutGain, levelOf, makeup } from "./level";
+import { bassCutGain, levelOf, makeup, thinned } from "./level";
 import { loopBuffer } from "./loop";
 import { hand, renderScratch, type Scratch } from "./scratch";
 
@@ -95,6 +95,20 @@ function impulse(ctx: BaseAudioContext, kind: string): AudioBuffer {
   }
   irCache.set(key, b);
   return b;
+}
+
+/**
+ * Measuring that needn't be done at once: a step a turn, in order, so the picture keeps moving
+ * (16 beats of six channels in one go froze it for 260 ms). Effects are fired over a second
+ * before `at`, and this is done in a fraction of that; one fired late, or offline, does it all now.
+ */
+function spread(ctx: BaseAudioContext, steps: readonly (() => void)[], at: number): void {
+  if ("startRendering" in ctx || at - ctx.currentTime < 0.5) return steps.forEach((s) => s());
+  const next = (i: number) => {
+    steps[i]?.();
+    if (i + 1 < steps.length) setTimeout(() => next(i + 1), 0);
+  };
+  next(0);
 }
 
 /** Insert: route slotIn -> chain -> slotOut for [t0,t1] with a short crossfade, dry muted. */
@@ -225,7 +239,7 @@ const F: Record<string, Impl> = {
     const tr = o.deck.track;
     const from = o.deck.position(o.t0);
     const secs = (o.t1 - o.t0) * o.deck.rate;
-    const left = tr ? bassCutGain(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, EQ_LOW_HZ)) : 0;
+    const left = tr ? bassCutGain(...thinned(tr.buffer, from, secs, EQ_LOW_HZ)) : 0;
     const cut = left > 0 ? Math.max(EQ_KILL_DB, 20 * Math.log10(left)) : EQ_KILL_DB;
     o.deck.automate([
       { side: "out", target: "low", at: o.t0 - e, value: 0 },
@@ -336,12 +350,14 @@ const F: Record<string, Impl> = {
     const g = fx.ctx.createGain();
     g.gain.setValueAtTime(1, o.t0);
     const n = Math.max(1, Math.round((o.t1 - o.t0) / o.beat));
-    for (let b = 0; b < n; b++) {
+    // (Where each beat is, now: a pull-up or a jump later on is not this sweep's.)
+    const beats = Array.from({ length: n }, (_, b) => {
       const from = o.deck.position(o.t0 + b * o.beat);
-      const secs = ride ? (o.deck.position(o.t0 + (b + 0.9) * o.beat) - from) / 0.9 : o.beat * o.deck.rate;
-      const lift = makeup(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, sweepHz(top, (b + 0.5) / n), ride));
-      g.gain.linearRampToValueAtTime(lift, o.t0 + ((b + 0.5) * (o.t1 - o.t0)) / n);
-    }
+      return { from, secs: ride ? (o.deck.position(o.t0 + (b + 0.9) * o.beat) - from) / 0.9 : o.beat * o.deck.rate };
+    });
+    spread(fx.ctx, beats.map(({ from, secs }, b) => () => {
+      g.gain.linearRampToValueAtTime(makeup(...thinned(tr.buffer, from, secs, sweepHz(top, (b + 0.5) / n), ride)), o.t0 + ((b + 0.5) * (o.t1 - o.t0)) / n);
+    }), o.t0);
     f.connect(g);
     k.push(g);
     return g;
