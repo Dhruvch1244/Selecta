@@ -204,7 +204,7 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
   // Builds thin a song out but never empty it: a roll and a sweep hold their level
   // into the drop, and a bass cut leaves something of a song that is all sub.
   {
-    const quietest = async (id: string, beats: number, high: number) => {
+    const quietest = async (id: string, beats: number, high: number, ratio?: number) => {
       const ctx = new OfflineAudioContext(2, 8 * SR, SR);
       const buf = ctx.createBuffer(2, 20 * SR, SR);
       for (let c = 0; c < 2; c++) {
@@ -214,7 +214,7 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       const deck = new Deck(ctx, "A", ctx.destination);
       deck.load({ id: "t", artist: "", title: "", buffer: buf, analysis: fakeAnalysis(20) });
       deck.play(0, 4);
-      const fired = fire({ ctx, master: ctx.destination }, id, { deck, at: 2, beats });
+      const fired = fire({ ctx, master: ctx.destination }, id, { deck, at: 2, beats, ...(ratio ? { ratio } : {}) });
       const d = (await ctx.startRendering()).getChannelData(0);
       const level = (t: number, secs: number) => {
         let s = 0;
@@ -227,6 +227,8 @@ export async function selfTest(onResult?: (r: SelfTestResult) => void): Promise<
       return fired ? low : -Infinity;
     };
     const [roll, cut, sweep] = [await quietest("roll_build:2", 8, 0.08), await quietest("bass_cut:2", 2, 0.01), await quietest("hp_sweep:2", 8, 0.3)];
+    const ride = await quietest("switch_up:x", 8, 0.3, 175 / 150);
+    add("a ride into another tempo keeps the room, quietest moment (dB)", ride, ride > -10, "> -10");
     add(
       "a roll, a sweep and a bass cut keep the room, quietest moment (dB)",
       Math.min(roll, cut, sweep),

@@ -411,6 +411,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   14-26 dB down for the last second before a drop. It stops at 2.5 kHz and is lifted
   beat by beat (`makeup`). To tell a hole the mix made from a song's own stop, lay the
   recording beside the original file at the same bar: half of them are the song's.
+- **A ride's sweep needs that too:** in a switch-up `hp_sweep` skipped the lift, because the song isn't
+  where the grid says: 12 dB down before the drop. `Deck.position(t)` knows where it is during a ride.
+- **Look at what follows a drop before landing on it:** 13 of 405 hand-overs went to a song that was in
+  its breakdown four to eight bars later (3 of 13 switch-ups: they took the first drop). `fades_away`
+  sorts those last in `landings` and marks them down in `quality`. To tell a quiet spot's cause, read
+  the song's `bar_energy` at that bar: matching the recording to the file misleads under a loop or a ride.
 - **A shape in the prompt is the arc:** "starts liquid and builds up" and "hard first
   then calm down" both got their genre's rave curve. `intent::shape` reads them as `rise`
   and `fall`; "crazy build ups" (before a drop) isn't one.

@@ -319,8 +319,10 @@ const F: Record<string, Impl> = {
   },
 
   hp_sweep: (fx, o) => insert(fx, o.deck, o.t0, o.t1, (i, k) => {
-    // (A roll holds its own level, and a switch-up isn't where the grid says.)
-    const alone = o.param !== "roll" && o.param !== "x";
+    // (A roll holds its own level.)
+    const alone = o.param !== "roll";
+    // A switch-up isn't where the grid says, but its deck knows; and its voice is out by now.
+    const ride = o.param === "x";
     const top = o.param === "roll" ? ROLL_TOP_HZ : SWEEP_TOP_HZ;
     const f = bq(fx.ctx, "highpass", 30, 2);
     f.frequency.setValueAtTime(30, o.t0);
@@ -334,10 +336,10 @@ const F: Record<string, Impl> = {
     const g = fx.ctx.createGain();
     g.gain.setValueAtTime(1, o.t0);
     const n = Math.max(1, Math.round((o.t1 - o.t0) / o.beat));
-    const secs = o.beat * o.deck.rate;
     for (let b = 0; b < n; b++) {
       const from = o.deck.position(o.t0 + b * o.beat);
-      const lift = makeup(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, sweepHz(top, (b + 0.5) / n)));
+      const secs = ride ? (o.deck.position(o.t0 + (b + 0.9) * o.beat) - from) / 0.9 : o.beat * o.deck.rate;
+      const lift = makeup(levelOf(tr.buffer, from, secs), levelOf(tr.buffer, from, secs, sweepHz(top, (b + 0.5) / n), ride));
       g.gain.linearRampToValueAtTime(lift, o.t0 + ((b + 0.5) * (o.t1 - o.t0)) / n);
     }
     f.connect(g);

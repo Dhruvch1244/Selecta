@@ -10,8 +10,11 @@ export interface Level {
   peak: number;
 }
 
-/** Level of `secs` seconds from `from`, all channels mixed (stems add up to the song), above `hz`. */
-export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0): Level {
+/**
+ * Level of `secs` seconds from `from`, all channels mixed (stems add up to the song), above `hz`.
+ * `unsung`: without the voice, where the track has it apart (channels 2 and 3).
+ */
+export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0, unsung = false): Level {
   const sr = src.sampleRate;
   const a = Math.min(src.length, Math.max(0, Math.round(from * sr)));
   const b = Math.min(src.length, Math.max(a, Math.round((from + secs) * sr)));
@@ -20,6 +23,7 @@ export function levelOf(src: ChannelBuffer, from: number, secs: number, hz = 0):
   // Pairs of channels: half of each is the mono of its stem.
   const scale = src.numberOfChannels > 1 ? 0.5 : 1;
   for (let c = 0; c < src.numberOfChannels; c++) {
+    if (unsung && src.numberOfChannels >= 4 && (c === 2 || c === 3)) continue;
     const d = src.getChannelData(c);
     for (let i = a; i < b; i++) mix[i - a]! += d[i]! * scale;
   }
