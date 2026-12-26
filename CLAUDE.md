@@ -449,6 +449,14 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   *or* a sweep (a riser under the roll only at chaos >= 0.75), a roll only
   where the bars it loops have drums, and a track that builds into its own
   drop (`builds_itself`) gets at most a one-beat bass cut.
+- **The same build before every drop is a pattern:** over one library's saved sets, `riser:8`, `hp_sweep:4` and `roll_build:1`
+  were most of all effects. Builds now draw from more (`mobius`, `tri_roll`), and `stem_buttons` solos the singer or the kit
+  for a bar, once a song. Count effects over real plans after a change, not one set.
+- **Bars of nothing are skipped whole** (`break_cuts`, `dead`): four silent bars are 5.5 s at 174 BPM and 11 s in a song counted
+  at 87, under every other limit. A bar is that long for a rewind too: its breath is at most 0.55 s.
+- **A new move needs:** `TransitionKind` (`ALL`, `from_id`, `id`), `place_move`, `quality`, its weight and its decay per use, `styles.rs`,
+  the AI's list in `llm.rs`, `schedule.ts`, the conductor's `beatmatched` list and `MOVE_LABEL`.
+- **Five apps recording side by side don't fit in 16 GB:** at 0.6 GB free the picture froze for 0.75 s (the sound held). Two or three do.
 - **A DJ style leans, it doesn't force** (`styles.rs`): it multiplies the genre's move weights and sets
   play length, loops, blend length and pull-ups; `place_move` and `quality` still decide. After a change
   compare the styles on real plans (warehouse: over half blends, bass and drum swaps; sunrise: melts first).

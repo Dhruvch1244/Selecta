@@ -84,6 +84,14 @@ async function fadeInStartDb(): Promise<number> {
  * it fired, and the RMS after the effect window, which must be audible again
  * for slip-mode overrides (the track resumes on its grid afterwards).
  */
+/** The same sound as a stem track: a third of it each in the music, the voice and the drums. */
+function stemmed(b: AudioBuffer): AudioBuffer {
+  const out = new AudioBuffer({ numberOfChannels: 6, length: b.length, sampleRate: b.sampleRate });
+  const third = b.getChannelData(0).map((v) => v / 3);
+  for (let c = 0; c < 6; c++) out.copyToChannel(third, c);
+  return out;
+}
+
 async function renderFx(id: string, beats: number, at = 0.25): Promise<{ fired: boolean; peak: number; afterDb: number; finite: boolean; jump: number; beforeDb: number }> {
   const secs = 3;
   const ctx = new OfflineAudioContext(2, secs * SR, SR);
@@ -92,7 +100,7 @@ async function renderFx(id: string, beats: number, at = 0.25): Promise<{ fired: 
   // (A break cut lands up to 24 bars on.)
   const len = secs + (id.startsWith("cut:") ? 60 : 4);
   // The track must outlast the render, or "silent afterwards" means the file ran out, not that the effect broke it.
-  deck.load({ id: "t", artist: "", title: "", buffer: sine(ctx, 220, 0.25, len), analysis: fakeAnalysis(len) });
+  deck.load({ id: "t", artist: "", title: "", buffer: id.startsWith("solo:") ? stemmed(sine(ctx, 220, 0.25, len)) : sine(ctx, 220, 0.25, len), analysis: fakeAnalysis(len) });
   deck.play(0, 0.5);
   // 120 BPM: beat = 0.5 s. Effects start at 0.25 s; at most 2 s long here.
   const fired = fire({ ctx, master: ctx.destination }, id, { deck, at, beats: Math.min(beats, 4) });
