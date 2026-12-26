@@ -545,6 +545,9 @@ pub(crate) fn one_each<'a>(library: &'a [Candidate], folders: &[String]) -> Vec<
             }
         }
     }
+    // A song never to be played: no copy of it either.
+    let never: Vec<&Candidate> = library.iter().filter(|c| c.track.taste < 0).collect();
+    out.retain(|c| !never.iter().any(|n| same_song(n, c)));
     out
 }
 
@@ -594,18 +597,19 @@ pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], max: usize, seed
     for (c, f) in v.iter_mut() {
         let heard = recent.iter().any(|set| set.contains(&c.track.id));
         *f -= 0.25 * rng.next_f64() + if heard { 0.12 } else { 0.0 };
+        *f += if c.track.taste > 0 { 0.3 } else { 0.0 };
     }
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.into_iter().take(max).map(|(c, _)| c).collect()
 }
 
-fn same_song(a: &Candidate, b: &Candidate) -> bool {
+pub(crate) fn same_song(a: &Candidate, b: &Candidate) -> bool {
     let key = |c: &Candidate| song_key(&c.track.artist, &c.track.title);
     a.track.id == b.track.id || key(a).zip(key(b)).is_some_and(|((x, ax), (y, ay))| x == y && ax.iter().any(|a| ay.contains(a)))
 }
 
 /// Which leg of the set a song belongs to: the one it suits best, the earlier if it is a tie.
-fn leg_of(c: &Candidate, parts: &[Intent]) -> usize {
+pub(crate) fn leg_of(c: &Candidate, parts: &[Intent]) -> usize {
     let mut best = (f64::MIN, 0);
     for (i, p) in parts.iter().enumerate() {
         let f = fit(c, p);
@@ -704,7 +708,7 @@ impl Work<'_> {
     }
 }
 
-fn fit(c: &Candidate, it: &Intent) -> f64 {
+pub(crate) fn fit(c: &Candidate, it: &Intent) -> f64 {
     let mut f = if it.genres.is_empty() {
         0.6
     } else {
@@ -890,6 +894,25 @@ fn tone_steps(work: &[Work]) -> Vec<f64> {
     all.iter().map(|d| (d / wide).min(1.0)).collect()
 }
 
+/// Too far apart in tempo to be mixed.
+pub(crate) fn jumps(a: &Analysis, b: &Analysis, keylock: bool) -> bool {
+    (fold_ratio(a.exit_bpm(), b.bpm) - 1.0).abs() > match_window(keylock)
+}
+
+/// How well one song mixes into another, by key and tempo.
+pub(crate) fn mix_score(a: &Analysis, b: &Analysis, keylock: bool) -> f64 {
+    let (ks, key, _) = harmony::pair(a, 0, b, keylock);
+    // (Only stem moves may shift by two semitones; anything else would play the clash.)
+    // A song in its own key comes first: in 1,557 recorded DJ sets 2.5% were shifted
+    // (Kim et al., ISMIR 2020), and at 0.08 a semitone it was 28% of ours.
+    0.7 * (key - SHIFT_COST[ks.unsigned_abs().min(2) as usize]) + tempo_score(a.exit_bpm(), b.bpm)
+}
+
+/// Target energy per position, for drawing the arc.
+pub(crate) fn arc_of(intent: &Intent, n: usize) -> Vec<f64> {
+    (0..n).map(|i| (arc_at(&intent.arc, i as f64 / (n.max(2) - 1) as f64) * 1000.0).round() / 1000.0).collect()
+}
+
 /// What a whole running order is worth: every song near the energy arc, every
 /// neighbour a mix that works. Picking song after song (the beam search
 /// alone) leaves the misfits for the end: a 45-minute hip hop set changed
@@ -921,13 +944,8 @@ impl Flow {
         let far = tone_steps(work);
         for (i, p) in work.iter().enumerate() {
             for (j, w) in work.iter().enumerate().filter(|x| x.0 != i) {
-                let (ks, key, _) = harmony::pair(p.a(), 0, w.a(), keylock);
-                let (from, to) = (p.a().exit_bpm(), w.a().bpm);
-                jump[i * n + j] = (fold_ratio(from, to) - 1.0).abs() > match_window(keylock);
-                // (Only stem moves may shift by two semitones; anything else would play the clash.)
-                // A song in its own key comes first: in 1,557 recorded DJ sets 2.5% were shifted
-                // (Kim et al., ISMIR 2020), and at 0.08 a semitone it was 28% of ours.
-                edge[i * n + j] = 0.7 * (key - SHIFT_COST[ks.unsigned_abs().min(2) as usize]) + 1.0 * tempo_score(from, to)
+                jump[i * n + j] = jumps(p.a(), w.a(), keylock);
+                edge[i * n + j] = mix_score(p.a(), w.a(), keylock)
                     - if p.genre.map(|g| g.id) != w.genre.map(|g| g.id) { 0.2 } else { 0.0 }
                     - TONE_COST * far[i * n + j];
             }
@@ -959,6 +977,8 @@ impl Flow {
                 .iter()
                 .map(|w| {
                     w.fit.min(1.2)
+                        // What the listener marked as a favourite.
+                        + if w.c.track.taste > 0 { 0.4 } else { 0.0 }
                         + if w.fit > 1.0 {
                             2.0
                         } else if w.fit < 0.45 {
@@ -1448,16 +1468,71 @@ pub fn rescript(
     seed: u64,
     keylock: bool,
 ) -> Result<Vec<SetTrack>, String> {
+    rescript_as(intent, library, Some(from), rest, None, &[], seed, keylock)
+}
+
+/// The same, without a track that is fixed (`from: None`), with the moves some songs should
+/// come in by, and the loops wanted over them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rescript_as(
+    intent: &Intent,
+    library: &[Candidate],
+    from: Option<&SetTrack>,
+    rest: &[String],
+    moves: Option<&BTreeMap<String, String>>,
+    loops: &[crate::layers::AiLayer],
+    seed: u64,
+    keylock: bool,
+) -> Result<Vec<SetTrack>, String> {
     let mut rng = Rng::new(seed);
     let find = |id: &str| library.iter().find(|c| c.track.id == id);
-    let first = find(&from.id).ok_or("the playing track is no longer in the library")?;
-    let mut pool: Vec<(&Candidate, f64)> = vec![(first, 1.0)];
-    pool.extend(rest.iter().filter(|id| **id != from.id).filter_map(|id| find(id)).map(|c| (c, fit(c, intent))));
+    let mut pool: Vec<(&Candidate, f64)> = vec![];
+    if let Some(f) = from {
+        pool.push((find(&f.id).ok_or("the playing track is no longer in the library")?, 1.0));
+    }
+    let rest = rest.iter().filter(|id| from.is_none_or(|f| **id != f.id));
+    pool.extend(rest.filter_map(|id| find(id)).map(|c| (c, fit(c, intent))));
+    if pool.is_empty() {
+        return Err("nothing left to play".into());
+    }
     let work = make_works(intent, &pool, None);
     let seq: Vec<&Work> = work.iter().collect();
-    let mut tracks = script(&seq, intent, Some(from), keylock, None, &mut rng);
+    let mut tracks = script(&seq, intent, from, keylock, moves, &mut rng);
     finish(&mut tracks, &seq, intent, Cuts::Long, &mut rng);
+    // The loops. (They were left out here: whenever the AI's set took over from the draft, or
+    // the chaos was turned while playing, every vocal over the rest of the night was gone.)
+    let hosts: Vec<&Candidate> = seq.iter().map(|w| w.c).collect();
+    let tools = loop_tools(intent, library, &hosts, loops);
+    let kept = std::mem::take(&mut tracks[0].layers);
+    crate::layers::place(&mut tracks, &hosts, &tools, intent, loops, &mut rng);
+    if from.is_some() {
+        // The fixed song may be playing: its own loops stay where they still fit, and
+        // only one over the hand-over, which is new, comes in.
+        let (_, hi) = crate::layers::solo_range(&tracks, 0);
+        let new = std::mem::take(&mut tracks[0].layers);
+        tracks[0].layers =
+            kept.into_iter().filter(|l| !l.over_mix && l.to_bar <= hi).chain(new.into_iter().filter(|l| l.over_mix)).collect();
+    }
     Ok(tracks)
+}
+
+/// Songs outside the set that loops may be taken from: up to 40 that suit the prompt best.
+fn loop_tools<'a>(
+    intent: &Intent,
+    library: &'a [Candidate],
+    hosts: &[&Candidate],
+    wanted: &[crate::layers::AiLayer],
+) -> Vec<(&'a Candidate, f64)> {
+    let in_set = |c: &Candidate| hosts.iter().any(|h| same_song(h, c));
+    let asked = |c: &Candidate| wanted.iter().any(|l| l.src == c.track.id);
+    let mut v: Vec<(&Candidate, f64)> = one_each(library, &intent.folders)
+        .into_iter()
+        .map(|c| (c, if asked(c) { 1.0 } else { fit(c, intent) }))
+        .filter(|(c, f)| *f >= 0.3 && !in_set(c))
+        .collect();
+    v.sort_by(|a, b| asked(b.0).cmp(&asked(a.0)).then(b.1.total_cmp(&a.1)));
+    v.truncate(40);
+    v
 }
 
 /// Songs one more stretch of a set is made of (minutes).
@@ -1525,8 +1600,9 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
             }
         }
     }
-    if unique.len() < library.len() {
-        notes.push(format!("{} duplicate files of the same songs were set aside.", library.len() - unique.len()));
+    let never = library.iter().filter(|c| c.track.taste < 0).count();
+    if unique.len() + never < library.len() {
+        notes.push(format!("{} duplicate files of the same songs were set aside.", library.len() - unique.len() - never));
     }
     let mut scored: Vec<(&Candidate, f64)> =
         unique.into_iter().filter(|c| !opts.exclude.contains(&c.track.id)).map(|c| (c, fit(c, intent))).collect();
@@ -1632,7 +1708,8 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         let step = |seq: &[usize], t: usize, rng: &mut Rng| -> f64 {
             let w = &work[t];
             let x = seq.len() as f64 / (n.max(2) - 1) as f64;
-            let mut s = 1.3 * w.fit.min(1.2) + 1.1 * (1.0 - (2.0 * (w.energy - arc_at(&intent.arc, x)).abs()).min(1.0));
+            let liked = if w.c.track.taste > 0 { 0.4 } else { 0.0 };
+            let mut s = 1.3 * w.fit.min(1.2) + liked + 1.1 * (1.0 - (2.0 * (w.energy - arc_at(&intent.arc, x)).abs()).min(1.0));
             // Related tracks widen the pool only to fill the time: a strong match
             // that's left goes first (without this a techno set took 3 house tracks
             // while 9 techno ones sat unused).
@@ -1917,7 +1994,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         intent: Intent { vibe: cur.and_then(|c| c.vibe.clone()).or_else(|| intent.vibe.clone()), ..intent.clone() },
         tracks: out,
         est_total_sec: (total * 10.0).round() / 10.0,
-        arc: (0..len).map(|i| (arc_at(&intent.arc, i as f64 / (len.max(2) - 1) as f64) * 1000.0).round() / 1000.0).collect(),
+        arc: arc_of(intent, len),
         notes: notes.into_iter().chain(cur.into_iter().flat_map(|c| c.moments.iter().map(|m| format!("DJ idea · {m}")))).collect(),
         curated: cur.is_some(),
     })
@@ -2896,7 +2973,10 @@ fn script(
         let prev_in = out[i - 1].in_bar;
         // Where the outgoing's own entry move is over, in its bars (+1 to breathe).
         let pt = &out[i - 1].trans;
-        let free = if i >= 2 { prev_in + (pt.from_bar + pt.len).saturating_sub(pt.enter_at) + 1 } else { prev_in };
+        // (A locked-in first track may come in over another: taken for the set's opener, it
+        // was sent out while it was still coming in.)
+        let free =
+            if pt.kind != TransitionKind::Start { prev_in + (pt.from_bar + pt.len).saturating_sub(pt.enter_at) + 1 } else { prev_in };
         // Beatmatching is judged where a move happens: either track may
         // switch tempo elsewhere. The rate that locks the incoming to the
         // outgoing during a placed move, if both hold one tempo through it.
@@ -3303,6 +3383,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_set_planned_again_while_it_plays_keeps_its_loops() {
+        let lib = sung_dnb();
+        let it = intent::parse("crazy dnb with vocals 30 min", &[]);
+        let o = Options { seed: 4, exclude: vec![], curation: None, keylock: true, whole: false, recent: vec![] };
+        let p = plan(&it, &lib, &o).unwrap();
+        let loops = |t: &[SetTrack]| t.iter().map(|t| t.layers.len()).sum::<usize>();
+        assert!(loops(&p.tracks) > 0, "a set with vocals has loops");
+        let rest: Vec<String> = p.tracks[2..].iter().map(|t| t.id.clone()).collect();
+        let r = rescript(&it, &lib, &p.tracks[1], &rest, 9, true).unwrap();
+        assert!(loops(&r[1..]) > 0);
+        // The song that may be playing gets no new loop of its own.
+        let (_, hi) = crate::layers::solo_range(&r, 0);
+        assert!(r[0].layers.iter().all(|l| l.over_mix || p.tracks[1].layers.contains(l) && l.to_bar <= hi));
+    }
+
+    #[test]
     fn a_song_that_goes_silent_moves_on_sooner_than_one_that_just_loses_its_bass() {
         let layout: &[(&str, usize)] = &[("groove", 24), ("drop", 32), ("break", 16), ("drop", 32), ("outro", 16)];
         let run = |level: f32, pulled: Option<f64>| {
@@ -3366,6 +3462,7 @@ pub(crate) mod tests {
                         mood: None,
                         error: None,
                         stems: false,
+                        taste: 0,
                     },
                     genres: genres::classify(tag, artist, "", Some(a.bpm)),
                     analysis: a,

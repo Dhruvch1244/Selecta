@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useCover } from "@/lib/covers";
 import { folderOf, foldersOf } from "@/lib/folders";
 import { hintProps } from "@/lib/hint";
+import { useSet } from "@/lib/set-store";
 import { useApp } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
@@ -64,7 +65,7 @@ export function Browser() {
   const rows = React.useMemo(() => {
     const here = folder === ALL ? tracks : tracks.filter((t) => folderOf(t) === folder);
     const n = q.trim().toLowerCase();
-    const found = n ? here.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag} ${t.mood ?? ""} ${t.camelot ?? ""}`.toLowerCase().includes(n)) : here;
+    const found = n ? here.filter((t) => `${t.artist} ${t.title} ${t.album} ${t.genreTag} ${t.mood ?? ""} ${t.camelot ?? ""} ${t.taste > 0 ? "favourite" : t.taste < 0 ? "never" : ""}`.toLowerCase().includes(n)) : here;
     if (!sort) return found;
     const keyed = found.map((t) => [rank(t, sort.by), t] as const);
     keyed.sort(([a], [b]) => (typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) * (sort.down ? -1 : 1));
@@ -167,6 +168,8 @@ function Cover({ id }: { id: string }) {
 }
 
 function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top: number; selected: boolean; onSelect: () => void; onLoad: (d: AnyDeckId) => void }) {
+  const canAdd = useSet((s) => !!s.plan && !s.draft) && t.analyzed;
+  const { setTaste } = useApp.getState();
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -187,7 +190,8 @@ function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top
         >
           <span className="flex min-w-0 items-center gap-2">
             <Cover id={t.id} />
-            <span className="truncate font-medium text-foreground">{t.title}</span>
+            <span className={cn("truncate font-medium text-foreground", t.taste < 0 && "text-muted-foreground line-through")}>{t.title}</span>
+            {t.taste > 0 && <span role="img" aria-label="Favourite" className="shrink-0 text-accent">♥</span>}
           </span>
           <span className="truncate">{t.artist || "Unknown artist"}</span>
           <span className="truncate">{t.genreTag}</span>
@@ -211,6 +215,12 @@ function TrackRow({ t, top, selected, onSelect, onLoad }: { t: TrackSummary; top
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => onLoad("C")}>Load to deck C</ContextMenuItem>
         <ContextMenuItem onSelect={() => onLoad("D")}>Load to deck D</ContextMenuItem>
+        <ContextMenuSeparator />
+        {canAdd && (
+          <ContextMenuItem onSelect={() => void useSet.getState().edit({ kind: "add", id: t.id })}>Add to the set</ContextMenuItem>
+        )}
+        <ContextMenuItem onSelect={() => void setTaste(t.id, t.taste > 0 ? 0 : 1)}>{t.taste > 0 ? "Not a favourite any more" : "Favourite: play it more often"}</ContextMenuItem>
+        <ContextMenuItem onSelect={() => void setTaste(t.id, t.taste < 0 ? 0 : -1)}>{t.taste < 0 ? "Allow it in sets again" : "Never play it in a set"}</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem disabled>{t.path.split(/[\\/]/).slice(-2).join("/")}</ContextMenuItem>
       </ContextMenuContent>

@@ -77,6 +77,7 @@ async function runAutoplayIfAsked() {
   const log = (line: string) => void invoke("self_test_log", { line: `[${(performance.now() / 1000).toFixed(1)}s] ${line}` }).catch(() => {});
   const { useApp, getEngine } = await import("@/lib/store");
   const { useSet } = await import("@/lib/set-store");
+  const { api } = await import("@/lib/api");
   useApp.subscribe((s, p) => {
     if (s.status !== p.status) log(`status: ${s.status}`);
   });
@@ -114,9 +115,15 @@ async function runAutoplayIfAsked() {
   plan.notes.forEach((n) => log(`note: ${n}`));
   for (const [, name, value, at] of presses.matchAll(/(\w+)(?::([\w.]+))?@([\d.]+)/g)) {
     setTimeout(() => {
-      const act = useSet.getState()[name as "dropNow" | "steer"] as ((v?: number | string) => unknown) | undefined;
+      // "swap:3" (for the first suggestion) and "takeOut:3" change the set as its tiles' menu does, counted from 0.
+      const { plan: now, edit } = useSet.getState();
+      const edits: Record<string, (at: number) => Promise<void>> = {
+        swap: async (at) => edit({ kind: "swap", at, id: (await api.planSwaps(now!, at))[0]!.id }),
+        takeOut: (at) => edit({ kind: "remove", at }),
+      };
+      const act = (edits[name!] ?? useSet.getState()[name as "dropNow" | "steer"]) as ((v?: number | string) => unknown) | undefined;
       log(`press: ${name} ${value ?? ""}`);
-      void Promise.resolve(act?.(value ? (Number.isNaN(Number(value)) ? value : Number(value)) : undefined)).then(() => log(`next: ${useSet.getState().plan?.tracks.map((t) => t.trans.kind).join(" ")}`));
+      void Promise.resolve(act?.(value ? (Number.isNaN(Number(value)) ? value : Number(value)) : undefined)).then(() => log(`next: ${useSet.getState().plan?.tracks.map((t) => `${t.trans.kind} ${t.title.slice(0, 14)}${t.layers.length ? ` (+${t.layers.length} loops)` : ""}`).join(" | ")}`));
     }, Number(at) * 1000);
   }
   const t0 = performance.now();

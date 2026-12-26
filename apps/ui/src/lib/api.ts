@@ -2,7 +2,7 @@
 // apps/desktop/src-tauri/src/lib.rs; result types come from @selecta/protocol,
 // generated from the Rust structs, so a renamed field is a type error here.
 
-import type { AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LocalServer, LyricLine, PickedUp, PlaylistExport, PlaylistImport, ScanReport, SetPlan, SetSummary, SetTrack, SpotifyPlaylist, SpotifyStatus, StemsStatus, TrackSummary, UpdateInfo, WantedSong } from "@selecta/protocol";
+import type { SetEdit, Swap, AiConfig, AiStatus, Analysis, GroupProgress, HotCue, Intent, LocalServer, LyricLine, PickedUp, PlaylistExport, PlaylistImport, ScanReport, SetPlan, SetSummary, SetTrack, SpotifyPlaylist, SpotifyStatus, StemsStatus, TrackSummary, UpdateInfo, WantedSong } from "@selecta/protocol";
 import { convertFileSrc, type InvokeArgs, invoke } from "@tauri-apps/api/core";
 
 export interface Settings {
@@ -85,6 +85,13 @@ export const api = {
   planMore: (intent: Intent, from: SetTrack, played: string[], only?: string[]) => call<SetTrack[]>("plan_more", { intent, from, played, only }),
   sets: () => call<SetSummary[]>("sets_list"),
   set: (id: string) => call<SetPlan>("set_get", { id }),
+  /** The set with one song swapped, moved, taken out or added; `locked` songs from the start stay. */
+  planEdit: (plan: SetPlan, edit: SetEdit, locked: number, save: boolean) => call<SetPlan>("plan_edit", { plan, edit, locked, save }),
+  /** Songs that could play instead of the one at `at`. */
+  planSwaps: (plan: SetPlan, at: number, only?: string[]) => call<Swap[]>("plan_swaps", { plan, at, only }),
+  saveSet: (plan: SetPlan) => call<void>("set_save", { plan }),
+  /** 1 a favourite, -1 never in a set, 0 neither. */
+  taste: (id: string, taste: number) => call<void>("track_taste", { id, taste }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),
   aiStatus: () => call<AiStatus>("ai_status"),
   /** Model servers running on this machine (Ollama, LM Studio, llama.cpp...). */

@@ -1,6 +1,7 @@
 import * as React from "react";
-import type { SetTrack } from "@selecta/protocol";
+import type { SetTrack, Swap } from "@selecta/protocol";
 import { Button } from "@/components/dsgn/button";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from "@/components/dsgn/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/dsgn/dropdown-menu";
 import { Input } from "@/components/dsgn/input";
 import { Knob } from "@/components/studio/knob";
@@ -9,7 +10,8 @@ import { onFrame } from "@/lib/frame";
 import { useCover } from "@/lib/covers";
 import { foldersOf } from "@/lib/folders";
 import { hintProps } from "@/lib/hint";
-import { getConductor, useSet } from "@/lib/set-store";
+import { api } from "@/lib/api";
+import { getConductor, lockedSongs, useSet } from "@/lib/set-store";
 import { useApp } from "@/lib/store";
 import { DJ_STYLES, styleOf } from "@/lib/styles";
 import { switchesTempo } from "@selecta/engine";
@@ -47,8 +49,8 @@ const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).p
  * this one, next. The arc below is the whole night, as tall as each song's energy.
  */
 export function SetPanel() {
-  const { plan, planning, playing, index, error, recent, progress, draft, source } = useSet();
-  const { build, play, stop, open, refreshRecent } = useSet.getState();
+  const { plan, planning, playing, index, error, recent, progress, draft, source, before } = useSet();
+  const { build, play, stop, open, refreshRecent, undo } = useSet.getState();
   const [prompt, setPrompt] = React.useState("");
   const [minutes, setMinutes] = React.useState(0);
   const [chaos, setChaos] = React.useState(-0.05);
@@ -190,8 +192,13 @@ export function SetPanel() {
             )}
             {!playing && plan.intent.vibe && <span className="shrink truncate italic">{plan.intent.vibe}</span>}
             <Notes notes={plan.notes} />
+            {!playing && before.length > 0 && (
+              <button type="button" onClick={undo} disabled={planning} className="ml-auto shrink-0 text-foreground underline-offset-4 hover:underline disabled:opacity-50" {...hintProps({ label: "Take the last change back", value: "The set as it was before it" })}>
+                Undo
+              </button>
+            )}
             {!playing && (
-              <button type="button" onClick={() => submit(true)} disabled={planning} className="ml-auto shrink-0 text-foreground underline-offset-4 hover:underline disabled:opacity-50" {...hintProps({ label: "Shuffle the choices", value: "Same prompt, different songs and moves" })}>
+              <button type="button" onClick={() => submit(true)} disabled={planning} className={cn(!before.length && "ml-auto", "shrink-0 text-foreground underline-offset-4 hover:underline disabled:opacity-50")} {...hintProps({ label: "Shuffle the choices", value: "Same prompt, different songs and moves" })}>
                 Try another version
               </button>
             )}
@@ -311,6 +318,87 @@ function Clip({ id, deck, on, height }: { id: string; deck: string; on: boolean;
   );
 }
 
+/** The menu opens at the pointer; from the keyboard, on the tile. */
+const openMenu = (el: HTMLElement, at?: { clientX: number; clientY: number }) => {
+  const r = el.getBoundingClientRect();
+  el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: at?.clientX ?? r.left + 12, clientY: at?.clientY ?? r.top + 12 }));
+};
+
+const CHOICES = 5;
+
+/** What can be done with one song of the set. */
+function TileMenu({ at }: { at: number }) {
+  const { plan, planning, draft, playing, index, source } = useSet();
+  const t = plan?.tracks[at];
+  const locked = lockedSongs({ playing, index });
+  const fixed = at < locked || planning || draft;
+  const [swaps, setSwaps] = React.useState<Swap[] | null>(null);
+  React.useEffect(() => {
+    let gone = false;
+    if (!fixed && plan)
+      void api
+        .planSwaps(plan, at, source?.ids)
+        .catch(() => [])
+        .then((s) => gone || setSwaps(s));
+    return () => void (gone = true);
+    // (For the set as it was when the menu opened.)
+  }, []);
+  const taste = useApp((s) => s.tracks.find((x) => x.id === t?.id)?.taste ?? 0);
+  if (!plan || !t) return null;
+  const { edit } = useSet.getState();
+  const { setTaste } = useApp.getState();
+  const never = async () => {
+    await setTaste(t.id, -1);
+    if (fixed) return;
+    const by = (swaps ?? (await api.planSwaps(plan, at, source?.ids).catch(() => [])))[0];
+    await edit(by ? { kind: "swap", at, id: by.id } : { kind: "remove", at });
+  };
+  return (
+    <ContextMenuContent className="w-80">
+      <ContextMenuLabel className="truncate">
+        {at + 1}. {t.title}
+      </ContextMenuLabel>
+      {fixed ? (
+        <ContextMenuItem disabled>{draft || planning ? "Can be changed once the set is built" : at < index ? "Already played" : at === index ? "Playing now" : "Up next: its hand-over is set"}</ContextMenuItem>
+      ) : (
+        <>
+          <ContextMenuLabel className="pb-0.5">Play instead</ContextMenuLabel>
+          {/* As tall while it looks as when it has found them: nothing moves under the pointer. */}
+          {Array.from({ length: swaps ? Math.max(1, swaps.length) : CHOICES }, (_, k) => {
+            const s = swaps?.[k];
+            return (
+              <ContextMenuItem key={s?.id ?? k} disabled={!s} onSelect={() => s && void edit({ kind: "swap", at, id: s.id })} className="group h-10">
+                <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                  <span className="truncate text-[13px] font-medium">{s ? s.title : swaps ? "Nothing else in your library fits here" : k ? "" : "Looking for songs that fit…"}</span>
+                  {s && (
+                    <span className="truncate text-[11px] text-muted-foreground group-focus:text-accent-foreground">
+                      {s.artist} · {s.why}
+                    </span>
+                  )}
+                </span>
+                {s && <span className="shrink-0 pl-3 font-mono text-[11px] tabular-nums">{Math.round(s.bpm)}</span>}
+              </ContextMenuItem>
+            );
+          })}
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={at <= locked} onSelect={() => void edit({ kind: "move", at, to: at - 1 })}>
+            Play it one song earlier
+          </ContextMenuItem>
+          <ContextMenuItem disabled={at >= plan.tracks.length - 1} onSelect={() => void edit({ kind: "move", at, to: at + 1 })}>
+            Play it one song later
+          </ContextMenuItem>
+          <ContextMenuItem disabled={plan.tracks.length <= 2} onSelect={() => void edit({ kind: "remove", at })}>
+            Take it out
+          </ContextMenuItem>
+        </>
+      )}
+      <ContextMenuSeparator />
+      <ContextMenuItem onSelect={() => void setTaste(t.id, taste > 0 ? 0 : 1)}>{taste > 0 ? "Not a favourite any more" : "Favourite: play it more often"}</ContextMenuItem>
+      <ContextMenuItem onSelect={() => void (taste < 0 ? setTaste(t.id, 0) : never())}>{taste < 0 ? "Allow it in sets again" : "Never play it in a set"}</ContextMenuItem>
+    </ContextMenuContent>
+  );
+}
+
 function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: string[]; current: number }) {
   const total = tracks.reduce((s, t) => s + Math.max(20, t.estSec), 0);
   const head = React.useRef<HTMLDivElement>(null);
@@ -345,14 +433,25 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
         const on = i === current;
         const past = i < current;
         return (
+          <ContextMenu key={`${t.id}-${i}`}>
+          <ContextMenuTrigger asChild>
           <div
-            key={`${t.id}-${i}`}
             role="listitem"
             aria-current={on || undefined}
-            className="relative h-full min-w-0 overflow-hidden"
+            aria-haspopup="menu"
+            tabIndex={0}
+            onClick={(e) => openMenu(e.currentTarget, e)}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" && e.key !== " ") return;
+              e.preventDefault();
+              e.stopPropagation(); // Space plays a deck elsewhere
+              openMenu(e.currentTarget);
+            }}
+            className="relative h-full min-w-0 cursor-pointer overflow-hidden outline-none after:pointer-events-none after:absolute after:inset-0 after:ring-inset after:ring-foreground after:content-[''] focus-visible:after:ring-2 data-[state=open]:after:ring-2"
             style={{ flex: `${Math.max(20, t.estSec)} 1 0`, opacity: past ? 0.45 : 1 }}
             {...hintProps({
               label: `${i + 1}. ${t.artist} – ${t.title}`,
+              keys: "Click to swap or move it",
               value: `${noteFor(notes, t.title)}${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${(MOVE_LABEL[t.trans.kind] ?? t.trans.kind).toLowerCase()}` : ""}${t.fx.length ? ` · ${t.fx.length} effects` : ""}${(t.layers ?? []).map((l) => ` · loop over bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
             })}
           >
@@ -373,6 +472,9 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
               <span className="block truncate text-[11.5px] font-semibold text-foreground">{t.title}</span>
             </span>
           </div>
+          </ContextMenuTrigger>
+          <TileMenu at={i} />
+          </ContextMenu>
         );
       })}
       <div ref={head} aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-foreground opacity-0" />

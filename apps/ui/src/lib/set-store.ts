@@ -3,7 +3,7 @@
 // independent; while a set plays the conductor owns both decks.
 
 import { type AnyDeckId, Conductor, type ConductorEvent, type DeckId, type LayerDeckId } from "@selecta/engine";
-import type { Layer, SetPlan, SetSummary } from "@selecta/protocol";
+import type { Layer, SetEdit, SetPlan, SetSummary } from "@selecta/protocol";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { styleOf } from "./styles";
@@ -48,7 +48,15 @@ interface SetState {
   /** The set adds songs of the same kind before it runs out, until it's stopped. */
   keepGoing: boolean;
   setKeepGoing: (on: boolean) => void;
+  /** Swap, move, take out or add a song. While the set plays, only after the next song. */
+  edit: (edit: SetEdit) => Promise<void>;
+  /** The set before each edit, oldest first (not while it plays). */
+  before: SetPlan[];
+  undo: () => void;
 }
+
+/** How many songs from the start an edit has to leave alone: those played, the one playing and the next, which is loading. */
+export const lockedSongs = (s: Pick<SetState, "playing" | "index">): number => (s.playing ? s.index + 2 : 0);
 
 let conductor: Conductor | null = null;
 export const getConductor = (): Conductor | null => conductor;
@@ -150,6 +158,7 @@ export const useSet = create<SetState>((set, get) => {
     recent: [],
     source: null,
     error: null,
+    before: [],
 
     build: async (prompt, opts, reroll) => {
       const source = get().source;
@@ -177,7 +186,7 @@ export const useSet = create<SetState>((set, get) => {
         // While a set plays, a new plan takes over from the next track: the
         // draft's curated version, or a change of direction typed mid-set.
         if (get().playing && conductor?.plan) plan = (await spliceIntoPlaying(plan, get().draft ? "Claude's curation took over" : "New direction")) ?? conductor.plan;
-        set({ plan, draft: false, index: get().playing ? get().index : 0 });
+        set({ plan, before: [], draft: false, index: get().playing ? get().index : 0 });
         // Separate this set's stems first, so its mashup moves have their vocals in time.
         void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
         useApp.getState().setStatus(`${plan.title}: ${plan.tracks.length} tracks, about ${Math.round(plan.estTotalSec / 60)} min.`);
@@ -196,7 +205,7 @@ export const useSet = create<SetState>((set, get) => {
 
     open: async (id) => {
       const plan = await api.set(id);
-      set({ plan, index: 0, source: null });
+      set({ plan, before: [], index: 0, source: null });
       void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
     },
     refreshRecent: async () => set({ recent: await api.sets().catch(() => []) }),
@@ -205,7 +214,7 @@ export const useSet = create<SetState>((set, get) => {
       const plan = get().plan;
       if (!plan) return;
       try {
-        set({ playing: true, error: null });
+        set({ playing: true, error: null, before: [] });
         // The conductor mutates cue points (skips, postponements); give it its own copy.
         useLayout.getState().setStarted();
         const c = ensureConductor();
@@ -244,6 +253,43 @@ export const useSet = create<SetState>((set, get) => {
       const r = conductor?.stay();
       // The countdown reads the conductor's plan; the timeline shows this copy.
       if (r) useApp.getState().setStatus({ ok: "Staying on this one for longer.", busy: "The next move is already on its way.", none: "The next move already comes at this song's end: there's nothing more of it to play." }[r]);
+    },
+    edit: async (edit) => {
+      const status = useApp.getState().setStatus;
+      const { playing, plan: shown, planning, draft } = get();
+      const c = conductor;
+      const cur = playing ? c?.plan : shown;
+      if (!cur || draft) return;
+      if (planning) return status("One change at a time: the last one is still being worked in.");
+      const was = edit.kind === "add" ? null : cur.tracks[edit.at];
+      set({ planning: true });
+      try {
+        const plan = await api.planEdit(cur, edit, lockedSongs(get()), !playing);
+        if (get().playing !== playing || (playing ? c?.plan : get().plan) !== cur) return status("The set changed meanwhile: try that again.");
+        if (playing) {
+          const same = plan.tracks.findIndex((t, i) => t.id !== cur.tracks[i]?.id);
+          const from = (same < 0 ? plan.tracks.length : same) - 1;
+          if (!c || c.index >= from || !c.adopt(structuredClone(plan), from)) return status("Too late for that one: its hand-over is being set up.");
+          set({ plan });
+        } else set((s) => ({ plan, before: [...s.before, cur].slice(-20) }));
+        void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
+        const now = "id" in edit ? plan.tracks.find((t) => t.id === edit.id) : null;
+        status(
+          { swap: `“${now?.title}” plays instead of “${was?.title}”.`, remove: `“${was?.title}” is out.`, move: `“${was?.title}” moved.`, add: `“${now?.title}” is in, as song ${plan.tracks.findIndex((t) => t === now) + 1}.` }[edit.kind] +
+            " The hand-overs around it are planned again.",
+        );
+      } catch (e) {
+        status(e instanceof Error ? e.message : String(e));
+      } finally {
+        set({ planning: false });
+      }
+    },
+    undo: () => {
+      const plan = get().before.at(-1);
+      if (!plan || get().playing || get().planning) return;
+      set((s) => ({ plan, before: s.before.slice(0, -1) }));
+      void api.saveSet(plan).catch(() => {});
+      useApp.getState().setStatus("The last change is taken back.");
     },
     steer: (chaos) => respin({ chaos }, `Chaos ${Math.round(chaos * 100)}%`),
     restyle: (style) => respin({ style }, styleOf(style)?.label ?? "The genre's own style"),
