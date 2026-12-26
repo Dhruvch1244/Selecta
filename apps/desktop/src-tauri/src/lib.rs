@@ -451,7 +451,9 @@ async fn plan_set(handle: tauri::AppHandle, app: State<'_, App>, prompt: String,
             let seed = o.seed.unwrap_or_else(|| {
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
             });
-            let mut pending = lib.needs_analysis().map_err(err)?.len();
+            // (Songs being read again by a newer analyser can be played meanwhile.)
+            let ready: std::collections::HashSet<&str> = cands.iter().map(|c| c.track.id.as_str()).collect();
+            let mut pending = lib.needs_analysis().map_err(err)?.iter().filter(|x| !ready.contains(x.0.as_str())).count();
             if let Some(only) = &o.only {
                 cands.retain(|c| only.contains(&c.track.id));
                 pending = only.len() - cands.len();

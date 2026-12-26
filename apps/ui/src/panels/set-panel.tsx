@@ -89,7 +89,7 @@ export function SetPanel() {
           <Input
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder={playing ? "Change direction: harder, more Bollywood, back to dnb…" : "What's the night? Crazy DnB, friends over for Bollywood, Seedhe Maut takeover…"}
+            placeholder={playing ? "Change direction: harder, more Bollywood, back to dnb…" : "What's the night? Crazy DnB, tech house into hardstyle, Seedhe Maut takeover…"}
             aria-label={playing ? "Change the set's direction" : "Describe the set"}
             className="h-9 text-[14px]"
             {...hintProps(playing ? { label: "Change direction", value: "The songs after the next one are picked again for this", keys: "Enter" } : { label: "Describe the set", value: "Genre, artists, mood, length", keys: "Enter" })}

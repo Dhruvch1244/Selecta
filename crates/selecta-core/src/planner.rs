@@ -574,6 +574,15 @@ pub struct Options {
 /// songs the last sets (`recent`) played wait a little: by fit alone a DnB prompt
 /// showed the same 220 of 581 every time, and the rest of the library never played.
 pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], max: usize, seed: u64, recent: &[Vec<String>]) -> Vec<&'a Candidate> {
+    if !intent.parts.is_empty() {
+        // Each leg gets its share of the room: by fit alone one of them could take it all.
+        let mut out: Vec<&Candidate> = vec![];
+        for (i, p) in intent.parts.iter().enumerate() {
+            let own = shortlist(p, library, max / intent.parts.len(), seed.wrapping_add(i as u64), recent);
+            out.extend(own.into_iter().filter(|c| !out.iter().any(|o| same_song(o, c))).collect::<Vec<_>>());
+        }
+        return out;
+    }
     let mut rng = Rng::new(seed ^ 0x5407);
     let mut v: Vec<(&Candidate, f64)> = one_each(library, &intent.folders)
         .into_iter()
@@ -587,6 +596,71 @@ pub fn shortlist<'a>(intent: &Intent, library: &'a [Candidate], max: usize, seed
     }
     v.sort_by(|a, b| b.1.total_cmp(&a.1));
     v.into_iter().take(max).map(|(c, _)| c).collect()
+}
+
+fn same_song(a: &Candidate, b: &Candidate) -> bool {
+    let key = |c: &Candidate| song_key(&c.track.artist, &c.track.title);
+    a.track.id == b.track.id || key(a).zip(key(b)).is_some_and(|((x, ax), (y, ay))| x == y && ax.iter().any(|a| ay.contains(a)))
+}
+
+/// Which leg of the set a song belongs to: the one it suits best, the earlier if it is a tie.
+fn leg_of(c: &Candidate, parts: &[Intent]) -> usize {
+    let mut best = (f64::MIN, 0);
+    for (i, p) in parts.iter().enumerate() {
+        let f = fit(c, p);
+        if f > best.0 + 1e-9 {
+            best = (f, i);
+        }
+    }
+    best.1
+}
+
+/// A set in legs ("tech house into hardstyle, then dnb"): each is chosen and ordered as a
+/// set of its own, then all of them are scripted as one, with a ride from one tempo to the next.
+/// (Planned as one pool, "big room into hardstyle" was hardstyle from start to end.)
+fn plan_legs(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<SetPlan, String> {
+    let shares: f64 = intent.parts.iter().map(|p| p.duration_min).sum();
+    let mut cur = crate::llm::Curation::default();
+    let mut exclude = opts.exclude.clone();
+    let mut starts: Vec<String> = vec![];
+    for (i, part) in intent.parts.iter().enumerate() {
+        let mut p = part.clone();
+        // (The length may have been set by hand since the prompt was read.)
+        p.duration_min *= if intent.duration_explicit { intent.duration_min / shares.max(1.0) } else { 1.0 };
+        p.duration_explicit = !p.alone;
+        (p.rapid, p.smooth, p.mashups) = (intent.rapid, intent.smooth, intent.mashups);
+        if i == 0 && p.energy != Energy::Crazy {
+            p.arc = "rise".into();
+        }
+        let o = Options {
+            seed: opts.seed.wrapping_add(i as u64),
+            exclude: exclude.clone(),
+            curation: None,
+            recent: opts.recent.clone(),
+            ..*opts
+        };
+        // (A leg the library has nothing for is left out, not the whole set.)
+        let Ok(leg) = plan_one(&p, library, &o, false) else { continue };
+        starts.extend(leg.tracks.first().map(|t| t.id.clone()));
+        for t in &leg.tracks {
+            let Some(c) = library.iter().find(|c| c.track.id == t.id) else { continue };
+            exclude.extend(library.iter().filter(|x| same_song(x, c)).map(|x| x.track.id.clone()));
+            cur.scores.insert(t.id.clone(), 10.0);
+            cur.order.push(t.id.clone());
+        }
+    }
+    if cur.order.is_empty() {
+        return Err("Nothing in your library suits any part of this prompt.".into());
+    }
+    cur.moves = starts.into_iter().skip(1).map(|id| (id, TransitionKind::SwitchUp.id().to_string())).collect();
+    let mut set = plan_one(
+        intent,
+        library,
+        &Options { curation: Some(cur), recent: opts.recent.clone(), exclude: opts.exclude.clone(), ..*opts },
+        true,
+    )?;
+    set.curated = false;
+    Ok(set)
 }
 
 /// A set asked to be one artist's, or one folder's, holds nothing else.
@@ -1311,11 +1385,28 @@ pub fn rescript(
 }
 
 pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<SetPlan, String> {
+    if intent.parts.len() >= 2 && opts.curation.is_none() && !opts.whole {
+        return plan_legs(intent, library, opts);
+    }
+    plan_one(intent, library, opts, false)
+}
+
+/// `fixed`: the curation is a finished running order (`plan_legs`), to be played as it is.
+fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool) -> Result<SetPlan, String> {
+    let legs: &[Intent] = if opts.whole { &[] } else { &intent.parts };
     let mut rng = Rng::new(opts.seed);
     let mut notes = vec![];
 
     // 1. Select.
-    let unique = one_each(library, &intent.folders);
+    let mut unique = one_each(library, &intent.folders);
+    // The copy of a song that was picked is the one that plays.
+    if let Some(cur) = opts.curation.as_ref().filter(|_| !legs.is_empty()) {
+        for c in unique.iter_mut() {
+            if !cur.scores.contains_key(&c.track.id) {
+                *c = library.iter().find(|x| cur.scores.contains_key(&x.track.id) && same_song(x, c)).unwrap_or(c);
+            }
+        }
+    }
     if unique.len() < library.len() {
         notes.push(format!("{} duplicate files of the same songs were set aside.", library.len() - unique.len()));
     }
@@ -1378,7 +1469,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     // 175, 155, 160, 88, 175: every song fine, no set. Songs away from the
     // genre's tempo stay out, or (when a length was asked for and there
     // aren't enough others) play as one block, with one way in and one out.
-    let home = if opts.whole { None } else { home_tempo(intent, &pool) };
+    let home = if opts.whole || !legs.is_empty() { None } else { home_tempo(intent, &pool) };
     let mut detour: Vec<String> = vec![];
     let mut thinned = false;
     if let Some(h) = home {
@@ -1505,7 +1596,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
                 let missing = n.saturating_sub(ix.len());
                 flow.fill(&mut ix, missing, &looped);
             }
-            if !switch_ups {
+            if !switch_ups && legs.is_empty() {
                 flow.mend(&mut ix);
             }
             seq = ix.iter().map(|i| &work[*i]).collect();
@@ -1513,6 +1604,10 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     }
 
     let one_block = |seq: &mut Vec<&Work>| {
+        if !legs.is_empty() && !fixed {
+            // The AI's order, leg by leg.
+            seq.sort_by_key(|w| leg_of(w.c, legs));
+        }
         if let Some(at) = seq.iter().position(|w| detour.contains(&w.c.track.id)) {
             let (away, mut home): (Vec<&Work>, Vec<&Work>) = seq.iter().partition(|w| detour.contains(&w.c.track.id));
             home.splice(at..at, away);
@@ -1561,7 +1656,7 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
     let kept_out: Vec<usize> = (0..work.len()).filter(|i| looped.contains(i) || !intent.duration_explicit && work[*i].fit < 0.45).collect();
     for _ in 0..3 {
         let short = goal - total;
-        if opts.whole || !(intent.duration_explicit || ordered_by_ai) || short <= 60.0 || seq.len() >= work.len() {
+        if opts.whole || fixed || !(intent.duration_explicit || ordered_by_ai) || short <= 60.0 || seq.len() >= work.len() {
             break;
         }
         let mut ix: Vec<usize> = seq.iter().filter_map(|w| work.iter().position(|x| std::ptr::eq(x, *w))).collect();
@@ -1571,6 +1666,28 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
         let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
         if (t2 - goal).abs() >= (total - goal).abs() {
+            break;
+        }
+        (seq, out, total) = (s2, o2, t2);
+    }
+    // Too many: an asked 30 minutes of calm songs came back as 38. The ones the curator
+    // cared for least go, never the opener or the closer.
+    for _ in 0..3 {
+        let over = total - target;
+        if !ordered_by_ai || fixed || !intent.duration_explicit || over <= 0.08 * target || seq.len() <= 4 {
+            break;
+        }
+        let drop = ((over / (total / out.len() as f64)).round() as usize).clamp(1, seq.len() - 3);
+        let mut inner: Vec<usize> = (1..seq.len() - 1).collect();
+        // (Of equals, the later one: the way in was thought through first.)
+        inner.sort_by(|a, b| seq[*a].fit.total_cmp(&seq[*b].fit).then(b.cmp(a)));
+        inner.truncate(drop);
+        // A leg of the set keeps at least two songs.
+        inner.retain(|i| legs.is_empty() || seq.iter().filter(|w| leg_of(w.c, legs) == leg_of(seq[*i].c, legs)).count() > drop + 1);
+        let s2: Vec<&Work> = seq.iter().enumerate().filter(|(i, _)| !inner.contains(i)).map(|(_, w)| *w).collect();
+        let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
+        if (t2 - target).abs() >= over {
             break;
         }
         (seq, out, total) = (s2, o2, t2);
@@ -1616,6 +1733,21 @@ pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<Se
             "{near} of these {} songs are close relatives: your library has {strong} that suit this prompt well.",
             seq.len()
         ));
+    }
+    if !legs.is_empty() {
+        // (Where a leg that has songs here begins. Legs planned apart keep their order; a tie would misname one.)
+        let mut at = 0.0;
+        let mut heard: Vec<(usize, f64)> = vec![];
+        for (w, t) in seq.iter().zip(&out) {
+            let l = leg_of(w.c, legs);
+            if heard.last().is_none_or(|h| l > h.0) {
+                heard.push((l, at));
+            }
+            at += t.est_sec;
+        }
+        let said: Vec<String> =
+            heard.iter().map(|(l, s)| format!("{} from {}:{:02}", legs[*l].short_name(), (s / 60.0) as u32, (s % 60.0) as u32)).collect();
+        notes.push(format!("In {} parts: {}.", said.len(), said.join(", ")));
     }
     if intent.alone && !intent.duration_explicit && total < 1500.0 {
         notes.push(format!(
@@ -3643,6 +3775,54 @@ pub(crate) mod tests {
         assert!(fits(&[("trap", 1.0), ("hiphop", 0.4)], "hip hop set") > 0.45, "trap is next door");
         assert!(fits(&[("pop", 0.8), ("hiphop", 0.7)], "hip hop set") > 0.45, "as much one as the other");
         assert!(fits(&[("dnb", 1.0), ("hiphop", 0.4)], "hip hop and dnb") > 0.45);
+    }
+
+    #[test]
+    fn an_ai_set_with_too_many_songs_is_trimmed_to_the_time() {
+        let lib = mixed_tempos();
+        let ids: Vec<String> = lib.iter().map(|c| c.track.id.clone()).collect();
+        let score = |i: usize| if i % 3 == 1 { 6.0 } else { 9.0 };
+        let cur = crate::llm::Curation {
+            scores: ids.iter().enumerate().map(|(i, id)| (id.clone(), score(i))).collect(),
+            order: ids.clone(),
+            ..Default::default()
+        };
+        let it = intent::parse("hip hop party 12 min", &[]);
+        let p = plan(&it, &lib, &Options { curation: Some(cur), ..opts(1) }).unwrap();
+        let mins = p.est_total_sec / 60.0;
+        assert!((10.0..14.5).contains(&mins), "{mins:.1} min from {} songs", p.tracks.len());
+        assert!(p.tracks.len() < lib.len());
+        assert_eq!((&p.tracks[0].id, &p.tracks.last().unwrap().id), (&ids[0], ids.last().unwrap()));
+    }
+
+    #[test]
+    fn a_set_in_legs_plays_one_and_then_the_other() {
+        let mut lib: Vec<Candidate> = vec![];
+        for (from, bpm_as) in [(5, "house"), (0, "dnb")] {
+            for i in 0..8 {
+                let mut c = library()[from].clone();
+                c.track.id = format!("{bpm_as}{i}");
+                c.track.artist = format!("{bpm_as} act {i}");
+                c.track.title = format!("{} {bpm_as}", ["Aurora", "Bricks", "Cinder", "Delta", "Ember", "Falcon", "Glass", "Harbour"][i]);
+                c.genres = [(bpm_as.to_string(), 1.0)].into();
+                lib.push(c);
+            }
+        }
+        for (prompt, first) in [("house into dnb 14 min", "house"), ("dnb into house 14 min", "dnb")] {
+            let it = crate::request::read(prompt, &lib);
+            let p = plan(&it, &lib, &opts(2)).unwrap();
+            let kinds: Vec<bool> = p.tracks.iter().map(|t| t.id.starts_with(first)).collect();
+            assert!(kinds[0] && !kinds[kinds.len() - 1], "{prompt}: {kinds:?}");
+            assert_eq!(kinds.windows(2).filter(|w| w[0] != w[1]).count(), 1, "{prompt}: {kinds:?}");
+            assert!((p.est_total_sec / 60.0 - 14.0).abs() < 3.5, "{prompt}: {:.1} min", p.est_total_sec / 60.0);
+            assert!(p.notes.iter().any(|n| n.starts_with("In 2 parts")) && !p.curated, "{:?}", p.notes);
+            // The AI may shuffle them: its songs still play leg by leg.
+            let mixed: Vec<String> = (0..6).flat_map(|i| [format!("dnb{i}"), format!("house{i}")]).collect();
+            let cur = crate::llm::Curation { scores: mixed.iter().map(|i| (i.clone(), 8.0)).collect(), order: mixed, ..Default::default() };
+            let p = plan(&it, &lib, &Options { curation: Some(cur), ..opts(2) }).unwrap();
+            let kinds: Vec<bool> = p.tracks.iter().map(|t| t.id.starts_with(first)).collect();
+            assert_eq!(kinds.windows(2).filter(|w| w[0] != w[1]).count(), 1, "{prompt}, by the AI: {kinds:?}");
+        }
     }
 
     #[test]

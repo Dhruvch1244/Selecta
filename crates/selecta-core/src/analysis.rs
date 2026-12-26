@@ -34,7 +34,10 @@ const ONSET_LAG: f64 = 0.039;
 /// 2: peak-aware gain (`peak_db`), soft genre tempo prior.
 /// 7: tempo corrected by the kicks (`refine_tempo_by_kicks`).
 /// 11: section kinds, per-bar bass and drums, bar line checked against the snare.
-pub const ANALYSIS_VERSION: u32 = 13;
+pub const ANALYSIS_VERSION: u32 = 14;
+/// The oldest results that still mean the same, if a little less exact: used until the
+/// song has been read again. Raise it with the version only when an old field would mislead.
+pub const ANALYSIS_USABLE: u32 = 13;
 
 /// Loudness every track's loud parts are brought to (LUFS, short-term 3 s,
 /// 90th percentile). Measured on the real library: lossy files overshoot
@@ -703,6 +706,32 @@ fn undot_tempo(onset: &[f64], low: &[f64], bpm: f64, fps: f64, center: f64, widt
     }
 }
 
+/// How well a rhythm repeats 1 to 8 beats on, at `bpm`.
+fn comb(ac: &[f64], fps: f64, bpm: f64) -> f64 {
+    // (+-0.4%: eight beats on, a tempo a little off has left the peak.)
+    (-4..=4)
+        .map(|e| (1..=8).map(|m| interp(ac, m as f64 * 60.0 * fps / (bpm * (1.0 + e as f64 * 0.001)))).sum::<f64>() / 8.0)
+        .fold(f64::MIN, f64::max)
+}
+
+/// A tempo read at two thirds or three quarters of the real one, told by how the
+/// rhythm repeats over eight beats rather than one: `undot_tempo` looks at a single
+/// beat, where drum & bass at 174 still passed for 116 ("Told You", "Repression").
+/// Kicks and all attacks count alike. On a real library of 863 songs the ten misread ones
+/// repeat at least 1.04 times (3/2) or 1.26 times (4/3) as well at the faster tempo; the
+/// closest right one reaches 0.76 and 0.87.
+fn beats_count(onset: &[f64], low: &[f64], bpm: f64, fps: f64) -> f64 {
+    let (ac, ac_low) = (autocorr(onset), autocorr(low));
+    let at = |b: f64| comb(&ac, fps, b) + comb(&ac_low, fps, b);
+    let own = at(bpm).max(at(bpm * 2.0)).max(0.02);
+    let best = [(1.5, 1.0), (4.0 / 3.0, 1.1)]
+        .into_iter()
+        .filter(|(q, _)| bpm * q < 190.0)
+        .map(|(q, need)| (at(bpm * q) / own / need, bpm * q))
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    best.filter(|(gain, _)| *gain >= 1.0).map_or(bpm, |(_, b)| b)
+}
+
 /// Which part of the beat the kicks are really on: 0 (the grid is right), 0.5
 /// (it sits on the off-beat), 0.25 or 0.75.
 ///
@@ -1317,6 +1346,10 @@ fn analyze_part(pcm: &Pcm, bpm_range: Option<(f64, f64)>) -> Analysis {
     if undotted != fit.0 {
         fit = fit_grid(&onset, undotted, fps);
     }
+    let faster = beats_count(&onset, &low_on, fit.0, fps);
+    if faster != fit.0 {
+        fit = fit_grid(&onset, faster, fps);
+    }
     let (bpm, phase_t, grid_conf) = fit;
     // The kicks then correct a tempo the onset fit got slightly wrong.
     let (beat, phase_t) = refine_tempo_by_kicks(x, rate as f64, 60.0 / bpm, phase_t);
@@ -1726,6 +1759,36 @@ pub(crate) mod tests {
         let kick = train(b);
         let mix: Vec<f64> = train(b / 3.0).iter().zip(&kick).map(|(h, k)| 0.6 * h + 2.0 * k).collect();
         assert_eq!(undot_tempo(&mix, &kick, 128.0, fps, 125.0, 1.0), 128.0);
+    }
+
+    #[test]
+    fn a_tempo_is_told_by_eight_beats_not_one() {
+        let fps = 43.0;
+        let hits = |at: &dyn Fn(usize) -> Vec<(f64, f64)>, beat: f64| -> Vec<f64> {
+            let mut v = vec![0.0; 6000];
+            for bar in 0.. {
+                for (b, loud) in at(bar) {
+                    let t = 5.0 + (bar as f64 * 4.0 + b) * beat;
+                    if t > 5990.0 {
+                        return v;
+                    }
+                    v[t as usize] += loud;
+                    v[t as usize + 1] += 0.5 * loud;
+                }
+            }
+            v
+        };
+        // Drum & bass: kick, snare, a kick on the "and" of three, snare.
+        let bar = |_| vec![(0.0, 1.0), (1.0, 0.8), (2.5, 0.9), (3.0, 0.8)];
+        let dnb = hits(&bar, 60.0 * fps / 174.0);
+        let near = |a: f64, b: f64| (a / b - 1.0).abs() < 0.001;
+        assert!(near(beats_count(&dnb, &dnb, 116.0, fps), 174.0), "read at two thirds");
+        assert!(near(beats_count(&dnb, &dnb, 174.0 * 0.75, fps), 174.0), "read at three quarters");
+        for right in [174.0, 87.0] {
+            assert_eq!(beats_count(&dnb, &dnb, right, fps), right);
+        }
+        let house = hits(&|_| (0..8).map(|i| (i as f64 / 2.0, if i % 2 == 0 { 1.0 } else { 0.6 })).collect(), 60.0 * fps / 126.0);
+        assert_eq!(beats_count(&house, &house, 126.0, fps), 126.0);
     }
 
     #[test]

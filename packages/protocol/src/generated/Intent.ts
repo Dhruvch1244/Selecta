@@ -17,7 +17,12 @@ folders: Array<string>,
 /**
  * Those artists or folders are the whole set: there is enough of them, and nothing else was asked for.
  */
-alone: boolean, energy: Energy, 
+alone: boolean, 
+/**
+ * "Tech house into hardstyle, then dnb": each leg as a request of its own, in order.
+ * Empty when the set is one thing. `duration_min` of a leg is its share of the whole.
+ */
+parts: Array<Intent>, energy: Energy, 
 /**
  * 0..1: how adventurous transitions are (and, later, how much FX).
  */

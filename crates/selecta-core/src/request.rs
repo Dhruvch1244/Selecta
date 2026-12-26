@@ -48,6 +48,80 @@ fn names_folder(text: &str, folder: &str) -> bool {
 
 /// `intent::parse`, plus what only the library can tell.
 pub fn read(prompt: &str, library: &[Candidate]) -> Intent {
+    let mut it = read_one(prompt, library);
+    let mut parts: Vec<Intent> = vec![];
+    let mut loose = String::new();
+    for leg in legs(prompt) {
+        let text = format!("{loose} {leg}");
+        let p = read_one(&text, library);
+        let asks = |x: &Intent| (x.folders.clone(), x.artists.clone(), x.genres.keys().cloned().collect::<Vec<_>>());
+        if p.folders.is_empty() && p.artists.is_empty() && !intent::names_genre(&leg) {
+            // "Then calm down" is about how, not what: it goes with the leg beside it.
+            loose = if parts.is_empty() { text } else { String::new() };
+        } else if parts.last().is_none_or(|l| asks(l) != asks(&p)) {
+            parts.push(p);
+            loose.clear();
+        }
+    }
+    if parts.len() < 2 {
+        return it;
+    }
+    // "20 min house then 10 min dnb" says how long each is; "house into dnb, 1 hour" the whole.
+    let timed = parts.iter().all(|p| p.duration_explicit);
+    let each = it.duration_min / parts.len() as f64;
+    for p in parts.iter_mut() {
+        if !timed {
+            p.duration_min = if p.alone && !p.duration_explicit { p.duration_min.min(each) } else { each };
+        }
+    }
+    let union = |f: fn(&Intent) -> &Vec<String>| {
+        let mut v: Vec<String> = parts.iter().flat_map(|p| f(p).clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    (it.folders, it.artists) = (union(|p| &p.folders), union(|p| &p.artists));
+    it.genres = parts.iter().flat_map(|p| p.genres.clone()).collect();
+    it.alone = false;
+    it.title = parts.iter().map(Intent::short_name).collect::<Vec<_>>().join(" to ");
+    it.parts = parts;
+    it
+}
+
+/// The prompt cut where it moves on: "tech house into hardstyle, then dnb".
+fn legs(prompt: &str) -> Vec<String> {
+    const ON: [&str; 13] = [
+        " and then ",
+        " then ",
+        " followed by ",
+        " into ",
+        " ending with ",
+        " ending in ",
+        " ending on ",
+        " end with ",
+        " ends with ",
+        " finish with ",
+        " finishing with ",
+        " to ",
+        "|",
+    ];
+    let mut text = format!(" {} ", prompt.to_lowercase().replace("->", "|").replace('\u{2192}', "|").replace([',', ';'], " "));
+    for w in ON {
+        text = text.replace(w, " | ");
+    }
+    let mut out: Vec<String> = vec![];
+    for leg in text.split('|').map(str::trim).filter(|l| !l.is_empty()) {
+        // "Hip hop vocals into dnb" is one voice over another beat, not two legs.
+        let over = |l: &String| ["vocal", "vocals", "acapella", "acapellas"].iter().any(|v| l.ends_with(v));
+        match out.last_mut().filter(|l| over(l)) {
+            Some(l) => *l = format!("{l} {leg}"),
+            None => out.push(leg.to_string()),
+        }
+    }
+    out
+}
+
+fn read_one(prompt: &str, library: &[Candidate]) -> Intent {
     let artists: Vec<String> = library.iter().map(|c| c.track.artist.clone()).collect();
     let mut it = intent::parse(prompt, &artists);
     let text = pad(prompt);
@@ -192,6 +266,34 @@ mod tests {
         }
         assert_eq!(read("seedhe maut set 1 hour", &lib).duration_min, 60.0);
         assert!(!read("something by nobody we have", &lib).alone);
+    }
+
+    #[test]
+    fn a_set_that_moves_on_has_legs() {
+        let lib = mine();
+        let names = |p: &str| read(p, &lib).parts.iter().map(Intent::short_name).collect::<Vec<_>>();
+        assert_eq!(names("big room into hardstyle 30 min"), ["EDM / Big Room", "Hard Style"]);
+        assert_eq!(names("start with tech house, then hard style, end with crazy dnb"), ["Tech House", "Hard Style", "Drum & Bass"]);
+        assert_eq!(names("tech house -> seedhe maut -> dnb"), ["Tech House", "Seedhe Maut", "Drum & Bass"]);
+        assert_eq!(names("from techno to dnb"), ["Techno", "Drum & Bass"]);
+        // One thing, however it is put.
+        for p in [
+            "dnb set",
+            "house and dnb",
+            "dnb that builds up to jump up",
+            "hard dnb first then calm down",
+            "music to dance to",
+            "hip hop vocals into dnb",
+            "tech house then more tech house",
+        ] {
+            assert!(names(p).is_empty(), "{p}: {:?}", names(p));
+        }
+        let mins = |p: &str| read(p, &lib).parts.iter().map(|p| p.duration_min).collect::<Vec<_>>();
+        assert_eq!(mins("tech house into dnb, 1 hour"), [30.0, 30.0]);
+        assert_eq!(mins("20 min tech house then 10 min dnb"), [20.0, 10.0]);
+        let it = read("tech house into dnb, 1 hour", &lib);
+        assert!(!it.alone && it.duration_min == 60.0 && it.genres.len() == 2, "{it:?}");
+        assert_eq!(it.title, "Tech House to Drum & Bass");
     }
 
     #[test]
