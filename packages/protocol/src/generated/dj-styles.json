@@ -1,0 +1,37 @@
+[
+  {
+    "id": "main_stage",
+    "label": "Main stage",
+    "about": "Big builds, sung hooks over them, and drops that slam"
+  },
+  {
+    "id": "warehouse",
+    "label": "Warehouse",
+    "about": "Long, patient blends: drums over drums, few voices, no tricks"
+  },
+  {
+    "id": "sound_clash",
+    "label": "Sound clash",
+    "about": "Drops traded back and forth, double drops, and pull-ups"
+  },
+  {
+    "id": "open_format",
+    "label": "Open format",
+    "about": "Party DJ: quick changes, any tempo, everybody's favourite part"
+  },
+  {
+    "id": "sunrise",
+    "label": "Sunrise",
+    "about": "One breakdown melts into the next and singers finish their lines"
+  },
+  {
+    "id": "rollers",
+    "label": "Rollers",
+    "about": "The groove never stops: drums and basslines swap under your feet"
+  },
+  {
+    "id": "full_night",
+    "label": "Full night",
+    "about": "Changes by itself: sunrise calm, then rollers, then the main stage, and back down"
+  }
+]

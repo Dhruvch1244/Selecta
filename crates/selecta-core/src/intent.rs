@@ -61,6 +61,9 @@ pub struct Intent {
     /// Turntable tricks wanted: rewinds, backspins, brakes, loop rolls.
     #[serde(default)]
     pub turntablism: bool,
+    /// The kind of DJ mixing it (see `styles.rs`); None goes by the genre alone.
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 const SYNONYMS: &[(&str, &[&str])] = &[
@@ -422,12 +425,18 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
         mashups,
         smooth: any(&["smooth", "seamless", "long blends", "no cuts"]),
         turntablism: any(&["scratch", "scratchy", "turntablism", "rewinds", "pull ups", "pull up", "backspins"]),
+        style: None,
     };
     // A style reference ("hedex style") with none of that artist's tracks
     // in the library is about how to mix, not whose tunes to play.
     let lib: Vec<String> = library_artists.iter().flat_map(|a| genres::split_artists(a)).collect();
     if rapid {
         it.artists.retain(|a| lib.iter().any(|l| l == a || l.contains(a.as_str())));
+    }
+    // "Rollers" is a way to mix; "Kings Of The Rollers" is who to play.
+    let who = pad(&it.artists.join(" "));
+    if let Some(s) = crate::styles::named(|w| has_phrase(&text, w) && !has_phrase(&who, w)) {
+        crate::styles::apply(&mut it, s.id);
     }
     it.retitle();
     it

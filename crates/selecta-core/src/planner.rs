@@ -629,6 +629,7 @@ fn plan_legs(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<S
         p.duration_min *= if intent.duration_explicit { intent.duration_min / shares.max(1.0) } else { 1.0 };
         p.duration_explicit = !p.alone;
         (p.rapid, p.smooth, p.mashups) = (intent.rapid, intent.smooth, intent.mashups);
+        p.style = intent.style.clone();
         if i == 0 && p.energy != Energy::Crazy {
             p.arc = "rise".into();
         }
@@ -839,7 +840,7 @@ fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&c
         Energy::Party => 0.9,
         Energy::Chill => 1.25,
         Energy::Normal => 1.0,
-    };
+    } * intent.style.as_deref().and_then(crate::styles::by_id).map_or(1.0, |s| s.play);
     pool.iter()
         .map(|(c, f)| {
             let genre = primary_genre(c, intent);
@@ -863,6 +864,9 @@ fn make_works<'a>(intent: &Intent, pool: &[(&'a Candidate, f64)], cur: Option<&c
         })
         .collect()
 }
+
+/// What a key shift of 0, 1 or 2 semitones takes off a pair that then fits.
+const SHIFT_COST: [f64; 3] = [0.0, 0.35, 0.6];
 
 /// What a whole running order is worth: every song near the energy arc, every
 /// neighbour a mix that works. Picking song after song (the beam search
@@ -898,7 +902,9 @@ impl Flow {
                 let (from, to) = (p.a().exit_bpm(), w.a().bpm);
                 jump[i * n + j] = (fold_ratio(from, to) - 1.0).abs() > match_window(keylock);
                 // (Only stem moves may shift by two semitones; anything else would play the clash.)
-                edge[i * n + j] = 0.7 * (key - [0.0, 0.08, 0.35][ks.unsigned_abs().min(2) as usize]) + 1.0 * tempo_score(from, to)
+                // A song in its own key comes first: in 1,557 recorded DJ sets 2.5% were shifted
+                // (Kim et al., ISMIR 2020), and at 0.08 a semitone it was 28% of ours.
+                edge[i * n + j] = 0.7 * (key - SHIFT_COST[ks.unsigned_abs().min(2) as usize]) + 1.0 * tempo_score(from, to)
                     - if p.genre.map(|g| g.id) != w.genre.map(|g| g.id) { 0.2 } else { 0.0 };
             }
         }
@@ -1290,8 +1296,11 @@ fn pull_ups(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, rng: &mut R
     let p = intent.prompt.to_lowercase();
     let asked = ["pull up", "pull-up", "pullup", "reload", "wheel up", "rewind"].iter().any(|w| p.contains(w));
     let culture = |g: Option<&str>| matches!(g, Some("dnb" | "dubstep" | "desi_hiphop" | "hiphop" | "trap"));
+    let style = intent.style.as_deref().and_then(crate::styles::by_id).and_then(|s| s.pull_up_every);
     let max = if asked {
         (n / 3).max(2)
+    } else if let Some(every) = style {
+        n.checked_div(every).map_or(0, |k| k.max(1))
     } else if intent.smooth {
         0
     } else if intent.turntablism {
@@ -1382,6 +1391,48 @@ pub fn rescript(
     let mut tracks = script(&seq, intent, Some(from), keylock, None, &mut rng);
     finish(&mut tracks, &seq, intent, true, &mut rng);
     Ok(tracks)
+}
+
+/// Songs one more stretch of a set is made of (minutes).
+const MORE_MIN: f64 = 20.0;
+
+/// A set that keeps going: more songs for the same request, by rules, after the ones
+/// already played, then scripted on from `last`. `last` comes first in the answer, its
+/// exit planned again. Songs come round again only when nothing else suits.
+pub fn carry_on(
+    intent: &Intent,
+    library: &[Candidate],
+    last: &SetTrack,
+    played: &[String],
+    seed: u64,
+    keylock: bool,
+) -> Result<Vec<SetTrack>, String> {
+    // "House into dnb" has got to the dnb: it stays there.
+    let mut it = match intent.parts.last() {
+        Some(p) => Intent { style: intent.style.clone(), chaos: intent.chaos, ..p.clone() },
+        None => intent.clone(),
+    };
+    (it.duration_min, it.duration_explicit, it.alone) = (MORE_MIN, true, intent.alone);
+    if matches!(it.arc.as_str(), "rise" | "fall") {
+        it.arc = "party".into(); // the shape was the night's: it has been played
+    }
+    let mut why = String::from("nothing more to play");
+    // The whole night kept out, then only its last hour or so, then the last few songs.
+    for back in [played.len(), 24, 6] {
+        let old: Vec<&Candidate> =
+            played.iter().rev().take(back).chain([&last.id]).filter_map(|id| library.iter().find(|c| c.track.id == *id)).collect();
+        let exclude = library.iter().filter(|c| old.iter().any(|o| same_song(o, c))).map(|c| c.track.id.clone()).collect();
+        let opts = Options { seed, exclude, curation: None, keylock, whole: false, recent: vec![] };
+        match plan(&it, library, &opts) {
+            Ok(p) if p.tracks.len() >= 3 => {
+                let rest: Vec<String> = p.tracks.into_iter().map(|t| t.id).collect();
+                return rescript(&it, library, last, &rest, seed, keylock);
+            }
+            Ok(_) => {}
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
 }
 
 pub fn plan(intent: &Intent, library: &[Candidate], opts: &Options) -> Result<SetPlan, String> {
@@ -1520,7 +1571,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
                 let bm = pw.genre.is_some_and(|g| g.beatmatch) && w.genre.is_some_and(|g| g.beatmatch);
                 // With keylock a clash can be fixed by a small key shift (a little worse than a natural match).
                 let (ks, key) = best_key_shift(&pw.a().camelot, &w.a().camelot, opts.keylock);
-                let key = key - 0.08 * ks.abs() as f64;
+                let key = key - SHIFT_COST[ks.unsigned_abs().min(2) as usize];
                 s += 0.7 * key * if pw.genre.is_some_and(|g| g.beatmatch) { 1.0 } else { 0.6 };
                 // Tempo flow matters in every genre: neighbours within the match
                 // window can be mixed instead of cut. (Was 0.3 for cut genres,
@@ -2411,6 +2462,15 @@ fn place_move(
             if ov == 16 && rng.next_f64() < 0.3 {
                 ov = if kind == TransitionKind::Blend { 32 } else { 8 };
             }
+            if let Some(bars) =
+                intent.style.as_deref().and_then(crate::styles::by_id).and_then(|s| s.blend).filter(|_| kind == TransitionKind::Blend)
+            {
+                ov = bars;
+            }
+            // Bass music changes hands in 8 or 16 bars; its phrases are too busy to lie on each other longer.
+            if matches!(w.genre.map(|g| g.id), Some("dnb" | "dubstep")) {
+                ov = ov.min(16);
+            }
             if intent.rapid {
                 ov = ov.min(16);
             } else if intent.smooth && kind == TransitionKind::Blend {
@@ -2780,6 +2840,20 @@ fn script(
             *hist.used.entry(t.trans.kind).or_default() += 1;
         }
         let mut weights = transition_weights(p, w, compat, stem_ok, &hist, intent);
+        // The kind of DJ, on top of the genre's own taste.
+        let style = crate::styles::at(intent, i as f64 / (n.max(2) - 1) as f64);
+        if let Some(s) = style {
+            for k in s.favourites() {
+                if !weights.iter().any(|x| x.0 == k)
+                    && k.beatmatched() == compat
+                    && (stem_ok || !k.stems())
+                    && k != TransitionKind::SwitchUp
+                {
+                    weights.push((k, 1.0));
+                }
+            }
+            weights.iter_mut().for_each(|x| x.1 *= s.likes(x.0));
+        }
         // The curator's move for this pair, when the pair can support it.
         let wanted = suggested.and_then(|m| m.get(&w.c.track.id)).and_then(|s| TransitionKind::from_id(s)).filter(|k| {
             if k.stems() {
@@ -2935,7 +3009,8 @@ fn script(
         // Cuts don't need it (no overlap), so only overlapping moves shift.
         // +-1 for blends; +-2 only where a vocal must sit in key over another track.
         st.key_shift =
-            if kind.beatmatched() && !matches!(kind, TransitionKind::Trade | TransitionKind::ChopIn) && (ks.abs() <= 1 || kind.stems()) {
+            // (Trades, chops and drum swaps never play the two songs' notes together.)
+            if kind.beatmatched() && !matches!(kind, TransitionKind::Trade | TransitionKind::ChopIn | TransitionKind::DrumSwap) && (ks.abs() <= 1 || kind.stems()) {
                 ks
             } else {
                 0
@@ -3864,6 +3939,45 @@ pub(crate) mod tests {
         a.bar_energy = (0..96).map(|b| if (20..24).contains(&b) { 0.3 } else { 0.9 }).collect();
         a.drops = vec![16, 24, 64];
         assert!(!fades_away(a, 16));
+    }
+
+    #[test]
+    fn a_set_keeps_going_with_songs_it_has_not_played() {
+        let lib = mixed_tempos();
+        let it = intent::parse("hip hop party 12 min", &[]);
+        let p = plan(&it, &lib, &opts(3)).unwrap();
+        let mut played: Vec<String> = p.tracks.iter().map(|t| t.id.clone()).collect();
+        let mut last = p.tracks.last().unwrap().clone();
+        for round in 0..6 {
+            let more = carry_on(&it, &lib, &last, &played, 50 + round, true).unwrap();
+            assert_eq!((&more[0].id, more[0].in_bar), (&last.id, last.in_bar), "goes on from the song that plays");
+            assert!(more.len() >= 4, "round {round}: {} songs", more.len());
+            for t in &more[1..] {
+                assert!(!played.iter().rev().take(6).any(|x| *x == t.id), "round {round}: {} again so soon", t.id);
+            }
+            if round == 0 && lib.len() > 2 * played.len() + 6 {
+                assert!(more[1..].iter().all(|t| !played.contains(&t.id)), "new songs first");
+            }
+            played.extend(more[1..].iter().map(|t| t.id.clone()));
+            last = more.last().unwrap().clone();
+        }
+    }
+
+    #[test]
+    fn styles_change_how_the_same_songs_are_mixed() {
+        let lib = sung_dnb();
+        let share = |style: &str, kinds: &[TransitionKind]| {
+            let mut it = intent::parse("dnb set 20 min", &[]);
+            crate::styles::apply(&mut it, style);
+            let all: Vec<TransitionKind> =
+                (0..12).flat_map(|s| plan(&it, &lib, &opts(s)).unwrap().tracks.into_iter().skip(1).map(|t| t.trans.kind)).collect();
+            all.iter().filter(|k| kinds.contains(k)).count() as f64 / all.len() as f64
+        };
+        use TransitionKind as K;
+        let (long, hard) = ([K::Blend, K::BassSwap, K::DrumSwap, K::Filter], [K::Trade, K::ChopIn, K::DoubleDrop, K::Slam]);
+        let (ware, clash) = (("warehouse", "sound_clash"), 0.15);
+        assert!(share(ware.0, &long) > share(ware.1, &long) + clash, "a warehouse blends");
+        assert!(share(ware.1, &hard) > share(ware.0, &hard) + clash, "a clash cuts");
     }
 
     #[test]

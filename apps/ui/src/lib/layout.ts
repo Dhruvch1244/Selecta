@@ -6,14 +6,14 @@ import { create } from "zustand";
 
 export type DockTab = "library" | "fx";
 
-const read = (k: string, d: string) => {
+export const read = (k: string, d: string) => {
   try {
     return localStorage.getItem(k) ?? d;
   } catch {
     return d;
   }
 };
-const write = (k: string, v: string) => {
+export const write = (k: string, v: string) => {
   try {
     localStorage.setItem(k, v);
   } catch {

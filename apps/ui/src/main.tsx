@@ -112,11 +112,11 @@ async function runAutoplayIfAsked() {
     t.layers?.forEach((l) => log(`plan ${i} layer: ${l.kind} ${l.part}${l.sung ? " as sung" : ""} ${l.artist} - ${l.title} src ${l.srcBar}+${l.srcBars} over bars ${l.fromBar}-${l.toBar} x${l.beatRatio} keyShift ${l.keyShift}`)),
   );
   plan.notes.forEach((n) => log(`note: ${n}`));
-  for (const [, name, value, at] of presses.matchAll(/(\w+)(?::([\d.]+))?@([\d.]+)/g)) {
+  for (const [, name, value, at] of presses.matchAll(/(\w+)(?::([\w.]+))?@([\d.]+)/g)) {
     setTimeout(() => {
-      const act = useSet.getState()[name as "dropNow" | "steer"] as ((v?: number) => unknown) | undefined;
+      const act = useSet.getState()[name as "dropNow" | "steer"] as ((v?: number | string) => unknown) | undefined;
       log(`press: ${name} ${value ?? ""}`);
-      void Promise.resolve(act?.(value ? Number(value) : undefined)).then(() => log(`next: ${useSet.getState().plan?.tracks.map((t) => t.trans.kind).join(" ")}`));
+      void Promise.resolve(act?.(value ? (Number.isNaN(Number(value)) ? value : Number(value)) : undefined)).then(() => log(`next: ${useSet.getState().plan?.tracks.map((t) => t.trans.kind).join(" ")}`));
     }, Number(at) * 1000);
   }
   const t0 = performance.now();

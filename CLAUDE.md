@@ -440,6 +440,15 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   *or* a sweep (a riser under the roll only at chaos >= 0.75), a roll only
   where the bars it loops have drums, and a track that builds into its own
   drop (`builds_itself`) gets at most a one-beat bass cut.
+- **A DJ style leans, it doesn't force** (`styles.rs`): it multiplies the genre's move weights and sets
+  play length, loops, blend length and pull-ups; `place_move` and `quality` still decide. After a change
+  compare the styles on real plans (warehouse: over half blends, bass and drum swaps; sunrise: melts first).
+- **A song in its own key comes first:** real DJs shift 2.5% of songs (1,557 mixes, Kim et al. 2020), we
+  shifted 28%, and 56% in the sunrise style. `SHIFT_COST` weighs it in the order; moves that never play two
+  songs' notes together (trade, chop, drum swap) don't shift. A blend hands the mids over slowly too, and
+  bass music blends for 16 bars at most.
+- **A set that keeps going is planned by rules** (`carry_on`), two songs before its end: it has to be there
+  in time and may run all night. `adopt` puts the new songs in; asked during the last song it can be too late.
 - **The outro is a section boundary:** `outro_bar` wasn't one, so a last drop
   ran to the end of the file and 37 of 157 real tracks showed no outro.
   `outro_start` finds where the track thins out for good. Drops 8-16 bars
