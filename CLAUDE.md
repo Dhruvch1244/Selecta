@@ -427,6 +427,11 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   between their drops, and no exit point gets round that. `break_cuts` jumps 8-24 bars on
   (`cut:N`, on a line of 8 bars), before the next song joins; not in a calm set, nor when
   songs must last longer. Count only bars where the song is alone.
+- **Near silence is cut sooner than a break** (`break_cuts`, `still`): "Knock Ya Block Off" is 22 s of a voice
+  and gaps before its drop, under the 26 s limit, so the room sat in silence. Bars under half energy without
+  bass are cut from 13 s on, right up to the hand-over, keeping four bars of build; a tempo ride in the way
+  moves ahead of them (`ahead`). It holds when songs are stretched too (`Cuts::Quiet`), as that is when they
+  play on longest. `opening_bar` does the same for the set's first song.
 - **The last song isn't filler:** it ran to its outro, over twice as long as the
   others in a third of sets. `closing_bar` ends it after a drop, where a part ends.
 - **A vocal loop may cover a bar where the host is only its singer:** with that
