@@ -176,6 +176,11 @@ describe("scheduleTransition", () => {
       expect(last(s.moves, "out", "fader")).toMatchObject({ value: 0, until: barTime(56) });
       expect(s.handoverAt).toBeCloseTo(barTime(56), 9);
     }
+    for (const kind of ["poly_loop", "word_loop"] as const) {
+      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
+      expect(s.exitFx).toMatchObject({ at: barTime(52), until: barTime(56) });
+      expect(s.moves.some((m) => m.side === "out" && m.target === "inst" && m.at > barTime(51))).toBe(kind === "word_loop");
+    }
     const roll = scheduleTransition(tr({ kind: "roll_in", fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec);
     expect(roll.exitFx).toMatchObject({ id: "roll_build:2", at: barTime(54), until: barTime(56) });
   });

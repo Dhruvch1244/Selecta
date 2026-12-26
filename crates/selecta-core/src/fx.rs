@@ -38,7 +38,7 @@ pub struct FxDef {
     pub id: String,
     pub family: String,
     pub label: String,
-    /// build | hit | echo | space | roll | filter | gate | mod | dist | tape | horn
+    /// build | stems | hit | echo | space | roll | filter | gate | mod | dist | tape | horn
     pub category: String,
     /// Default length in beats.
     pub beats: f64,
@@ -91,6 +91,9 @@ const FAMILIES: &[Family] = &[
         target: FxTarget::Deck,
         label: "Echo Throw",
     },
+    // Side to side; and an echo whose repeats climb as they come closer.
+    Family { family: "pingpong", params: &["3/16", "1/4"], category: "echo", beats: |_| 1.0, target: FxTarget::Deck, label: "Ping Pong" },
+    Family { family: "spiral", params: &["1/4"], category: "echo", beats: |_| 2.0, target: FxTarget::Deck, label: "Spiral" },
     Family {
         family: "reverb",
         params: &["hall", "plate", "wash"],
@@ -122,6 +125,14 @@ const FAMILIES: &[Family] = &[
         beats: |p| frac(p) * 4.0,
         target: FxTarget::Deck,
         label: "Roll Build",
+    },
+    Family {
+        family: "tri_roll",
+        params: &["2"],
+        category: "build",
+        beats: |p| frac(p) * 4.0,
+        target: FxTarget::Deck,
+        label: "Triplet Roll",
     },
     Family { family: "stutter", params: &["1/8", "1/16"], category: "roll", beats: |_| 1.0, target: FxTarget::Deck, label: "Stutter" },
     Family {
@@ -167,8 +178,12 @@ const FAMILIES: &[Family] = &[
     },
     Family { family: "rewind", params: &["8"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Rewind" },
     // A long breakdown cut short: so many bars on, on the downbeat.
-    Family { family: "cut", params: &["8", "16", "24"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Break Cut" },
+    Family { family: "cut", params: &["4", "8", "16", "24"], category: "tape", beats: |_| 4.0, target: FxTarget::Deck, label: "Break Cut" },
     Family { family: "riser", params: &["4", "8"], category: "build", beats: |p| frac(p) * 4.0, target: FxTarget::Master, label: "Riser" },
+    // A tone that never stops rising (or falling): the riser that isn't hiss.
+    Family { family: "mobius", params: &["up", "down"], category: "build", beats: |_| 16.0, target: FxTarget::Master, label: "Mobius" },
+    // The stem buttons, for a bar: the singer alone, or only the kit.
+    Family { family: "solo", params: &["voice", "drums"], category: "stems", beats: |_| 4.0, target: FxTarget::Deck, label: "Solo" },
     Family { family: "impact", params: &["boom", "crash"], category: "hit", beats: |_| 2.0, target: FxTarget::Master, label: "Impact" },
     Family { family: "sub_drop", params: &["2"], category: "hit", beats: |p| frac(p), target: FxTarget::Master, label: "Sub Drop" },
     Family { family: "horn", params: &["triple", "single"], category: "horn", beats: |_| 4.0, target: FxTarget::Master, label: "Air Horn" },
@@ -207,8 +222,10 @@ fn hits_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
 
 fn throws_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
     match genre {
-        Some("house" | "techno" | "trance" | "lofi" | "rnb") => &[("rev_throw:plate", 2.0), ("throw:3/16", 2.0), ("rev_throw:hall", 1.0)],
-        _ => &[("throw:1/4", 2.0), ("throw:3/16", 2.0), ("rev_throw:plate", 1.0)],
+        Some("house" | "techno" | "trance" | "lofi" | "rnb") => {
+            &[("rev_throw:plate", 2.0), ("throw:3/16", 2.0), ("rev_throw:hall", 1.0), ("pingpong:3/16", 1.5)]
+        }
+        _ => &[("throw:1/4", 1.5), ("throw:3/16", 1.5), ("rev_throw:plate", 1.0), ("pingpong:1/4", 1.0), ("spiral:1/4", 1.0)],
     }
 }
 
@@ -236,12 +253,18 @@ fn flavour_for(genre: Option<&str>) -> &'static [(&'static str, f64)] {
 /// The build into a cut: a riser and the outgoing high-passed away, both
 /// ending exactly at `cut_at` (the bar the outgoing's exit move starts), so
 /// the next track's drop lands on a build instead of out of nowhere.
-pub fn cut_build(cut_at: u32, chaos: f64, rapid: bool) -> Vec<FxCue> {
+pub fn cut_build(cut_at: u32, chaos: f64, rapid: bool, rng: &mut Rng) -> Vec<FxCue> {
     let long = chaos > 0.55 && !rapid;
     let (riser, sweep) = if long { ("riser:8", "hp_sweep:4") } else { ("riser:4", "hp_sweep:2") };
     let reason = "Build into the switch".to_string();
     // A calm set builds with the filter alone: a riser is a festival sound.
-    let ids: &[&str] = if chaos < CALM { &[sweep] } else { &[riser, sweep] };
+    // Nor the same one before every cut (a riser over a sweep, 1,200 times in the sets of one library).
+    let ids: &[&str] = match rng.next_f64() {
+        _ if chaos < CALM => &[sweep],
+        x if x < 0.45 => &[riser, sweep],
+        x if x < 0.8 => &["mobius:up", sweep],
+        _ => &[sweep],
+    };
     ids.iter()
         .filter_map(|id| {
             def(id).map(|d| FxCue { bar: cut_at as f64 - d.beats / 4.0, fx: (*id).into(), beats: d.beats, reason: reason.clone() })
@@ -257,11 +280,40 @@ fn builds_itself(a: &Analysis, bar: u32) -> bool {
 
 /// Whether an effect leaves an echo or reverb tail.
 pub fn rings(fx: &str) -> bool {
-    ["throw:", "rev_throw:", "echo:", "reverb:"].iter().any(|p| fx.starts_with(p))
+    ["throw:", "rev_throw:", "echo:", "reverb:", "pingpong:", "spiral:"].iter().any(|p| fx.starts_with(p))
 }
 
 /// Below this chaos a set is calm: builds are filter sweeps, no risers.
 const CALM: f64 = 0.3;
+
+/// The stem buttons, as a DJ uses them inside a song: the singer alone for the bar
+/// before a drop, or the kit alone for the last bar of a phrase, and all of
+/// it back on the one. At most one a song, between bars `lo` and `hi`; `sings`
+/// says how much of a bar is sung.
+pub fn stem_buttons(a: &Analysis, cues: &mut Vec<FxCue>, lo: u32, hi: u32, chaos: f64, sings: impl Fn(u32) -> f64, rng: &mut Rng) {
+    if chaos < CALM || rng.next_f64() > 0.35 + 0.4 * chaos {
+        return;
+    }
+    let at = |v: &[f32], b: u32| v.get(b as usize).copied().unwrap_or(0.0);
+    let span = |b: u32| a.bpm_over(b.saturating_sub(1), b + 2).is_some();
+    let clear = |b: u32, cues: &[FxCue]| cues.iter().all(|c| c.bar >= (b + 1) as f64 || c.bar + c.beats / 4.0 <= b as f64);
+    let ok = |b: u32, cues: &[FxCue]| b >= lo && b + 1 < hi && span(b) && clear(b, cues);
+    // Sung through, so the bar isn't a hole; and the song has to be more than its singer there already.
+    let voice = a.drops.iter().filter_map(|d| d.checked_sub(1)).find(|b| ok(*b, cues) && sings(*b) >= 0.8 && at(&a.bar_energy, *b) >= 0.4);
+    let drums = || {
+        let line = |b: u32| a.drops.iter().any(|d| *d <= b && (b + 1 - d).is_multiple_of(16));
+        (lo..hi).find(|b| line(*b) && ok(*b, cues) && at(&a.bar_drums, *b) >= 0.9 && at(&a.bar_drums, b + 1) >= 0.9 && sings(*b) < 0.3)
+    };
+    let (bar, fx, reason) = match voice {
+        Some(b) => (b, "solo:voice", format!("Only the singer for the bar before the drop at bar {}", b + 1)),
+        None => match drums() {
+            Some(b) => (b, "solo:drums", format!("Only the drums for a bar, all of it back on bar {}", b + 1)),
+            None => return,
+        },
+    };
+    cues.push(FxCue { bar: bar as f64, fx: fx.into(), beats: 4.0, reason });
+    cues.sort_by(|x, y| x.bar.total_cmp(&y.bar));
+}
 
 pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u32, chaos: f64, rng: &mut Rng) -> Vec<FxCue> {
     let mut cues: Vec<FxCue> = vec![];
@@ -333,6 +385,8 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
             // a word of a breakdown is a glitch, not a build.
             let long = chaos > 0.55;
             let (riser, sweep) = if long { ("riser:8", "hp_sweep:4") } else { ("riser:4", "hp_sweep:2") };
+            // Hiss half the time, else the tone that keeps climbing.
+            let riser = if long && rng.next_f64() < 0.45 { "mobius:up" } else { riser };
             let roll = if chaos < CALM {
                 None
             } else if chaos < 0.45 {
@@ -341,7 +395,11 @@ pub fn direct(a: &Analysis, genre: Option<&str>, in_bar: u32, transition_from: u
                 // Two bars at most: a 4-bar roll replays one bar so long that
                 // the track sounded stopped. ("4" stays for saved plans; the
                 // engine plays it on and rolls its last two bars.)
-                Some(if rng.next_f64() < 0.35 + 0.4 * chaos { "roll_build:2" } else { "roll_build:1" })
+                Some(match rng.next_f64() {
+                    x if x < 0.25 => "tri_roll:2",
+                    x if x < 0.45 + 0.3 * chaos => "roll_build:2",
+                    _ => "roll_build:1",
+                })
             } else {
                 None
             };
@@ -460,6 +518,28 @@ mod tests {
     }
 
     #[test]
+    fn stem_buttons_are_pressed_once_and_only_where_something_is_left_playing() {
+        let a = grooving(analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0))));
+        let d = a.drops[0];
+        let press = |sings: &dyn Fn(u32) -> f64, chaos: f64| {
+            (1..40)
+                .filter_map(|s| {
+                    let mut cues = vec![];
+                    stem_buttons(&a, &mut cues, 4, a.bars, chaos, sings, &mut Rng::new(s));
+                    assert!(cues.len() <= 1);
+                    cues.pop()
+                })
+                .collect::<Vec<_>>()
+        };
+        let sung = press(&|_| 1.0, 0.9);
+        assert!(sung.iter().all(|c| c.fx == "solo:voice" && a.drops.contains(&(c.bar as u32 + 1))), "{sung:?}");
+        assert!(sung.iter().any(|c| c.bar as u32 + 1 == d) || !sung.is_empty());
+        let drums = press(&|_| 0.0, 0.9);
+        assert!(!drums.is_empty() && drums.iter().all(|c| c.fx == "solo:drums" && a.bar_drums[c.bar as usize] >= 0.9), "{drums:?}");
+        assert!(press(&|_| 1.0, 0.2).is_empty(), "not in a calm set");
+    }
+
+    #[test]
     fn a_track_that_builds_itself_gets_nothing_stacked_on_its_build() {
         // Every drop of this track has its own 8-24 bar build in front of it.
         let a = analyze_pcm(&synth(174.0, 0.3, &LAYOUT, 22_050, 1), Some((160.0, 180.0)));
@@ -558,15 +638,15 @@ mod tests {
         }
         assert!((1..60)
             .flat_map(|seed| direct(&bare, Some("dnb"), 0, 110, 0.9, &mut Rng::new(seed)))
-            .all(|c| !c.fx.starts_with("roll_build")));
+            .all(|c| !c.fx.starts_with("roll_build") && !c.fx.starts_with("tri_roll")));
         // One lead per build: a roll or a sweep, never both; a riser under a roll only at the wild end.
         for seed in 1..60 {
             for chaos in [0.5, 0.9] {
                 let cues = direct(&a, Some("dnb"), 0, 110, chaos, &mut Rng::new(seed));
-                for r in cues.iter().filter(|c| c.fx.starts_with("roll_build")) {
+                for r in cues.iter().filter(|c| c.fx.starts_with("roll_build") || c.fx.starts_with("tri_roll")) {
                     let with = |p: &str| cues.iter().any(|c| c.fx.starts_with(p) && c.reason == r.reason);
                     assert!(!with("hp_sweep"), "sweep under a roll: {cues:?}");
-                    assert_eq!(with("riser"), chaos >= 0.75, "riser under a roll at chaos {chaos}");
+                    assert_eq!(with("riser") || with("mobius"), chaos >= 0.75, "riser under a roll at chaos {chaos}");
                 }
             }
         }
@@ -592,8 +672,12 @@ mod tests {
         let count = |v: &[FxCue], f: &str| v.iter().filter(|c| c.fx.starts_with(f)).count();
         assert!(count(&calm, "hp_sweep") < count(&wild, "riser"), "calm sets build less often than wild ones");
         assert!(count(&calm, "impact") + count(&calm, "sub_drop") < count(&wild, "impact") + count(&wild, "sub_drop"));
-        assert!(cut_build(64, 0.15, false).iter().all(|c| c.fx.starts_with("hp_sweep")));
-        assert!(cut_build(64, 0.9, false).iter().any(|c| c.fx.starts_with("riser")));
+        let builds = |chaos| (1..40).map(|s| cut_build(64, chaos, false, &mut Rng::new(s))).collect::<Vec<_>>();
+        assert!(builds(0.15).iter().flatten().all(|c| c.fx.starts_with("hp_sweep")));
+        for id in ["riser", "mobius"] {
+            let n = builds(0.9).iter().filter(|b| b.iter().any(|c| c.fx.starts_with(id))).count();
+            assert!((6..30).contains(&n), "{id}: {n} of 39: not the same build every time");
+        }
     }
 
     #[test]

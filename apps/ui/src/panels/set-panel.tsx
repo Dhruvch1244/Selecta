@@ -38,7 +38,7 @@ const STYLES: [StyleKey, string, string][] = [
 ];
 
 /** Stem moves get the accent: they're the moments a set is remembered for. */
-const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out", "drum_swap"]);
+const STEM_KINDS = new Set(["acapella_build", "bootleg", "mashup", "vocal_out", "drum_swap", "word_loop"]);
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 

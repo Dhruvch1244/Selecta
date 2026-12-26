@@ -220,7 +220,7 @@ struct Opt {
 /// Effects that take over the host deck's playback (rolls, stutters, stops):
 /// a loop riding on top would keep going while the host stutters.
 fn takes_over_playback(fx: &str) -> bool {
-    ["roll:", "stutter:", "tape_stop:", "gate:", "brake:", "backspin:"].iter().any(|p| fx.starts_with(p))
+    ["roll:", "tri_roll:", "solo:", "stutter:", "tape_stop:", "gate:", "brake:", "backspin:"].iter().any(|p| fx.starts_with(p))
 }
 
 /// Place layers on a scripted set. `hosts[i]` is the candidate behind

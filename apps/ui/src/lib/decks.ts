@@ -38,6 +38,10 @@ export const MOVE_LABEL: Record<string, string> = {
   vocal_out: "Vocal out",
   drum_swap: "Drum swap",
   switch_up: "Switch up",
+  word_loop: "Word loop",
+  poly_loop: "Three over four",
+  fake_drop: "Fake drop",
+  wash_out: "Reverb wash",
 };
 
 /** Hit a deck's hot cue from the keyboard (registered by each deck pod). */

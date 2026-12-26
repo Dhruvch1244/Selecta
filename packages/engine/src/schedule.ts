@@ -431,6 +431,28 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("out", "fader", tEnd - CUT, 0, tEnd);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves, exitFx: { id: "roll_build:2", at: barTime(t.fromBar + t.len - 2), until: tEnd } };
     }
+    case "poly_loop":
+    case "word_loop": {
+      // The incoming's build is up by halfway. Then the outgoing goes round
+      // over it for four bars: a beat and a half against its four, or, its
+      // beat gone, only its singer's last word.
+      const loopAt = barTime(t.fromBar + t.len - 4);
+      m("in", "fader", tEnter, 0);
+      m("in", "fader", tEnter, 1, tEnter + (tEnd - tEnter) * 0.5);
+      m("in", "low", tEnter, KILL_DB);
+      m("in", "low", tEnd, 0);
+      const word = t.kind === "word_loop";
+      if (word) {
+        m("in", "vox", tEnter, 0);
+        m("in", "vox", tEnd - CUT, 0);
+        m("in", "vox", tEnd - CUT, 1, tEnd);
+        m("out", "inst", loopAt - CUT, 1);
+        m("out", "inst", loopAt - CUT, 0, loopAt);
+      }
+      m("out", "fader", tEnd - CUT, 1);
+      m("out", "fader", tEnd - CUT, 0, tEnd);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves, exitFx: { id: word ? "word_roll:4" : "poly_roll:4", at: loopAt, until: tEnd } };
+    }
     case "filter": {
       m("out", "hp", tEnter, 10);
       m("out", "hp", tEnter, HP_OPEN, tEnd);
@@ -469,6 +491,15 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       m("in", "fader", tEnter, 1);
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.05, moves, exitFx: { id, at, until: tEnter } };
     }
+    case "wash_out": {
+      // Dry into the reverb over a bar and a half, then the room alone; it
+      // is cut dead on the downbeat (in the effect), so the drop lands dry.
+      m("out", "fader", tFrom, 1);
+      m("out", "fader", tFrom + 2 * beatSec, 1);
+      m("out", "fader", tFrom + 2 * beatSec, 0, tEnter - beatSec);
+      m("in", "fader", tEnter, 1);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.05, moves, exitFx: { id: "wash_out:hall", at: tFrom, until: tEnter } };
+    }
     case "switch_up": {
       const cut = tEnter - (t.air ?? 0.5) * beatSec;
       // Sped up, a voice turns into a chipmunk: it leaves before the ride gets steep.
@@ -483,6 +514,7 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnter, outEndsAt: tEnter + 0.02, moves, exitFx: { id: "switch_up:x", at: tFrom, until: tEnter } };
     }
     case "slam":
+    case "fake_drop":
     case "start":
     default: {
       // Drop switch with air: the outgoing drops out `air` beats early and

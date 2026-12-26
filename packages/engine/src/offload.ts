@@ -4,7 +4,7 @@
 // it happened while the previous track was mixing.
 
 import type { Job } from "./audio-worker";
-import { type ChopsIn, type ChopsOut, chopHook, type PrepareOut, prepareAudio } from "./heavy";
+import { type ChopsIn, type ChopsOut, chopHook, loopWord, type PrepareOut, prepareAudio, type WordIn } from "./heavy";
 
 /** Samples copied per step: about a millisecond. */
 const STEP = 1 << 18;
@@ -130,4 +130,15 @@ export async function chopsOf(input: ChopsIn): Promise<ChopsOut | null> {
     console.warn("chopping on the main thread:", e);
   }
   return chopHook(input);
+}
+
+/** `loopWord` off the main thread. */
+export async function wordOf(input: WordIn): Promise<number | null> {
+  try {
+    const p = post<number | null>({ op: "word", in: input }, []);
+    if (p) return await p;
+  } catch (e) {
+    console.warn("finding a word on the main thread:", e);
+  }
+  return loopWord(input);
 }

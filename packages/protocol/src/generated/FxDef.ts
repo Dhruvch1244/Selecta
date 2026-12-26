@@ -3,7 +3,7 @@ import type { FxTarget } from "./FxTarget";
 
 export type FxDef = { id: string, family: string, label: string, 
 /**
- * build | hit | echo | space | roll | filter | gate | mod | dist | tape | horn
+ * build | stems | hit | echo | space | roll | filter | gate | mod | dist | tape | horn
  */
 category: string, 
 /**

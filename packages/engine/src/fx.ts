@@ -224,10 +224,73 @@ export function rollSteps(bars: number): [number, number][] {
 
 /** Where a high-pass sweep from 30 Hz up to `top` is at `x` (0..1) of its way. */
 const sweepHz = (top: number, x: number) => 30 * Math.pow(top / 30, x);
+/** How loud the hall of a wash out is: the room stays full as the song leaves it. */
+const WASH_GAIN = 1;
 /** A roll keeps its mids: thinned to 2.5 kHz only a tick was left of it. */
 const ROLL_TOP_HZ = 1200;
 /** ...and a sweep on its own: the song thins to its voice and snare, not to hiss. */
 const SWEEP_TOP_HZ = 2500;
+
+/**
+ * One piece of the song going round in ever shorter loops, [beats, share of
+ * the time] each, up to `o.t1`. With `word` (seconds into the song) it is that
+ * word of the singer's and not what plays now, and stays as loud as it was sung.
+ */
+function rolled(o: FireOptions & { t0: number; t1: number; beat: number }, t0: number, steps: readonly [number, number][], word?: number): boolean {
+  const tr = o.deck.track;
+  if (!tr) return false;
+  const total = o.t1 - t0;
+  return o.deck.override(t0, o.t1, (a, _b, here) => {
+    let t = a;
+    const p0 = word ?? here;
+    const ctx = o.deck.input.context;
+    // It tightens and thins, but never fades: each step is brought back
+    // to the level of the beats before the roll. (Ever shorter pieces of
+    // one beat, high-passed: the last bar was 15-25 dB down.)
+    const before = Math.min(p0, 4 * o.beat * o.deck.rate);
+    const ref = levelOf(tr.buffer, p0 - before, before);
+    // 8 ms: the rising high-pass (resonant) rings on a sharper corner.
+    const x = 0.008;
+    return steps.map(([len, share]) => {
+      // Crossfaded loop buffers (no click per repeat) and a few ms of
+      // overlap between steps (no step where one loop hands to the next).
+      const L = len * o.beat * o.deck.rate;
+      const s = o.deck.source(loopBuffer(ctx, tr.buffer, p0, L));
+      const g = ctx.createGain();
+      const lift = word !== undefined ? 1 : makeup(ref, levelOf(tr.buffer, p0, L, sweepHz(ROLL_TOP_HZ, (t + (share * total) / 2 - a) / total)));
+      // Silent until its first event (a source can start a sample early, by rounding).
+      g.gain.value = t === a ? lift : 0;
+      s.disconnect();
+      s.connect(g).connect(o.deck.input);
+      s.loop = true;
+      s.loopStart = 0;
+      s.loopEnd = L;
+      const end = t + share * total;
+      const first = t === a;
+      g.gain.setValueAtTime(first ? lift : 0, t);
+      if (!first) g.gain.linearRampToValueAtTime(lift, t + x);
+      g.gain.setValueAtTime(lift, end);
+      g.gain.linearRampToValueAtTime(0, end + x);
+      s.start(t, 0);
+      s.stop(end + x);
+      t = end;
+      return s;
+    });
+  }, { posFn: (_t, p0) => word ?? p0, ...(o.jumpTo !== undefined ? { after: { pos: posOfBar(gridOf(tr.analysis), o.jumpTo) } } : {}) });
+}
+
+/** Three over four: a beat and a half round and round, then half of it, half again, and straight sixteenths. */
+export const POLY_STEPS: [number, number][] = [[1.5, 6 / 16], [0.75, 6 / 16], [0.375, 3 / 16], [0.25, 1 / 16]];
+/** Triplets over two bars: 4/3 of a beat three times, 2/3, 1/3, 1/6. */
+export const TRIPLET_STEPS: [number, number][] = [[4 / 3, 0.5], [2 / 3, 0.25], [1 / 3, 0.125], [1 / 6, 0.125]];
+/** A word: every two beats for two bars, every beat for one, then halves and quarters. */
+export const WORD_STEPS: [number, number][] = [[2, 0.5], [1, 0.25], [0.5, 0.125], [0.25, 0.125]];
+
+const words = new WeakMap<AudioBuffer, Map<number, number>>();
+/** The word a "word_loop" at `at` (seconds into the song) goes round on, found ahead by the conductor. */
+export const setLoopWord = (b: AudioBuffer, at: number, word: number): void => {
+  words.set(b, (words.get(b) ?? new Map<number, number>()).set(Math.round(at), word));
+};
 
 const F: Record<string, Impl> = {
   // The Low knob killed for the beat(s) before a drop and slammed back on
@@ -251,6 +314,34 @@ const F: Record<string, Impl> = {
   },
   echo: (fx, o) => send(fx, o.deck, o.t0, o.t1, 6, 0.7, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.45)),
   throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 4, 0.65, (i, k) => delayNet(fx.ctx, i, k, frac(o.param) * 4 * o.beat, 0.4)),
+  pingpong: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 4, 0.65, (i, k) => {
+    // Two delays that feed each other, one on each side.
+    const T = frac(o.param) * 4 * o.beat;
+    const { ctx } = fx;
+    const [l, r, back, pl, pr, out] = [ctx.createDelay(4), ctx.createDelay(4), ctx.createGain(), ctx.createStereoPanner(), ctx.createStereoPanner(), ctx.createGain()];
+    const [tone, hp, cross] = [bq(ctx, "lowpass", 5500), bq(ctx, "highpass", 150), ctx.createGain()];
+    l.delayTime.value = T;
+    r.delayTime.value = T;
+    cross.gain.value = 0.62;
+    back.gain.value = 0.62;
+    pl.pan.value = -0.8;
+    pr.pan.value = 0.8;
+    i.connect(l);
+    l.connect(pl).connect(out);
+    l.connect(cross).connect(r);
+    r.connect(pr).connect(out);
+    r.connect(tone).connect(hp).connect(back).connect(l);
+    k.push(l, r, back, pl, pr, out, tone, hp, cross);
+    return out;
+  }),
+  spiral: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 3, 0.6, (i, k) => {
+    // The delay is wound shorter while it repeats: every repeat is higher and closer than the last.
+    const T = Math.min(1, frac(o.param) * 4 * o.beat);
+    const d = delayNet(fx.ctx, i, k, T, 0.55) as DelayNode;
+    d.delayTime.setValueAtTime(T, o.t0 + T);
+    d.delayTime.linearRampToValueAtTime(T / 4, o.t0 + T + 4 * o.beat);
+    return d;
+  }),
   reverb: (fx, o) => send(fx, o.deck, o.t0, o.t1, 7, o.param === "wash" ? 1 : 0.6, (i, k) => convolver(fx.ctx, i, k, o.param)),
   rev_throw: (fx, o) => send(fx, o.deck, o.t0, o.t0 + o.beat, 7, 0.75, (i, k) => convolver(fx.ctx, i, k, o.param)),
 
@@ -260,50 +351,48 @@ const F: Record<string, Impl> = {
     // 1 -> 1/2 -> 1/4 -> 1/8 -> 1/16 beat loops, accelerating into the drop,
     // with a rising HP filter. A longer roll starts from a whole bar (4
     // bars) or half a bar (2): the build is heard looping before it tightens.
-    const tr = o.deck.track;
-    if (!tr) return false;
     // A longer one (saved plans have roll_build:4) plays on and rolls its last two bars.
     const t0 = Math.max(o.t0, o.t1 - ROLL_MAX_BARS * 4 * o.beat);
-    const total = o.t1 - t0;
-    const steps = rollSteps(Math.round(total / (4 * o.beat)));
-    const ok = o.deck.override(t0, o.t1, (a, _b, p0) => {
-      let t = a;
-      const ctx = o.deck.input.context;
-      // It tightens and thins, but never fades: each step is brought back
-      // to the level of the beats before the roll. (Ever shorter pieces of
-      // one beat, high-passed: the last bar was 15-25 dB down.)
-      const before = Math.min(p0, 4 * o.beat * o.deck.rate);
-      const ref = levelOf(tr.buffer, p0 - before, before);
-      // 8 ms: the rising high-pass (resonant) rings on a sharper corner.
-      const x = 0.008;
-      return steps.map(([len, share]) => {
-        // Crossfaded loop buffers (no click per repeat) and a few ms of
-        // overlap between steps (no step where one loop hands to the next).
-        const L = len * o.beat * o.deck.rate;
-        const s = o.deck.source(loopBuffer(ctx, tr.buffer, p0, L));
-        const g = ctx.createGain();
-        const lift = makeup(ref, levelOf(tr.buffer, p0, L, sweepHz(ROLL_TOP_HZ, (t + (share * total) / 2 - a) / total)));
-        // Silent until its first event (a source can start a sample early, by rounding).
-        g.gain.value = t === a ? lift : 0;
-        s.disconnect();
-        s.connect(g).connect(o.deck.input);
-        s.loop = true;
-        s.loopStart = 0;
-        s.loopEnd = L;
-        const end = t + share * total;
-        const first = t === a;
-        g.gain.setValueAtTime(first ? lift : 0, t);
-        if (!first) g.gain.linearRampToValueAtTime(lift, t + x);
-        g.gain.setValueAtTime(lift, end);
-        g.gain.linearRampToValueAtTime(0, end + x);
-        s.start(t, 0);
-        s.stop(end + x);
-        t = end;
-        return s;
-      });
-    }, { posFn: (_t, p0) => p0, ...(o.jumpTo !== undefined ? { after: { pos: posOfBar(gridOf(tr.analysis), o.jumpTo) } } : {}) });
+    const ok = rolled(o, t0, rollSteps(Math.round((o.t1 - t0) / (4 * o.beat))));
     if (ok) F.hp_sweep!(fx, { ...o, t0, param: "roll" });
     return ok;
+  },
+
+  // The same in threes: the build trips over itself on the way up.
+  tri_roll: (fx, o) => {
+    const ok = rolled(o, o.t0, TRIPLET_STEPS);
+    if (ok) F.hp_sweep!(fx, { ...o, param: "roll" });
+    return ok;
+  },
+  poly_roll: (fx, o) => {
+    const ok = rolled(o, o.t0, POLY_STEPS);
+    if (ok) F.hp_sweep!(fx, { ...o, param: "roll" });
+    return ok;
+  },
+  // (Without a word found ahead: the bar the singer is in.)
+  word_roll: (_fx, o) => {
+    const tr = o.deck.track;
+    if (!tr) return false;
+    const at = o.deck.position(o.t0);
+    return rolled(o, o.t0, WORD_STEPS, words.get(tr.buffer)?.get(Math.round(at)) ?? Math.max(0, at - 4 * o.beat * o.deck.rate));
+  },
+  // The song into a hall that swells as its fader goes down, then silence for the drop.
+  wash_out: ({ ctx }, o) => {
+    const [tap, wet] = [ctx.createGain(), ctx.createGain()];
+    tap.gain.value = 0;
+    wet.gain.value = 0;
+    tap.gain.setValueAtTime(0, o.t0);
+    tap.gain.linearRampToValueAtTime(1, o.t0 + 4 * o.beat);
+    tap.gain.setValueAtTime(1, o.t1 - o.beat);
+    tap.gain.linearRampToValueAtTime(0, o.t1 - o.beat + 0.02);
+    wet.gain.setValueAtTime(WASH_GAIN, o.t0);
+    wet.gain.setValueAtTime(WASH_GAIN, o.t1 - 0.03);
+    wet.gain.linearRampToValueAtTime(0, o.t1 - 0.005);
+    o.deck.slotIn.connect(tap);
+    const keep: AudioNode[] = [];
+    convolver(ctx, tap, keep, "wash").connect(wet).connect(o.deck.tail);
+    release(ctx, o.t1, [tap, wet, ...keep]);
+    return true;
   },
 
   switch_up: (fx, o) => {
@@ -483,7 +572,8 @@ const F: Record<string, Impl> = {
       // landing again out of nothing is the pull-up. (A whirr filling the
       // whole bar at full level ran straight into it, and the second drop hit
       // no harder than the first.) At most 5x speed while it spins.
-      const spin = dur * 0.6;
+      // (Where a bar is long, no longer a breath than that: it was 1.6 s of nothing at 87 BPM.)
+      const spin = Math.max(dur * 0.6, dur - 0.55);
       const s = o.deck.source(o.deck.reversedBefore(p0, spin * 3.5)!, 1);
       s.playbackRate.setValueAtTime(0.3, a);
       s.playbackRate.exponentialRampToValueAtTime(5, a + spin * 0.55);
@@ -542,6 +632,54 @@ const F: Record<string, Impl> = {
     n.start(o.t0);
     n.stop(o.t1 + 0.05);
     release(ctx, o.t1, [n, f, g]);
+    return true;
+  },
+  mobius: (fx, o) => {
+    // Sines an octave apart that climb (or fall) together, loud only in the
+    // middle of their range: always rising, never arriving.
+    const { ctx } = fx;
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, o.t0);
+    out.gain.exponentialRampToValueAtTime(0.09, o.t1 - 0.02);
+    out.gain.linearRampToValueAtTime(0, o.t1);
+    out.connect(fx.master);
+    const nodes: AudioNode[] = [out];
+    const [low, span, climb, N] = [110, 5, 2, 33]; // octaves, over the whole effect
+    const down = o.param === "down";
+    for (let v = -climb; v < span; v++) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const [from, to] = down ? [v + climb, v] : [v, v + climb];
+      osc.frequency.setValueAtTime(low * 2 ** from, o.t0);
+      osc.frequency.exponentialRampToValueAtTime(low * 2 ** to, o.t1);
+      const bell = Float32Array.from({ length: N }, (_, i) => {
+        const oct = from + ((to - from) * i) / (N - 1);
+        return oct <= 0 || oct >= span ? 0 : Math.sin((Math.PI * oct) / span) ** 2;
+      });
+      g.gain.value = 0;
+      g.gain.setValueCurveAtTime(bell, o.t0, o.t1 - o.t0);
+      osc.connect(g).connect(out);
+      osc.start(o.t0);
+      osc.stop(o.t1 + 0.02);
+      nodes.push(osc, g);
+    }
+    release(ctx, o.t1, nodes);
+    return true;
+  },
+  solo: (_fx, o) => {
+    // The stem buttons. (A part a hand has switched off stays off: nothing is pressed.)
+    const { deck } = o;
+    const voice = o.param === "voice";
+    if (voice ? !deck.hasStems : !deck.hasDrums) return false;
+    const parts = voice ? (["inst"] as const) : (["music", "vox"] as const);
+    if ((["inst", "vox"] as const).some((p) => deck.stemLevel(p) < 0.99) || (deck.hasDrums && (["music", "drums"] as const).some((p) => deck.stemLevel(p) < 0.99))) return false;
+    const e = 0.008;
+    deck.automate(parts.flatMap((target) => [
+      { side: "out" as const, target, at: o.t0 - e, value: 1 },
+      { side: "out" as const, target, at: o.t0 - e, value: 0, until: o.t0 },
+      { side: "out" as const, target, at: o.t1 - e, value: 0 },
+      { side: "out" as const, target, at: o.t1 - e, value: 1, until: o.t1 },
+    ]));
     return true;
   },
   impact: (fx, o) => {
