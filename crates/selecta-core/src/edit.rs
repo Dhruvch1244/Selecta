@@ -9,7 +9,7 @@ use ts_rs::TS;
 
 use crate::intent::Intent;
 use crate::layers::AiLayer;
-use crate::planner::{self, Candidate, SetPlan, SetTrack};
+use crate::planner::{self, Candidate, SetPlan, SetTrack, TransitionKind};
 use crate::{genres, harmony};
 
 #[derive(Serialize, Deserialize, TS, Clone, Debug, PartialEq)]
@@ -28,6 +28,11 @@ pub enum SetEdit {
     Move {
         at: u32,
         to: u32,
+    },
+    /// The song at `at` comes in by this move (a `TransitionKind::id`).
+    Enter {
+        at: u32,
+        how: String,
     },
     /// One more song, where it mixes best.
     Add {
@@ -48,6 +53,9 @@ pub struct Swap {
     /// Why it would work, in a few words.
     pub why: String,
 }
+
+/// Edits aren't dice: the same change gives the same hand-overs.
+const SEED: u64 = 0x5e1ec7a;
 
 fn find<'a>(library: &'a [Candidate], id: &str) -> Option<&'a Candidate> {
     library.iter().find(|c| c.track.id == id)
@@ -104,6 +112,11 @@ fn order(plan: &SetPlan, library: &[Candidate], edit: &SetEdit, locked: usize, k
             let id = ids.remove(free(*at)?);
             ids.insert((*to as usize).clamp(locked, ids.len()), id);
         }
+        SetEdit::Enter { at, .. } => {
+            if free(*at)? == 0 {
+                return Err("The first song has nothing to come in over.".into());
+            }
+        }
         SetEdit::Add { id } => {
             let c = new(id)?;
             let songs: Vec<Option<&Candidate>> = ids.iter().map(|x| find(library, x)).collect();
@@ -126,27 +139,37 @@ fn order(plan: &SetPlan, library: &[Candidate], edit: &SetEdit, locked: usize, k
 pub fn apply(plan: &SetPlan, library: &[Candidate], edit: &SetEdit, locked: usize, keylock: bool) -> Result<SetPlan, String> {
     let ids = order(plan, library, edit, locked, keylock)?;
     let old: Vec<&str> = plan.tracks.iter().map(|t| t.id.as_str()).collect();
-    let at = ids.iter().zip(&old).position(|(a, b)| a != b).unwrap_or(ids.len().min(old.len()));
+    let asked = match edit {
+        SetEdit::Enter { at, how } => Some((*at as usize, TransitionKind::from_id(how).ok_or("No such hand-over.")?)),
+        _ => None,
+    };
+    let at = asked.map(|(at, _)| at).or_else(|| ids.iter().zip(&old).position(|(a, b)| a != b)).unwrap_or(ids.len().min(old.len()));
     if at == ids.len() && ids.len() == old.len() {
         return Ok(plan.clone());
     }
     // What was next to each other and still is keeps its move, and the loops over it are asked for again.
     let pair = |i: usize| i > 0 && old.windows(2).any(|w| w[0] == ids[i - 1] && w[1] == ids[i]);
     let was = |id: &str| plan.tracks.iter().find(|t| t.id == id);
-    let moves: BTreeMap<String, String> =
+    let mut moves: BTreeMap<String, String> =
         (at..ids.len()).filter(|i| pair(*i)).filter_map(|i| Some((ids[i].clone(), was(&ids[i])?.trans.kind.id().to_string()))).collect();
+    if let Some((at, how)) = asked {
+        moves.insert(ids[at].clone(), how.id().to_string());
+    }
     let loops: Vec<AiLayer> = ids[at..]
         .iter()
         .filter_map(|id| was(id))
         .flat_map(|t| t.layers.iter().map(|l| AiLayer { src: l.id.clone(), over: vec![t.id.clone()], part: Some(l.part) }))
         .collect();
     let from = at.checked_sub(1).map(|k| &plan.tracks[k]);
-    let tail = planner::rescript_as(&plan.intent, library, from, &ids[at..], Some(&moves), &loops, 0x5e1ec7a, keylock)?;
+    let tail = planner::rescript_as(&plan.intent, library, from, &ids[at..], Some(&moves), &loops, SEED, keylock)?;
     let mut out = plan.clone();
     out.tracks.truncate(at.saturating_sub(1));
     out.tracks.extend(tail);
     if out.tracks.len() != ids.len() {
         return Err("Some of the set's songs aren't in your library any more.".into());
+    }
+    if asked.is_some_and(|(at, how)| out.tracks[at].trans.kind != how) {
+        return Err("That hand-over doesn't fit between these two songs.".into());
     }
     out.est_total_sec = (out.tracks.iter().map(|t| t.est_sec).sum::<f64>() * 10.0).round() / 10.0;
     out.arc = planner::arc_of(&plan.intent, ids.len());
@@ -154,12 +177,30 @@ pub fn apply(plan: &SetPlan, library: &[Candidate], edit: &SetEdit, locked: usiz
     Ok(out)
 }
 
-/// The notes that are still true: one about a song goes when its neighbours changed
+/// The hand-overs that work into the song at `at`, the one it has now included.
+pub fn ways(plan: &SetPlan, library: &[Candidate], at: usize, keylock: bool) -> Vec<String> {
+    let Some(from) = at.checked_sub(1).and_then(|k| plan.tracks.get(k)) else { return vec![] };
+    let Some(song) = plan.tracks.get(at) else { return vec![] };
+    // Only these two songs: nothing else decides whether a move fits between them.
+    let pair: Vec<Candidate> = library.iter().filter(|c| c.track.id == from.id || c.track.id == song.id).cloned().collect();
+    let ids = [song.id.clone()];
+    TransitionKind::ALL
+        .iter()
+        .filter(|k| {
+            let moves = BTreeMap::from([(song.id.clone(), k.id().to_string())]);
+            planner::rescript_as(&plan.intent, &pair, Some(from), &ids, Some(&moves), &[], SEED, keylock)
+                .is_ok_and(|t| t.get(1).is_some_and(|t| t.trans.kind == **k))
+        })
+        .map(|k| k.id().to_string())
+        .collect()
+}
+
+/// The notes that are still true: one about a song goes when its neighbours or its way in changed
 /// ("4 · Title: ..." tells how it comes in), one about when each part begins always does.
 fn notes(plan: &SetPlan, tracks: &[SetTrack]) -> Vec<String> {
     let around = |t: &[SetTrack], i: usize| {
         let id = |k: Option<usize>| k.and_then(|k| t.get(k)).map(|x| x.id.clone());
-        (id(i.checked_sub(1)), id(Some(i)), id(Some(i + 1)))
+        (id(i.checked_sub(1)), id(Some(i)), id(Some(i + 1)), t.get(i).map(|x| x.trans.kind))
     };
     plan.notes
         .iter()
@@ -294,6 +335,30 @@ mod tests {
         // Twice in one set, or a song that isn't there.
         assert!(run(SetEdit::Add { id: was[1].clone() }).is_err());
         assert!(run(SetEdit::Swap { at: 9, id: spare }).is_err());
+    }
+
+    #[test]
+    fn a_hand_over_is_chosen_by_hand_and_kept() {
+        let (lib, p) = set();
+        let ways = ways(&p, &lib, 2, true);
+        assert!(ways.len() >= 3, "{ways:?}");
+        let mut kept = 0;
+        for how in &ways {
+            let s = apply(&p, &lib, &SetEdit::Enter { at: 2, how: how.clone() }, 0, true).unwrap_or_else(|e| panic!("{how}: {e}"));
+            sound(&s);
+            assert_eq!(s.tracks[2].trans.kind.id(), how);
+            assert_eq!(ids(&s), ids(&p));
+            // The other hand-overs stay, now and after another change.
+            assert_eq!(s.tracks[1].trans.kind, p.tracks[1].trans.kind);
+            assert_eq!(s.tracks[3].trans.kind, p.tracks[3].trans.kind);
+            let t = apply(&s, &lib, &SetEdit::Remove { at: 0 }, 0, true).unwrap();
+            kept += usize::from(t.tracks[1].trans.kind.id() == how);
+        }
+        // (The song before now opens the set, from another bar: a move that needs one moment of it may be gone.)
+        assert!(kept * 4 >= ways.len() * 3, "{kept} of {}", ways.len());
+        assert!(apply(&p, &lib, &SetEdit::Enter { at: 0, how: "blend".into() }, 0, true).is_err());
+        assert!(apply(&p, &lib, &SetEdit::Enter { at: 2, how: "start".into() }, 0, true).is_err());
+        assert!(apply(&p, &lib, &SetEdit::Enter { at: 2, how: ways[0].clone() }, 3, true).is_err(), "it is on its way");
     }
 
     #[test]

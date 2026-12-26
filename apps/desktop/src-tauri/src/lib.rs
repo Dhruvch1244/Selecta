@@ -530,6 +530,14 @@ async fn plan_edit(app: State<'_, App>, plan: SetPlan, edit: edit::SetEdit, lock
     .await
 }
 
+/// The hand-overs that work into the song at `at`.
+#[tauri::command(async)]
+async fn plan_ways(app: State<'_, App>, plan: SetPlan, at: u32) -> Res<Vec<String>> {
+    let lib = app.lib.clone();
+    let keylock = app.settings.lock().unwrap().keylock;
+    blocking(move || Ok(edit::ways(&plan, &lib.candidates().map_err(err)?, at as usize, keylock))).await
+}
+
 /// Songs that could play instead of the one at `at`.
 #[tauri::command(async)]
 async fn plan_swaps(app: State<'_, App>, plan: SetPlan, at: u32, only: Option<Vec<String>>) -> Res<Vec<edit::Swap>> {
@@ -1122,6 +1130,7 @@ pub fn run() {
             set_save,
             plan_edit,
             plan_swaps,
+            plan_ways,
             track_taste,
             library_tag,
             ai_status,

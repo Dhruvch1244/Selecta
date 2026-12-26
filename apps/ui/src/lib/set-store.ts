@@ -7,6 +7,7 @@ import type { Layer, SetEdit, SetPlan, SetSummary } from "@selecta/protocol";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { styleOf } from "./styles";
+import { MOVE_LABEL } from "./decks";
 import { api, type PlanOptions } from "./api";
 import { loadTrackAudio } from "./track-audio";
 import { read, useLayout, write } from "./layout";
@@ -32,7 +33,8 @@ interface SetState {
   build: (prompt: string, opts: PlanOptions, reroll?: boolean) => Promise<void>;
   open: (id: string) => Promise<void>;
   refreshRecent: () => Promise<void>;
-  play: () => Promise<void>;
+  /** Play the set: from its start, or from eight bars before song `into` comes in. */
+  play: (into?: number) => Promise<void>;
   stop: () => void;
   skip: () => void;
   /** The next bar rolls up and lands on a drop: this song's next one, else the next song's. */
@@ -210,7 +212,7 @@ export const useSet = create<SetState>((set, get) => {
     },
     refreshRecent: async () => set({ recent: await api.sets().catch(() => []) }),
 
-    play: async () => {
+    play: async (into) => {
       const plan = get().plan;
       if (!plan) return;
       try {
@@ -219,7 +221,9 @@ export const useSet = create<SetState>((set, get) => {
         useLayout.getState().setStarted();
         const c = ensureConductor();
         c.keylock = useApp.getState().settings?.keylock ?? true;
-        await c.start(structuredClone(plan));
+        const next = into ? plan.tracks[into] : undefined;
+        if (into && next) await c.start(structuredClone(plan), into - 1, Math.max(plan.tracks[into - 1]!.inBar, Math.min(next.trans.fromBar, next.trans.enterAt) - 8));
+        else await c.start(structuredClone(plan));
       } catch (e) {
         set({ playing: false, error: e instanceof Error ? e.message : String(e) });
       }
@@ -268,15 +272,15 @@ export const useSet = create<SetState>((set, get) => {
         if (get().playing !== playing || (playing ? c?.plan : get().plan) !== cur) return status("The set changed meanwhile: try that again.");
         if (playing) {
           const same = plan.tracks.findIndex((t, i) => t.id !== cur.tracks[i]?.id);
-          const from = (same < 0 ? plan.tracks.length : same) - 1;
+          const from = (edit.kind === "enter" ? edit.at : same < 0 ? plan.tracks.length : same) - 1;
           if (!c || c.index >= from || !c.adopt(structuredClone(plan), from)) return status("Too late for that one: its hand-over is being set up.");
           set({ plan });
         } else set((s) => ({ plan, before: [...s.before, cur].slice(-20) }));
         void api.stemsPrioritise(plan.tracks.map((t) => t.id)).catch(() => {});
         const now = "id" in edit ? plan.tracks.find((t) => t.id === edit.id) : null;
         status(
-          { swap: `“${now?.title}” plays instead of “${was?.title}”.`, remove: `“${was?.title}” is out.`, move: `“${was?.title}” moved.`, add: `“${now?.title}” is in, as song ${plan.tracks.findIndex((t) => t === now) + 1}.` }[edit.kind] +
-            " The hand-overs around it are planned again.",
+          { swap: `“${now?.title}” plays instead of “${was?.title}”.`, remove: `“${was?.title}” is out.`, move: `“${was?.title}” moved.`, enter: `“${was?.title}” comes in by ${(MOVE_LABEL[edit.kind === "enter" ? edit.how : ""] ?? "").toLowerCase()}.`, add: `“${now?.title}” is in, as song ${plan.tracks.findIndex((t) => t === now) + 1}.` }[edit.kind] +
+            (edit.kind === "enter" ? "" : " The hand-overs around it are planned again."),
         );
       } catch (e) {
         status(e instanceof Error ? e.message : String(e));

@@ -14,6 +14,7 @@
 // OfflineAudioContext at faster than real time.
 
 import SignalsmithStretch from "signalsmith-stretch";
+import { freeBuffer } from "./free";
 import { cloneBuffer, readChannels, writeChannels } from "./offload";
 
 /** Semitones a track must be shifted so that, played at `rate`, it sounds at its original pitch plus `keyShift`. */
@@ -99,6 +100,7 @@ export async function shiftPitch(buffer: AudioBuffer, semitones: number | Semito
   });
   const out = await cloneBuffer(buffer);
   await writeChannels(out, chs, a);
+  freeBuffer(shifted);
   return out;
 }
 

@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { SetTrack, Swap } from "@selecta/protocol";
 import { Button } from "@/components/dsgn/button";
-import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuTrigger } from "@/components/dsgn/context-menu";
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuLabel, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/dsgn/context-menu";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/dsgn/dropdown-menu";
 import { Input } from "@/components/dsgn/input";
 import { Knob } from "@/components/studio/knob";
@@ -333,6 +333,9 @@ function TileMenu({ at }: { at: number }) {
   const locked = lockedSongs({ playing, index });
   const fixed = at < locked || planning || draft;
   const [swaps, setSwaps] = React.useState<Swap[] | null>(null);
+  /** The hand-overs that fit, once "Comes in by" is opened in the menu's place. */
+  const [ways, setWays] = React.useState<string[] | null>(null);
+  const [choosing, setChoosing] = React.useState(false);
   React.useEffect(() => {
     let gone = false;
     if (!fixed && plan)
@@ -345,7 +348,7 @@ function TileMenu({ at }: { at: number }) {
   }, []);
   const taste = useApp((s) => s.tracks.find((x) => x.id === t?.id)?.taste ?? 0);
   if (!plan || !t) return null;
-  const { edit } = useSet.getState();
+  const { edit, play } = useSet.getState();
   const { setTaste } = useApp.getState();
   const never = async () => {
     await setTaste(t.id, -1);
@@ -353,6 +356,20 @@ function TileMenu({ at }: { at: number }) {
     const by = (swaps ?? (await api.planSwaps(plan, at, source?.ids).catch(() => [])))[0];
     await edit(by ? { kind: "swap", at, id: by.id } : { kind: "remove", at });
   };
+  const how = MOVE_LABEL[t.trans.kind] ?? t.trans.kind;
+  if (choosing)
+    return (
+      <ContextMenuContent className="w-80">
+        <ContextMenuLabel className="truncate">How {t.title} comes in</ContextMenuLabel>
+        {!ways && <ContextMenuItem disabled>Trying every hand-over on these two songs…</ContextMenuItem>}
+        {ways?.map((w) => (
+          <ContextMenuItem key={w} disabled={w === t.trans.kind} onSelect={() => void edit({ kind: "enter", at, how: w })}>
+            {MOVE_LABEL[w] ?? w}
+            {w === t.trans.kind && <ContextMenuShortcut className="tracking-normal">now</ContextMenuShortcut>}
+          </ContextMenuItem>
+        ))}
+      </ContextMenuContent>
+    );
   return (
     <ContextMenuContent className="w-80">
       <ContextMenuLabel className="truncate">
@@ -381,6 +398,23 @@ function TileMenu({ at }: { at: number }) {
             );
           })}
           <ContextMenuSeparator />
+          {at > 0 && (
+            <ContextMenuItem
+              onSelect={(e) => {
+                e.preventDefault(); // the menu stays, with the choices in it
+                setChoosing(true);
+                void api
+                  .planWays(plan, at)
+                  .catch(() => [])
+                  .then(setWays);
+              }}
+            >
+              Change how it comes in…
+              <ContextMenuShortcut className="tracking-normal">{how}</ContextMenuShortcut>
+            </ContextMenuItem>
+          )}
+          {at > 0 && !playing && <ContextMenuItem onSelect={() => void play(at)}>Play from this hand-over</ContextMenuItem>}
+          <ContextMenuSeparator />
           <ContextMenuItem disabled={at <= locked} onSelect={() => void edit({ kind: "move", at, to: at - 1 })}>
             Play it one song earlier
           </ContextMenuItem>
@@ -399,9 +433,66 @@ function TileMenu({ at }: { at: number }) {
   );
 }
 
+/** A drag has begun once the pointer is this far from where it went down. */
+const DRAG_PX = 6;
+
+/**
+ * Songs dragged along the timeline. The tile follows the pointer and a line shows where it
+ * would go; the set changes when it is let go (Escape, or back where it was: nothing does).
+ */
+function useTileDrag() {
+  const list = React.useRef<HTMLDivElement>(null);
+  const mark = React.useRef<HTMLDivElement>(null);
+  const dragged = React.useRef(false);
+  const start = (e: React.PointerEvent<HTMLDivElement>, at: number) => {
+    dragged.current = false;
+    const { planning, draft } = useSet.getState();
+    const from = lockedSongs(useSet.getState());
+    if (e.button !== 0 || e.pointerType === "touch" || planning || draft || at < from) return;
+    const tile = e.currentTarget;
+    const box = list.current?.getBoundingClientRect();
+    if (!box) return;
+    // (Where they are now: they don't move while one is dragged.)
+    const tiles = [...list.current!.querySelectorAll<HTMLElement>("[role=listitem]")].map((x) => x.getBoundingClientRect());
+    const x0 = e.clientX;
+    let to = at;
+    const move = (m: PointerEvent) => {
+      if (!dragged.current && Math.abs(m.clientX - x0) < DRAG_PX) return;
+      dragged.current = true;
+      to = Math.max(from, tiles.filter((r, i) => i !== at && r.left + r.width / 2 < m.clientX).length);
+      const others = tiles.filter((_, i) => i !== at);
+      const x = to === at ? null : to < others.length ? others[to]!.left : others.at(-1)!.right;
+      Object.assign(tile.style, { transform: `translateX(${m.clientX - x0}px)`, zIndex: "5", cursor: "grabbing" });
+      if (mark.current) Object.assign(mark.current.style, { opacity: x === null ? "0" : "1", transform: `translateX(${Math.min(box.width - 4, Math.max(0, (x ?? 0) - box.left - 2))}px)` });
+    };
+    const end = (keep: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", esc, true);
+      Object.assign(tile.style, { transform: "", zIndex: "", cursor: "" });
+      if (mark.current) mark.current.style.opacity = "0";
+      if (keep && dragged.current && to !== at) void useSet.getState().edit({ kind: "move", at, to });
+    };
+    const up = () => end(true);
+    const cancel = () => end(false);
+    const esc = (k: KeyboardEvent) => {
+      if (k.key !== "Escape" || !dragged.current) return;
+      k.stopPropagation();
+      end(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", esc, true);
+  };
+  return { list, mark, start, moved: () => dragged.current };
+}
+
 function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: string[]; current: number }) {
   const total = tracks.reduce((s, t) => s + Math.max(20, t.estSec), 0);
   const head = React.useRef<HTMLDivElement>(null);
+  const drag = useTileDrag();
 
   React.useEffect(
     () =>
@@ -427,7 +518,7 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
   );
 
   return (
-    <div className="relative flex h-[4.25rem] shrink-0 items-end gap-px overflow-hidden rounded-md bg-muted" role="list" aria-label="Set timeline">
+    <div ref={drag.list} className="relative flex h-[4.25rem] shrink-0 items-end gap-px overflow-hidden rounded-md bg-muted" role="list" aria-label="Set timeline">
       {tracks.map((t, i) => {
         const deck = i % 2 === 0 ? "var(--cyan)" : "var(--magenta)";
         const on = i === current;
@@ -440,7 +531,8 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
             aria-current={on || undefined}
             aria-haspopup="menu"
             tabIndex={0}
-            onClick={(e) => openMenu(e.currentTarget, e)}
+            onPointerDown={(e) => drag.start(e, i)}
+            onClick={(e) => drag.moved() || openMenu(e.currentTarget, e)}
             onKeyDown={(e) => {
               if (e.key !== "Enter" && e.key !== " ") return;
               e.preventDefault();
@@ -451,7 +543,7 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
             style={{ flex: `${Math.max(20, t.estSec)} 1 0`, opacity: past ? 0.45 : 1 }}
             {...hintProps({
               label: `${i + 1}. ${t.artist} – ${t.title}`,
-              keys: "Click to swap or move it",
+              keys: "Click to change it, drag to move it",
               value: `${noteFor(notes, t.title)}${t.genreLabel || "?"} · ${t.bpm.toFixed(1)} BPM${t.change && switches(t) ? ` (switches to ${(60 / t.change.beat).toFixed(0)} at bar ${t.change.bar})` : ""}${t.rate !== 1 ? ` → ${(t.bpm * t.rate).toFixed(1)}` : ""} · ${t.camelot}${t.keyShift ? ` → shifted ${t.keyShift > 0 ? "+" : ""}${t.keyShift} st to mix in key` : ""} · ${fmt(t.estSec)}${t.trans.kind !== "start" ? ` · in by ${(MOVE_LABEL[t.trans.kind] ?? t.trans.kind).toLowerCase()}` : ""}${t.fx.length ? ` · ${t.fx.length} effects` : ""}${(t.layers ?? []).map((l) => ` · loop over bars ${l.fromBar}–${l.toBar}: ${l.reason}`).join("")}`,
             })}
           >
@@ -477,6 +569,7 @@ function Timeline({ tracks, notes, current }: { tracks: SetTrack[]; notes: strin
           </ContextMenu>
         );
       })}
+      <div ref={drag.mark} aria-hidden className="pointer-events-none absolute inset-y-0 left-0 z-10 w-1 rounded-full bg-foreground opacity-0" />
       <div ref={head} aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-foreground opacity-0" />
     </div>
   );
