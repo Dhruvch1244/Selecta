@@ -51,4 +51,8 @@ smooth: boolean,
 /**
  * Turntable tricks wanted: rewinds, backspins, brakes, loop rolls.
  */
-turntablism: boolean, };
+turntablism: boolean, 
+/**
+ * The kind of DJ mixing it (see `styles.rs`); None goes by the genre alone.
+ */
+style: string | null, };

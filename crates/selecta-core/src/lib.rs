@@ -21,6 +21,7 @@ pub mod record;
 pub mod request;
 pub mod spotify;
 pub mod stems;
+pub mod styles;
 pub mod update;
 
 #[derive(Debug, thiserror::Error)]

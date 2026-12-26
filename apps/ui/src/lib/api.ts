@@ -43,6 +43,8 @@ export interface PlanOptions {
   mashups?: boolean;
   smooth?: boolean;
   turntablism?: boolean;
+  /** A DJ style's id (dj-styles.json). */
+  style?: string;
   noAi?: boolean;
   /** The instant rules draft played while Claude plans (rules only, not saved). */
   draft?: boolean;
@@ -79,6 +81,8 @@ export const api = {
   progress: () => call<GroupProgress[]>("jobs_progress"),
   planSet: (prompt: string, options: PlanOptions & { seed?: number }) => call<SetPlan>("plan_set", { prompt, options }),
   planSplice: (intent: Intent, from: SetTrack, rest: string[]) => call<SetTrack[]>("plan_splice", { intent, from, rest }),
+  /** More songs after `from` (the set's last) for a set that keeps going; `from` comes first in the answer. */
+  planMore: (intent: Intent, from: SetTrack, played: string[], only?: string[]) => call<SetTrack[]>("plan_more", { intent, from, played, only }),
   sets: () => call<SetSummary[]>("sets_list"),
   set: (id: string) => call<SetPlan>("set_get", { id }),
   deleteSet: (id: string) => call<void>("set_delete", { id }),

@@ -37,6 +37,10 @@ async function installRealLibrary(): Promise<boolean> {
     jobs_progress: () => [],
     plan_set: (a) => structuredClone(planList.find((p) => p.prompt === a.prompt) ?? planList[0]),
     // No planner here: the plans' own scripts for the songs they know.
+    plan_more: (a) => {
+      const all = [...new Map(planList.flatMap((p) => p.tracks).map((t) => [t.id, t])).values()];
+      return structuredClone([a.from, ...all.filter((t) => t.id !== (a.from as { id: string }).id).slice(0, 4)]);
+    },
     plan_splice: (a) => (a.rest as string[]).flatMap((id) => structuredClone(planList.flatMap((p) => p.tracks).find((t) => t.id === id) ?? [])),
     sets_list: () => planList.map((p) => ({ id: p.id, created: p.created, title: p.title, prompt: p.prompt, tracks: p.tracks.length })),
     set_get: (a) => structuredClone(planList.find((p) => p.id === a.id) ?? planList[0]),

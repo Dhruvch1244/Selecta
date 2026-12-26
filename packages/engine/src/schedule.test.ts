@@ -35,6 +35,15 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("a blend hands the mids over slowly: the incoming's rise to the swap, the outgoing's sink after it", () => {
+    const { moves } = scheduleTransition(tr({ kind: "blend" }), barTime, barSec);
+    const mid = (side: "in" | "out") => moves.filter((m) => m.side === side && m.target === "mid");
+    expect(mid("in")[0]!.value).toBeLessThan(-5);
+    expect(mid("in").at(-1)).toMatchObject({ value: 0, until: barTime(56) });
+    expect(mid("out").at(-1)!.at).toBe(barTime(56));
+    expect(mid("out").at(-1)!.value).toBeLessThan(-5);
+  });
+
   it("bass swap and double drop swap the low end exactly on the swap downbeat", () => {
     for (const kind of ["bassswap", "double_drop"] as const) {
       const s = scheduleTransition(tr({ kind, swapAt: 60 }), barTime, barSec);

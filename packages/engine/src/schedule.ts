@@ -46,6 +46,8 @@ export const KILL_DB = -40;
 export const POCKET_DB = -4;
 /** How far the incoming's hats wait under the outgoing's in a blend or bass swap, until the swap. */
 export const BLEND_HIGH_DB = -8;
+/** The mids of whichever song isn't leading a long blend. */
+export const BLEND_MID_DB = -7;
 /** How far the outgoing's hats step back under the incoming's in a double drop. */
 export const DD_HIGH_DB = -9;
 /**
@@ -182,6 +184,12 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
         m("in", "low", swap - barSec, 0, swap + barSec);
         m("out", "high", swap - barSec, 0);
         m("out", "high", swap - barSec, -12, tEnd);
+        // The mids carry the tune: they change hands slowly, over the whole blend, as
+        // techno and progressive DJs ride them. Left alone, two leads ran side by side.
+        m("in", "mid", tEnter, BLEND_MID_DB);
+        m("in", "mid", tEnter, 0, swap);
+        m("out", "mid", swap, 0);
+        m("out", "mid", swap, BLEND_MID_DB, tEnd);
       } else {
         // Hard swap exactly on the downbeat (double drop: both drops land here).
         m("out", "low", swap, KILL_DB);

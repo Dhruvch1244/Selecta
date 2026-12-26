@@ -6,9 +6,10 @@ import { type AnyDeckId, Conductor, type ConductorEvent, type DeckId, type Layer
 import type { Layer, SetPlan, SetSummary } from "@selecta/protocol";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
+import { styleOf } from "./styles";
 import { api, type PlanOptions } from "./api";
 import { loadTrackAudio } from "./track-audio";
-import { useLayout } from "./layout";
+import { read, useLayout, write } from "./layout";
 import { useRecording } from "./recording";
 import { getEngine, useApp } from "./store";
 
@@ -42,6 +43,11 @@ interface SetState {
   stay: () => void;
   /** Re-script the moves still to come at another chaos; the songs stay. */
   steer: (chaos: number) => Promise<void>;
+  /** Mix the moves still to come like another kind of DJ (null: as the genre has it). */
+  restyle: (style: string | null) => Promise<void>;
+  /** The set adds songs of the same kind before it runs out, until it's stopped. */
+  keepGoing: boolean;
+  setKeepGoing: (on: boolean) => void;
 }
 
 let conductor: Conductor | null = null;
@@ -56,6 +62,7 @@ export const useSet = create<SetState>((set, get) => {
       const t = plan?.tracks[e.index];
       if (t) syncDeckView(e.deck, t.id, t.artist, t.title);
       if (t) useRecording.getState().noteTrack(t.artist, t.title, t.trans.kind);
+      void addMore();
     } else if (e.type === "transition") {
       const t = plan?.tracks[e.index];
       // The incoming deck is audible from now on, so its lane header updates now, not at the handover.
@@ -77,6 +84,50 @@ export const useSet = create<SetState>((set, get) => {
       useLayout.getState().setStopped();
       status("Set complete.");
     } else if (e.type === "error") status(e.message);
+  };
+
+  // With two songs to go there is time to plan, and to decode what comes.
+  let adding = false;
+  const addMore = async () => {
+    const c = conductor;
+    const cur = c?.plan;
+    if (!c || !cur || !get().keepGoing || !get().playing || adding || c.index < cur.tracks.length - 2) return;
+    adding = true;
+    const last = cur.tracks.length - 1;
+    const status = useApp.getState().setStatus;
+    try {
+      const tail = await api.planMore(cur.intent, cur.tracks[last]!, cur.tracks.map((t) => t.id), get().source?.ids);
+      // Stopped, steered or switched off meanwhile: this answer is for a set that's gone.
+      if (conductor?.plan !== cur || cur.tracks.length - 1 !== last || !get().playing || !get().keepGoing) return;
+      // Asked during the very last song, its new exit may already have gone by.
+      const bar = c.index === last ? (c.leadDeck?.bar() ?? 0) : 0;
+      const exit = tail[1]?.trans.fromBar ?? 0;
+      if (exit < bar + 8) return status("Too late to add songs after this one: turn Keep going on a song earlier.");
+      const merged: SetPlan = { ...cur, tracks: [...cur.tracks.slice(0, last), ...tail] };
+      merged.estTotalSec = merged.tracks.reduce((s, t) => s + t.estSec, 0);
+      if (!c.adopt(structuredClone(merged), last)) return;
+      set({ plan: merged });
+      void api.stemsPrioritise(tail.map((t) => t.id)).catch(() => {});
+      status(`Keeping it going: ${tail.length - 1} more songs.`);
+    } catch (e) {
+      status(`Couldn't add more songs: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      adding = false;
+    }
+  };
+
+  /** Re-script the moves still to come with something about the intent changed. */
+  const respin = async (change: Partial<SetPlan["intent"]>, what: string) => {
+    const c = conductor;
+    if (!c?.plan || !get().playing || get().planning) return;
+    set({ planning: true });
+    try {
+      const plan = await spliceIntoPlaying({ ...c.plan, intent: { ...c.plan.intent, ...change } }, what);
+      if (plan) set({ plan });
+      else useApp.getState().setStatus("Too late for the next move; try again after it.");
+    } finally {
+      set({ planning: false });
+    }
   };
 
   const ensureConductor = () => {
@@ -194,17 +245,13 @@ export const useSet = create<SetState>((set, get) => {
       // The countdown reads the conductor's plan; the timeline shows this copy.
       if (r) useApp.getState().setStatus({ ok: "Staying on this one for longer.", busy: "The next move is already on its way.", none: "The next move already comes at this song's end: there's nothing more of it to play." }[r]);
     },
-    steer: async (chaos) => {
-      const c = conductor;
-      if (!c?.plan || !get().playing || get().planning) return;
-      set({ planning: true });
-      try {
-        const plan = await spliceIntoPlaying({ ...c.plan, intent: { ...c.plan.intent, chaos } }, `Chaos ${Math.round(chaos * 100)}%`);
-        if (plan) set({ plan });
-        else useApp.getState().setStatus("Too late for the next move; try again after it.");
-      } finally {
-        set({ planning: false });
-      }
+    steer: (chaos) => respin({ chaos }, `Chaos ${Math.round(chaos * 100)}%`),
+    restyle: (style) => respin({ style }, styleOf(style)?.label ?? "The genre's own style"),
+    keepGoing: read("selecta.keepGoing", "0") === "1",
+    setKeepGoing: (on) => {
+      write("selecta.keepGoing", on ? "1" : "0");
+      set({ keepGoing: on });
+      if (on) void addMore();
     },
   };
 });

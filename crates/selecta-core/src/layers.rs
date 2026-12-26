@@ -480,7 +480,8 @@ pub fn place(
     // track in three. A 26-song set with 21 loops (a voice, a bassline or a
     // drop from another song over nearly every track) had no songs left in
     // it: "everything feels random, not a proper set".
-    let dens = (0.13 + 0.12 * intent.chaos + 0.12 * intent.mashups) * if intent.smooth { 0.5 } else { 1.0 };
+    let style = intent.style.as_deref().and_then(crate::styles::by_id).map_or(1.0, |s| s.loops);
+    let dens = (0.13 + 0.12 * intent.chaos + 0.12 * intent.mashups) * style * if intent.smooth { 0.5 } else { 1.0 };
     let max = (n / 3).max(1);
     // Two loops at once over one host only when the prompt is about that.
     let stack = said(&["mashup", "mash up", "bootleg", "4 deck", "four deck"]);

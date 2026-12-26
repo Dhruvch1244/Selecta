@@ -390,12 +390,18 @@ struct PlanOptions {
     draft: bool,
     smooth: Option<bool>,
     turntablism: Option<bool>,
+    /// The kind of DJ mixing it (`styles.rs`).
+    style: Option<String>,
     /// Build the set from these tracks only, all of them (an imported playlist).
     only: Option<Vec<String>>,
 }
 
 impl PlanOptions {
     fn apply_style(&self, it: &mut intent::Intent) {
+        // First: the switches and the knob are set by hand for more than a style knows.
+        if let Some(s) = &self.style {
+            selecta_core::styles::apply(it, s);
+        }
         if let Some(r) = self.rapid {
             it.rapid = r;
         }
@@ -501,6 +507,29 @@ async fn plan_splice(
     blocking(move || {
         let cands = lib.candidates().map_err(err)?;
         planner::rescript(&intent, &cands, &from, &rest, 0x5e1ec7a, keylock)
+    })
+    .await
+}
+
+/// More songs for a set that is about to run out (see `planner::carry_on`). By rules: it
+/// has to be there in time, and a set left on all night shouldn't use up anyone's AI.
+#[tauri::command(async)]
+async fn plan_more(
+    app: State<'_, App>,
+    intent: intent::Intent,
+    from: planner::SetTrack,
+    played: Vec<String>,
+    only: Option<Vec<String>>,
+) -> Res<Vec<planner::SetTrack>> {
+    let lib = app.lib.clone();
+    let keylock = app.settings.lock().unwrap().keylock;
+    blocking(move || {
+        let mut cands = lib.candidates().map_err(err)?;
+        if let Some(only) = only {
+            cands.retain(|c| only.contains(&c.track.id));
+        }
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+        planner::carry_on(&intent, &cands, &from, &played, seed, keylock)
     })
     .await
 }
@@ -1043,6 +1072,7 @@ pub fn run() {
             ai_status,
             ai_test,
             plan_splice,
+            plan_more,
             self_test_mode,
             self_test_report,
             self_test_log,

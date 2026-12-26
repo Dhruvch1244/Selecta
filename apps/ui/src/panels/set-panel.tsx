@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { SetTrack } from "@selecta/protocol";
 import { Button } from "@/components/dsgn/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/dsgn/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/dsgn/dropdown-menu";
 import { Input } from "@/components/dsgn/input";
 import { Knob } from "@/components/studio/knob";
 import { MOVE_LABEL } from "@/lib/decks";
@@ -11,6 +11,7 @@ import { foldersOf } from "@/lib/folders";
 import { hintProps } from "@/lib/hint";
 import { getConductor, useSet } from "@/lib/set-store";
 import { useApp } from "@/lib/store";
+import { DJ_STYLES, styleOf } from "@/lib/styles";
 import { switchesTempo } from "@selecta/engine";
 import { cn } from "@/lib/utils";
 import { SpotifyDialog } from "./spotify-dialog";
@@ -51,6 +52,7 @@ export function SetPanel() {
   const [prompt, setPrompt] = React.useState("");
   const [minutes, setMinutes] = React.useState(0);
   const [chaos, setChaos] = React.useState(-0.05);
+  const [dj, setDj] = React.useState<string | null>(null);
   const [spotifyOpen, setSpotifyOpen] = React.useState(false);
 
   React.useEffect(() => {
@@ -62,13 +64,14 @@ export function SetPanel() {
   const opts = () => ({
     ...(minutes > 0 ? { durationMin: Math.round(minutes) } : {}),
     ...(chaos >= 0 ? { chaos } : {}),
+    ...(dj ? { style: dj } : {}),
     ...Object.fromEntries(Object.entries(style).filter(([, on]) => on)),
   });
   const tracks = useApp((s) => s.tracks);
   // The listener's own playlists first, then as many of ours as the row holds.
   const chips = React.useMemo(() => {
     const own = foldersOf(tracks).slice(0, 5).map(({ name }): [string, string] => [name, `${name} set`]);
-    return [...own, ...CHIPS].slice(0, Math.max(CHIPS.length, own.length));
+    return [...own, ...CHIPS].slice(0, 5);
   }, [tracks]);
   const submit = (reroll = false) => {
     const mid = useSet.getState().playing;
@@ -99,7 +102,7 @@ export function SetPanel() {
           </Button>
         </form>
         {playing ? (
-          <LiveControls onStop={stop} planned={plan?.intent.chaos ?? 0.5} />
+          <LiveControls onStop={stop} planned={plan?.intent.chaos ?? 0.5} style={plan?.intent.style ?? null} />
         ) : (
           <>
             {plan && (
@@ -116,6 +119,9 @@ export function SetPanel() {
       {/* Styles, presets and past sets are for building one: while a set plays the room goes to the decks. */}
       {!playing && (
         <div className="flex flex-wrap items-center gap-1">
+          <StyleMenu value={dj} onChange={setDj} className="h-6 rounded-full px-3 text-[12px] font-medium" />
+          <KeepGoing className="h-6 rounded-full px-3 text-[12px] font-medium" />
+          <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
           {STYLES.map(([key, label, hint]) => (
             <button
               key={key}
@@ -198,9 +204,47 @@ export function SetPanel() {
 
 const live = "h-9 rounded-md border border-border bg-secondary px-3 text-[13px] font-semibold text-foreground hover:border-[var(--ink-faint)] active:translate-y-px";
 
+/** `quiet`: beside "Drop now", the one button that is filled. */
+const switchLook = (on: boolean, quiet = false) => (on ? (quiet ? "border-accent bg-secondary text-accent" : "border-accent bg-accent text-accent-foreground") : "border-border bg-secondary text-foreground hover:border-[var(--ink-faint)]");
+
+/** Which kind of DJ mixes the set. */
+function StyleMenu({ value, onChange, className, quiet }: { value: string | null; onChange: (id: string | null) => void; className: string; quiet?: boolean }) {
+  const now = styleOf(value);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger className={cn("shrink-0 whitespace-nowrap border", switchLook(!!now, quiet), className)} {...hintProps({ label: "DJ style", value: now ? `${now.label}: ${now.about}` : "Auto: the prompt and the genre decide" })}>
+        {now?.label ?? "DJ style"} ▾
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-80">
+        <DropdownMenuLabel>Mix it like</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={value ?? "auto"} onValueChange={(v) => onChange(v === "auto" ? null : v)}>
+          {[{ id: "auto", label: "Auto", about: "The prompt and the genre decide" }, ...DJ_STYLES].map((s) => (
+            <DropdownMenuRadioItem key={s.id} value={s.id} className="group">
+              <span className="flex flex-col leading-tight">
+                <span className={cn("text-[13px] font-medium", s.id === (value ?? "auto") && "text-accent group-focus:text-accent-foreground")}>{s.label}</span>
+                <span className="text-[11.5px] text-muted-foreground group-focus:text-accent-foreground">{s.about}</span>
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The set never runs out while this is on. */
+function KeepGoing({ className, quiet }: { className: string; quiet?: boolean }) {
+  const on = useSet((s) => s.keepGoing);
+  return (
+    <button type="button" aria-pressed={on} onClick={() => useSet.getState().setKeepGoing(!on)} className={cn("shrink-0 whitespace-nowrap border", switchLook(on, quiet), className)} {...hintProps({ label: "Keep going", value: `Adds songs of the same kind before the set runs out, until you stop it · ${on ? "on" : "off"}` })}>
+      Keep going
+    </button>
+  );
+}
+
 /** What you'd shout at the DJ. Each lands on the next bar. */
-function LiveControls({ onStop, planned }: { onStop: () => void; planned: number }) {
-  const { dropNow, pullUp, stay, skip, steer } = useSet.getState();
+function LiveControls({ onStop, planned, style }: { onStop: () => void; planned: number; style: string | null }) {
+  const { dropNow, pullUp, stay, skip, steer, restyle } = useSet.getState();
   const [chaos, setChaos] = React.useState(planned);
   React.useEffect(() => setChaos(planned), [planned]);
   // Re-script once the knob rests, not at every step of a drag.
@@ -228,6 +272,8 @@ function LiveControls({ onStop, planned }: { onStop: () => void; planned: number
         }}
         format={(v) => `${Math.round(v * 100)}%: the moves still to come are planned again`}
       />
+      <StyleMenu value={style} onChange={(s) => void restyle(s)} quiet className="h-9 rounded-md px-3 text-[13px] font-semibold" />
+      <KeepGoing quiet className="h-9 rounded-md px-3 text-[13px] font-semibold" />
       <button type="button" onClick={onStop} className={live} {...hintProps({ label: "Stop the set" })}>Stop</button>
     </div>
   );
