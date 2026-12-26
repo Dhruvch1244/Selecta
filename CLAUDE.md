@@ -166,6 +166,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   the low jump and mid knock on the beat with those a half and quarter later;
   `undot_tempo` catches beats 1.5x too long (175 BPM read as 117). Check
   grid changes against an independent beat tracker, not only the kicks.
+- **Ask eight beats, not one, for the tempo:** `undot_tempo` weighs a single beat, and ten of
+  863 songs still sat at 2/3 or 3/4 of theirs (DnB at 116). `beats_count` compares how the rhythm
+  repeats 1-8 beats on (nine confirmed by a second check, "TRAP PRAA" likely); the next song is far off. Hardcore at
+  180-200 read as 90-100 is only half time, which mixes the same.
+- **A new `ANALYSIS_VERSION` re-reads the whole library** (many minutes): results from
+  `ANALYSIS_USABLE` on stay in use meanwhile. Raise that too only if an old field would mislead.
 - **A track can switch tempo for good** (138 -> 174 BPM halfway; 3 of 125
   real tracks): `Analysis.change` holds the second grid. Never write
   `downbeat0 + bar * 4 * beat`: use `bar_time`/`bpm_at`/`bpm_over` in Rust and
@@ -226,8 +232,8 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   A trade or chop cuts the crossfader between two locked decks, so only one is
   ever heard; without the decay per use, trades were 24% of all moves.
 - **Check the bar line last:** the drop votes move it after the kicks chose it,
-  so `on_backbeat` runs after them. "Told You" (175 read as 117) looks just like
-  "Maina", which is right: don't loosen `undot_tempo` for it.
+  so `on_backbeat` runs after them. Don't loosen `undot_tempo` for a misread song: on one
+  beat "Told You" (wrong) looks just like "Maina" (right); `beats_count` tells them apart.
 - **Layers are events, not wallpaper:** a density of ~0.8 loops per track
   turned a house set into riff-on-riff mud, and 21 loops over 26 DnB songs
   was heard as "random, not a proper set". `layers.rs` caps it at a third of
@@ -302,6 +308,10 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   the same fit, and sorting by fit showed the first 220 every time: the rest was never
   offered. `shortlist` draws by the seed and holds back what the last sets played. Fits that only
   differ in how sure they are count the same (`fit`), or the folder named "DnB" wins every place.
+- **"X into Y" is a set in legs** (`Intent.parts`, `plan_legs`): each leg is planned as a set of its
+  own, then scripted as one with a `switch_up` between. As one pool, "big room into hardstyle" was all
+  hardstyle. The AI places the songs itself, and `leg_of` keeps its order leg by leg.
+- **A mood word can be an artist:** the library has a "Calm", so every calm set became an artist's.
 - **Ask the AI for as many songs as the time takes:** at 110 s a song it picked 14 for
   a half-hour party, over in 18 minutes. `song_secs` goes by genre, from saved sets.
 - **Calm is a mood, not a low onset rate:** a big-room anthem and a metalcore song

@@ -106,11 +106,9 @@ pub(crate) fn song_secs(it: &Intent) -> f64 {
         .iter()
         .filter_map(|(g, w)| crate::genres::profile(g).map(|p| ((p.play.0 + 10.0).min(115.0) * w, *w)))
         .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    if weight > 0.0 {
-        sum / weight
-    } else {
-        85.0
-    }
+    let secs = if weight > 0.0 { sum / weight } else { 85.0 };
+    // (Calm songs stay on longer: 21 of them were asked for where 16 fill the time.)
+    secs * if it.energy == crate::intent::Energy::Chill { 1.25 } else { 1.0 }
 }
 
 #[cfg(test)]

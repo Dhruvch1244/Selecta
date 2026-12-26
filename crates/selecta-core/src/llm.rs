@@ -446,7 +446,7 @@ fn heard(wide: &[&Candidate], recent: &[Vec<String>]) -> String {
 pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[Vec<String>]) -> String {
     let rows: Vec<String> = wide.iter().enumerate().map(|(i, c)| track_row(i, c)).collect();
     format!(
-        "{folder}You are a world-class DJ (think the energy and precision of top club and festival DJs) who knows Bollywood, Punjabi,\n\
+        "{folder}{legs}You are a world-class DJ (think the energy and precision of top club and festival DJs) who knows Bollywood, Punjabi,\n\
          desi hip hop, hip hop, drum & bass, house and pop deeply. Build the set for this request: \"{prompt}\"\n\
          Parsed so far: genres={genres}; energy={energy:?}; rapid mixing={rapid}; mashup appetite={mash:.1}; about {mins:.0} minutes,\n\
          so about {need} tracks (fewer if tracks are long, more for rapid mixing).\n\n\
@@ -484,6 +484,18 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
             String::new()
         } else {
             format!("(The request names the listener's own playlist \"{}\"; every song below is from it.)\n", it.folders.join("\", \""))
+        },
+        legs = if it.parts.is_empty() {
+            String::new()
+        } else {
+            let whole: f64 = it.parts.iter().map(|p| p.duration_min).sum();
+            let leg = |p: &Intent| format!("{} (about {:.0}% of the time)", p.short_name(), 100.0 * p.duration_min / whole.max(1.0));
+            format!(
+                "(The set has {} parts, in this order: {}. Finish each before the next begins, let each hold its own home tempo,\n\
+                 and make every hand-over between parts a moment: switch_up where the tempos differ.)\n",
+                it.parts.len(),
+                it.parts.iter().map(leg).collect::<Vec<_>>().join(", ")
+            )
         },
         heard = heard(wide, recent),
         prompt = it.prompt,

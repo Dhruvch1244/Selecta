@@ -34,6 +34,10 @@ pub struct Intent {
     /// Those artists or folders are the whole set: there is enough of them, and nothing else was asked for.
     #[serde(default)]
     pub alone: bool,
+    /// "Tech house into hardstyle, then dnb": each leg as a request of its own, in order.
+    /// Empty when the set is one thing. `duration_min` of a leg is its share of the whole.
+    #[serde(default)]
+    pub parts: Vec<Intent>,
     pub energy: Energy,
     /// 0..1: how adventurous transitions are (and, later, how much FX).
     pub chaos: f64,
@@ -330,6 +334,9 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
     names.extend(genres::PROFILES.iter().flat_map(|p| p.artists.iter().map(|a| genres::norm(a))));
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     names.dedup();
+    // An artist called "Calm" doesn't make every calm set theirs.
+    let word = |n: &str| [CRAZY, CHILL, WARM_UP, PARTY, RAPID, MASHUP].iter().any(|l| l.contains(&n) && n != "hedex") || names_genre(n);
+    names.retain(|n| !word(n));
     let mut artists = vec![];
     for n in names {
         if n.len() >= 3 && has_phrase(&text, &n) && !artists.iter().any(|a: &String| a.contains(&n)) {
@@ -403,6 +410,7 @@ pub fn parse(prompt: &str, library_artists: &[String]) -> Intent {
         artists,
         folders: vec![],
         alone: false,
+        parts: vec![],
         energy,
         chaos,
         arc,
@@ -432,6 +440,11 @@ pub(crate) fn names_genre(text: &str) -> bool {
 }
 
 impl Intent {
+    /// What a leg of a set is called: its folder, its artist or its genre.
+    pub fn short_name(&self) -> String {
+        let top = self.genres.iter().max_by(|a, b| a.1.total_cmp(b.1)).and_then(|(g, _)| genres::profile(g)).map(|p| p.label);
+        self.folders.first().or(self.artists.first()).map(|n| caps(n)).unwrap_or_else(|| top.unwrap_or("Selecta").to_string())
+    }
     pub(crate) fn retitle(&mut self) {
         let top = self.genres.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(g, _)| g.clone());
         self.title = title_for(self, top.as_deref());
@@ -488,11 +501,12 @@ fn shape(text: &str, energy: Energy) -> Option<&'static str> {
     }
 }
 
+fn caps(s: &str) -> String {
+    let word = |w: &str| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>();
+    s.split(' ').map(word).collect::<Vec<_>>().join(" ")
+}
+
 fn title_for(it: &Intent, top: Option<&str>) -> String {
-    let caps = |s: &str| -> String {
-        let word = |w: &str| w.chars().take(1).flat_map(char::to_uppercase).chain(w.chars().skip(1)).collect::<String>();
-        s.split(' ').map(word).collect::<Vec<_>>().join(" ")
-    };
     let label = top.and_then(genres::profile).map(|p| p.label).unwrap_or("Selecta");
     if let Some(a) = it.artists.first() {
         return format!("{} Takeover", caps(a));
@@ -616,6 +630,16 @@ mod tests {
         assert!(it.rapid);
         assert_eq!(it.mashups, 0.9);
         assert!(!it.duration_explicit, "'quick mix' must not mean a 15 min set");
+    }
+
+    #[test]
+    fn a_mood_is_not_an_artist() {
+        let lib = ["Calm, Seedhe Maut".to_string(), "Rage".into(), "Hedex".into()];
+        for p in ["calm dnb set", "rage set"] {
+            assert!(parse(p, &lib).artists.is_empty(), "{p}");
+        }
+        assert_eq!(parse("calm and seedhe maut", &lib).artists, ["seedhe maut"]);
+        assert_eq!(parse("hedex set", &lib).artists, ["hedex"]);
     }
 
     #[test]

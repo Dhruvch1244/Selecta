@@ -14,7 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::analysis::{Analysis, ANALYSIS_VERSION};
+use crate::analysis::{Analysis, ANALYSIS_USABLE, ANALYSIS_VERSION};
 use crate::genres;
 use crate::llm::{TagRow, TrackTags};
 use crate::planner::{Candidate, SetPlan};
@@ -180,13 +180,13 @@ impl Library {
     pub fn tracks(&self) -> Result<Vec<TrackSummary>> {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
-            "SELECT id, path, artist, title, album, genre_tag, duration, analysis, analysis_mtime >= mtime AND analysis_version = ?1,
+            "SELECT id, path, artist, title, album, genre_tag, duration, analysis, analysis_mtime >= mtime AND analysis_version >= ?1,
                     json_extract(llm_tags, '$.mood'),
                     CASE WHEN analysis_mtime >= mtime THEN analysis_error END,
                     vocals IS NOT NULL AND stems_mtime >= mtime
              FROM tracks ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE",
         )?;
-        let rows = st.query_map([ANALYSIS_VERSION], |r| {
+        let rows = st.query_map([ANALYSIS_USABLE], |r| {
             let a: Option<String> = r.get(7)?;
             let parsed = a.as_deref().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
             Ok(TrackSummary {
@@ -499,6 +499,30 @@ pub struct HotCue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn songs_stay_playable_while_they_are_read_again() {
+        // A new analyser made every song unanalysed: no set could be built until the whole library was done.
+        let lib = Library::open(Path::new(":memory:")).unwrap();
+        let add = |id: &str, version: u32| {
+            let a = &crate::planner::tests::library()[0].analysis;
+            let conn = lib.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, path, mtime, analysis, analysis_mtime, analysis_version) VALUES (?1, ?1, 1, ?2, 1, ?3)",
+                params![id, serde_json::to_string(a).unwrap(), version],
+            )
+            .unwrap();
+        };
+        add("now", ANALYSIS_VERSION);
+        add("last", ANALYSIS_USABLE);
+        add("old", ANALYSIS_USABLE - 1);
+        let ready: Vec<String> = lib.candidates().unwrap().into_iter().map(|c| c.track.id).collect();
+        assert_eq!(ready.len(), 2);
+        assert!(!ready.contains(&"old".to_string()));
+        let mut todo: Vec<String> = lib.needs_analysis().unwrap().into_iter().map(|x| x.0).collect();
+        todo.sort();
+        assert_eq!(todo, ["last", "old"]);
+    }
 
     #[test]
     fn hot_cues_round_trip_one_per_slot() {
