@@ -63,6 +63,11 @@ pub fn read(prompt: &str, library: &[Candidate]) -> Intent {
             loose.clear();
         }
     }
+    // "House and dnb" says no order: the slower first, so the night picks up.
+    let listed = parts.len() < 2;
+    if listed {
+        parts = side_by_side(prompt, &it, library);
+    }
     if parts.len() < 2 {
         return it;
     }
@@ -83,9 +88,65 @@ pub fn read(prompt: &str, library: &[Candidate]) -> Intent {
     (it.folders, it.artists) = (union(|p| &p.folders), union(|p| &p.artists));
     it.genres = parts.iter().flat_map(|p| p.genres.clone()).collect();
     it.alone = false;
-    it.title = parts.iter().map(Intent::short_name).collect::<Vec<_>>().join(" to ");
+    it.title = parts.iter().map(Intent::short_name).collect::<Vec<_>>().join(if listed { " & " } else { " to " });
     it.parts = parts;
     it
+}
+
+/// The kinds of music a prompt lists ("tech house and hip hop"), a part of the set for each,
+/// slowest first. As one pool the kind with more songs near one tempo took it all: "house
+/// and dnb" was 25 drum & bass songs, "tech house and hip hop" had no hip hop.
+fn side_by_side(prompt: &str, it: &Intent, library: &[Candidate]) -> Vec<Intent> {
+    let text = pad(prompt);
+    // "Hip hop vocals and house beats", mashups: one over the other, not one after it.
+    let mixed = ["vocal", "vocals", "voices", "acapella", "acapellas", "over", "mashup", "mashups", "bootleg", "bootlegs"];
+    if mixed.iter().any(|w| has_phrase(&text, w)) || it.folders.iter().any(|f| has_phrase(f, "and")) {
+        return vec![];
+    }
+    // The "and" inside a name isn't a list.
+    let mut list = prompt.to_lowercase();
+    for (name, short) in [("drum and bass", "dnb"), ("drum & bass", "dnb"), ("drum n bass", "dnb"), ("r and b", "rnb"), ("r&b", "rnb")] {
+        list = list.replace(name, short);
+    }
+    for w in [",", ";", "+", "&", "/", " and ", " plus "] {
+        list = list.replace(w, "|");
+    }
+    let mut parts: Vec<(f64, Intent)> = vec![];
+    for item in list.split('|') {
+        let mut p = read_one(item, library);
+        let asks = |x: &Intent| (x.folders.clone(), x.genres.keys().cloned().collect::<Vec<_>>());
+        if p.folders.is_empty() && !intent::names_genre(item) || parts.iter().any(|(_, l)| asks(l) == asks(&p)) {
+            continue;
+        }
+        // How the night goes was said of all of it.
+        (p.energy, p.chaos, p.arc, p.style) = (it.energy, it.chaos, it.arc.clone(), it.style.clone());
+        p.duration_explicit = false;
+        let mut bpm: Vec<f64> = library
+            .iter()
+            .filter(|c| {
+                if p.folders.is_empty() {
+                    main_genre(c).is_some_and(|g| p.genres.contains_key(g))
+                } else {
+                    in_folder(&c.track.path, &p.folders)
+                }
+            })
+            .map(|c| c.analysis.bpm)
+            .collect();
+        if bpm.len() < ENOUGH {
+            continue;
+        }
+        bpm.sort_by(f64::total_cmp);
+        parts.push((bpm[bpm.len() / 2], p));
+    }
+    // "Seedhe Maut, hip hop and dnb": who was asked for isn't lost to the kinds.
+    if parts.iter().any(|(_, p)| !p.artists.is_empty()) || !it.artists.is_empty() {
+        return vec![];
+    }
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if it.arc == "fall" {
+        parts.reverse();
+    }
+    parts.into_iter().map(|(_, p)| p).collect()
 }
 
 /// The prompt cut where it moves on: "tech house into hardstyle, then dnb".
@@ -180,6 +241,18 @@ fn read_one(prompt: &str, library: &[Candidate]) -> Intent {
         }
     }
     it
+}
+
+/// Genres the prompt names that the library has too few songs of for a set, and how many.
+pub(crate) fn scarce(it: &Intent, library: &[Candidate]) -> Vec<(&'static str, usize)> {
+    let text = pad(&it.prompt);
+    genres::PROFILES
+        .iter()
+        // (Named in so many words: a mood or an artist brings genres along that nobody asked for.)
+        .filter(|p| it.genres.get(p.id).is_some_and(|w| *w >= 0.5) && p.keywords.iter().any(|k| has_phrase(&text, k)))
+        .map(|p| (p.label, library.iter().filter(|c| c.genres.get(p.id).is_some_and(|w| *w >= 0.5)).count()))
+        .filter(|(_, n)| *n < ENOUGH)
+        .collect()
 }
 
 pub(crate) fn main_genre(c: &Candidate) -> Option<&str> {
@@ -279,7 +352,8 @@ mod tests {
         // One thing, however it is put.
         for p in [
             "dnb set",
-            "house and dnb",
+            "drum and bass and nothing else",
+            "hip hop vocals and house beats",
             "dnb that builds up to jump up",
             "hard dnb first then calm down",
             "music to dance to",
@@ -294,6 +368,30 @@ mod tests {
         let it = read("tech house into dnb, 1 hour", &lib);
         assert!(!it.alone && it.duration_min == 60.0 && it.genres.len() == 2, "{it:?}");
         assert_eq!(it.title, "Tech House to Drum & Bass");
+    }
+
+    #[test]
+    fn every_kind_of_music_listed_gets_its_part() {
+        let mut lib = mine();
+        for c in &mut lib {
+            c.analysis.bpm = match main_genre(c) {
+                Some("dnb") => 174.0,
+                Some("house") => 126.0,
+                Some("desi_hiphop") => 90.0,
+                _ => 150.0,
+            };
+        }
+        let names = |p: &str| read(p, &lib).parts.iter().map(Intent::short_name).collect::<Vec<_>>();
+        assert_eq!(names("house and drum & bass"), ["House / Tech House", "Drum & Bass"]);
+        assert_eq!(names("crazy dnb, tech house and hard style 1 hour"), ["Tech House", "Hard Style", "Drum & Bass"]);
+        let it = read("crazy dnb and tech house 1 hour", &lib);
+        assert!(it.parts.iter().all(|p| p.energy == intent::Energy::Crazy && p.duration_min == 30.0), "{it:?}");
+        assert_eq!(it.title, "Tech House & Drum & Bass");
+        // What the library has none of takes no time from the rest.
+        assert!(names("house and dubstep").is_empty());
+        let it = read("house and dubstep", &lib);
+        assert_eq!(scarce(&it, &lib), [("Dubstep / Bass", 0)]);
+        assert!(scarce(&read("house set", &lib), &lib).is_empty());
     }
 
     #[test]

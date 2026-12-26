@@ -311,6 +311,9 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **"X into Y" is a set in legs** (`Intent.parts`, `plan_legs`): each leg is planned as a set of its
   own, then scripted as one with a `switch_up` between. As one pool, "big room into hardstyle" was all
   hardstyle. The AI places the songs itself, and `leg_of` keeps its order leg by leg.
+- **"X and Y" is a set in legs too** (`side_by_side`), slowest first: as one pool "house and dnb" was 25 DnB
+  songs and "tech house and hip hop" had no hip hop. Not where one goes over the other (vocals, mashups) or an
+  artist is named. A kind with under five songs gets no leg, and a note says so (`scarce`).
 - **A mood word can be an artist:** the library has a "Calm", so every calm set became an artist's.
 - **Ask the AI for as many songs as the time takes:** at 110 s a song it picked 14 for
   a half-hour party, over in 18 minutes. `song_secs` goes by genre, from saved sets.

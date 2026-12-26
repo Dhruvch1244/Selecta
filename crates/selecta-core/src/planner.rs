@@ -1499,6 +1499,16 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
             notes.push(format!("Selecta can't tell which of your songs are {s}, so it went by mood and tempo alone."));
         }
     }
+    // Asked for bollywood where there is one song of it: say so, rather than quietly play what else fits.
+    if !opts.whole {
+        for (label, n) in crate::request::scarce(intent, library) {
+            notes.push(match n {
+                0 => format!("None of your songs look like {label}."),
+                1 => format!("Only 1 of your songs looks like {label}."),
+                n => format!("Only {n} of your songs look like {label}."),
+            });
+        }
+    }
     if let Some(cur) = cur {
         // A hand-picked list has no vetoes: every song in it was asked for.
         scored.retain(|(c, _)| opts.whole || !cur.avoid.contains(&c.track.id));
