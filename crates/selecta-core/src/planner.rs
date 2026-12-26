@@ -1168,9 +1168,17 @@ impl Flow {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Cuts {
+    Long,
+    Quiet,
+    No,
+}
+
 /// Director cues, energies and play times for scripted tracks. Returns the total seconds.
-/// `cuts`: long breakdowns may be cut short (not when songs are wanted whole or longer).
-fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: bool, rng: &mut Rng) -> f64 {
+/// `cuts`: breakdowns may be cut short: the long ones, only the near silent ones (where songs
+/// have to last longer), or none (where they are wanted whole).
+fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: Cuts, rng: &mut Rng) -> f64 {
     // FX direction last: it needs every track's final cue points.
     for i in 0..tracks.len() {
         let until = tracks.get(i + 1).map(|n| n.trans.from_bar).unwrap_or(tracks[i].out_bar);
@@ -1209,8 +1217,8 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: bool, r
         }
     }
     pull_ups(tracks, seq, intent, rng);
-    if cuts {
-        break_cuts(tracks, seq, intent);
+    if cuts != Cuts::No {
+        break_cuts(tracks, seq, intent, cuts == Cuts::Long);
     }
     let mut total = 0.0;
     for i in 0..tracks.len() {
@@ -1239,7 +1247,7 @@ pub fn break_cut_of(c: &crate::fx::FxCue) -> Option<(u32, u32)> {
 /// without a bassline between their drops, and any set that plays both drops
 /// sits through them (over 32 s in one song of ten). The DJ's edit: the start
 /// of it, then straight to the bars that build into the drop.
-fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent) {
+fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, long: bool) {
     // A calm set is there for its breakdowns.
     if intent.energy == crate::intent::Energy::Chill || intent.smooth {
         return;
@@ -1251,30 +1259,63 @@ fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent) {
         let sec = |x: u32, y: u32| w.secs(x, y, t.rate);
         // (Leaves a song its minute: a short one has no time to lose.)
         let end = tracks.get(i + 1).map_or(t.out_bar, |n| n.trans.enter_at);
-        let spare = sec(t.in_bar, end) - 60.0;
-        let (mut from, mut best) = (lo, None::<(f64, u32, u32)>);
-        while from < hi {
-            let len = a.bar_bass[(from as usize).min(a.bar_bass.len())..(hi as usize).min(a.bar_bass.len())]
-                .iter()
-                .take_while(|b| **b < 0.35)
-                .count() as u32;
-            let to = from + len;
-            // It has to come back with its bass: a song winding down isn't waiting for a drop.
-            if len > 0 && to < hi && sec(from, to) > 26.0 {
+        // Up to where the next song takes over.
+        let edge = tracks.get(i + 1).map_or(hi, |n| n.trans.from_bar.max(n.trans.enter_at)).min(a.bars);
+        let pulled = t.fx.iter().find_map(pull_up_of).map(|(at, _)| at);
+        // The ride to the next song's tempo often sits in the quiet bars themselves: it goes before them.
+        let ahead = |r: TempoRamp, b: u32| {
+            let from = (b + r.from_bar).checked_sub(r.to_bar).filter(|f| *f >= lo && pulled.is_none_or(|p| *f > p + 1))?;
+            a.bpm_over(from, b).map(|_| TempoRamp { from_bar: from, to_bar: b, ..r })
+        };
+        let clear = |r: TempoRamp, b: u32, n: u32| b + n < r.from_bar || b > r.to_bar;
+        let mut best = None::<(f64, u32, u32)>;
+        // Bars without bass, then bars with next to nothing in them: 22 s of a voice and silence
+        // is under the first limit, and emptied the room. Those go right up to the hand-over too.
+        for (still, most, breath, minute) in [(false, 26.0, 14.0, 60.0), (true, 13.0, 5.4, 40.0)] {
+            if !still && !long {
+                continue;
+            }
+            let spare = sec(t.in_bar, end) - minute;
+            // (Quiet bars are looked for past the ride as well.)
+            let hi = if still { tracks.get(i + 1).map_or(hi, |n| n.trans.from_bar.saturating_sub(1)) } else { hi };
+            let out = |b: u32| {
+                let at = |v: &[f32]| v.get(b as usize).copied().unwrap_or(1.0);
+                at(&a.bar_bass) < 0.35 && (!still || at(&a.bar_energy) < 0.5)
+            };
+            let mut at_bar = lo;
+            while at_bar < hi {
+                let from = at_bar;
+                let len = (from..if still { edge } else { hi }).take_while(|b| out(*b)).count() as u32;
+                let to = from + len;
+                let long = len > 0 && sec(from, to) > most;
+                // It has to come back with its bass: a song winding down isn't waiting for a drop.
+                // (A song that was pulled up has had its edit, unless it goes quiet well after.)
+                if !long || (!still && to >= hi) || pulled.is_some_and(|at| !still || from < at + 4) {
+                    at_bar = to.max(from + 1);
+                    continue;
+                }
+                // A break's first or last bar often still rings: count from the song's own lines.
+                let line = |b: u32| {
+                    let near = |x: &&u32| still && x.abs_diff(b) == 1;
+                    a.drops.iter().chain(&a.breaks).chain([&edge]).find(near).copied().unwrap_or(b)
+                };
+                let next = to.max(from + 1);
+                let (from, to) = (line(from).max(lo), line(to));
+                let len = to.saturating_sub(from);
                 for n in [24u32, 16, 8] {
                     // What is left still breathes, and the build into the drop stays whole.
-                    if n + 8 > len || sec(from, to) - sec(from, from + n) < 14.0 || sec(from, from + n) > spare {
+                    if n + if still { 4 } else { 8 } > len || sec(from, to) - sec(from, from + n) < breath || sec(from, from + n) > spare {
                         continue;
                     }
                     // On a phrase line counted back from the drop, where the fewest words are cut.
                     let words = |b: u32| vox(w.c, b.saturating_sub(1), b + 1) + vox(w.c, b + n - 1, b + n + 1);
                     let cost = |b: u32| if (to - b).is_multiple_of(8) { words(b).min(1.1) } else { words(b) };
-                    let at = (from..=to - n - 8)
+                    let at = (from..=to - n - if still { 4 } else { 8 })
                         .filter(|b| (to - b).is_multiple_of(4) && b + n + 2 <= hi && a.bpm_over(b.saturating_sub(1), b + n + 1).is_some())
-                        .filter(|b| t.ramp.is_none_or(|r| b + n < r.from_bar || *b > r.to_bar))
+                        .filter(|b| t.ramp.is_none_or(|r| clear(r, *b, n) || still && ahead(r, *b).is_some()))
                         .min_by(|x, y| cost(*x).total_cmp(&cost(*y)));
                     // (Sung throughout, as most are: only between two eights, where its lines end.)
-                    if let Some(b) = at.filter(|b| (to - b).is_multiple_of(8) || words(*b) < 1.2) {
+                    if let Some(b) = at.filter(|b| still || (to - b).is_multiple_of(8) || words(*b) < 1.2) {
                         let saved = sec(b, b + n);
                         if best.is_none_or(|(s, ..)| saved > s) {
                             best = Some((saved, b, n));
@@ -1282,15 +1323,17 @@ fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent) {
                         break;
                     }
                 }
+                at_bar = next;
             }
-            from = to.max(from + 1);
         }
         let Some((_, at, n)) = best else { continue };
-        // A song that is pulled up has had its edit.
-        if t.fx.iter().any(|c| pull_up_of(c).is_some()) {
-            continue;
-        }
+        let ride = t.ramp.filter(|r| !clear(*r, at, n)).and_then(|r| ahead(r, at));
         let t = &mut tracks[i];
+        if let Some(r) = ride {
+            // (Effects are timed on a steady beat.)
+            t.fx.retain(|c| c.bar + c.beats / 4.0 <= r.from_bar as f64 || c.bar >= at as f64);
+            t.ramp = Some(r);
+        }
         t.fx.retain(|c| c.bar + c.beats / 4.0 <= at as f64 || c.bar >= (at + n + 1) as f64);
         t.fx.push(crate::fx::FxCue {
             bar: at as f64,
@@ -1413,7 +1456,7 @@ pub fn rescript(
     let work = make_works(intent, &pool, None);
     let seq: Vec<&Work> = work.iter().collect();
     let mut tracks = script(&seq, intent, Some(from), keylock, None, &mut rng);
-    finish(&mut tracks, &seq, intent, true, &mut rng);
+    finish(&mut tracks, &seq, intent, Cuts::Long, &mut rng);
     Ok(tracks)
 }
 
@@ -1703,7 +1746,8 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
 
     // 3. Script.
     let mut out = script(&seq, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-    let mut total = finish(&mut out, &seq, intent, !opts.whole, &mut rng);
+    let cuts = if opts.whole { Cuts::No } else { Cuts::Long };
+    let mut total = finish(&mut out, &seq, intent, cuts, &mut rng);
     // The track count came from a guess at each song's play time, and moves
     // cut songs shorter than that: "20 min" sets ran 16-18 min, "15 min" 12.
     // Count again from what the script really plays and order once more,
@@ -1727,7 +1771,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         let mut s2: Vec<&Work> = order(again, &mut rng).iter().map(|i| &work[*i]).collect();
         one_block(&mut s2);
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, cuts, &mut rng);
         if (t2 - target).abs() < (total - target).abs() {
             (seq, out, total) = (s2, o2, t2);
         }
@@ -1749,7 +1793,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         let mut s2: Vec<&Work> = ix.iter().map(|i| &work[*i]).collect();
         one_block(&mut s2);
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, cuts, &mut rng);
         if (t2 - goal).abs() >= (total - goal).abs() {
             break;
         }
@@ -1771,7 +1815,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         inner.retain(|i| legs.is_empty() || seq.iter().filter(|w| leg_of(w.c, legs) == leg_of(seq[*i].c, legs)).count() > drop + 1);
         let s2: Vec<&Work> = seq.iter().enumerate().filter(|(i, _)| !inner.contains(i)).map(|(_, w)| *w).collect();
         let mut o2 = script(&s2, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-        let t2 = finish(&mut o2, &s2, intent, !opts.whole, &mut rng);
+        let t2 = finish(&mut o2, &s2, intent, cuts, &mut rng);
         if (t2 - target).abs() >= over {
             break;
         }
@@ -1797,7 +1841,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
             }
             let refs: Vec<&Work> = longer.iter().collect();
             let mut o2 = script(&refs, intent, None, opts.keylock, cur.map(|c| &c.moves), &mut rng);
-            let t2 = finish(&mut o2, &refs, intent, false, &mut rng);
+            let t2 = finish(&mut o2, &refs, intent, if opts.whole { Cuts::No } else { Cuts::Quiet }, &mut rng);
             if t2 < goal {
                 under = (stretch, t2);
             } else {
@@ -1902,6 +1946,21 @@ pub(crate) fn phrases(a: &Analysis, lo: u32, hi: u32) -> Vec<u32> {
     v.sort_unstable();
     v.dedup();
     v
+}
+
+/// Where a set's first song starts: not at the top of a minute of near silence, but eight bars
+/// before it gets going (22 s of a far-off pad opened a "rapid fire" set).
+fn opening_bar(a: &Analysis, intent: &Intent) -> u32 {
+    if intent.energy == Energy::Chill || intent.smooth {
+        return a.start_bar;
+    }
+    let at = |v: &[f32], b: u32| v.get(b as usize).copied().unwrap_or(1.0);
+    let quiet = (a.start_bar..a.bars).take_while(|b| at(&a.bar_energy, *b) < 0.5 && at(&a.bar_bass, *b) < 0.35).count() as u32;
+    // (Whole eights, so it still starts on a phrase; and a song that never gets going is left as it is.)
+    if a.start_bar + quiet + 32 > a.bars {
+        return a.start_bar;
+    }
+    a.start_bar + (quiet.saturating_sub(8) / 8) * 8
 }
 
 fn choose_in(w: &Work, cut: bool, intent: &Intent, rng: &mut Rng) -> u32 {
@@ -2802,7 +2861,7 @@ fn script(
             genre_label: w.genre.map(|g| g.label.to_string()).unwrap_or_default(),
             energy: w.energy,
             rate: 1.0,
-            in_bar: a.start_bar,
+            in_bar: if i == 0 { opening_bar(a, intent) } else { a.start_bar },
             out_bar: a.bars.saturating_sub(1),
             trans: Transition {
                 kind: TransitionKind::Start,
@@ -3220,7 +3279,7 @@ pub(crate) mod tests {
             let mut t = script(&seq[..1], &it, None, true, None, &mut Rng::new(1));
             t[0].out_bar = 136;
             let whole = seq[0].secs(t[0].in_bar, 136, 1.0);
-            finish(&mut t, &seq[..1], &it, true, &mut Rng::new(1));
+            finish(&mut t, &seq[..1], &it, Cuts::Long, &mut Rng::new(1));
             (t[0].clone(), whole)
         };
         let (t, whole) = run("house party");
@@ -3229,6 +3288,43 @@ pub(crate) mod tests {
         assert!((whole - t.est_sec - c.analysis.secs(at, to)).abs() < 0.2, "its time is taken off");
         assert!(t.fx.iter().all(|c| break_cut_of(c).is_some() || c.bar + c.beats / 4.0 <= at as f64 || c.bar >= to as f64), "{:?}", t.fx);
         assert!(run("chill house").0.fx.iter().all(|c| break_cut_of(c).is_none()), "a calm set keeps its breakdowns");
+    }
+
+    #[test]
+    fn a_set_doesnt_open_on_a_minute_of_silence() {
+        let mut a = mapped("a", 174.0, "8A", &[("break", 40), ("drop", 48), ("outro", 16)]).analysis;
+        a.start_bar = 0;
+        let party = intent::parse("dnb party", &[]);
+        a.bar_energy[..34].fill(0.2);
+        assert_eq!(opening_bar(&a, &party), 32);
+        assert_eq!(opening_bar(&a, &intent::parse("chill dnb", &[])), 0);
+        a.bar_energy[..34].fill(0.7);
+        assert_eq!(opening_bar(&a, &party), 0);
+    }
+
+    #[test]
+    fn a_song_that_goes_silent_moves_on_sooner_than_one_that_just_loses_its_bass() {
+        let layout: &[(&str, usize)] = &[("groove", 24), ("drop", 32), ("break", 16), ("drop", 32), ("outro", 16)];
+        let run = |level: f32, pulled: Option<f64>| {
+            let mut c = mapped("a", 174.0, "8A", layout);
+            c.analysis.bar_energy[56..72].fill(level);
+            let it = intent::parse("dnb party", &[]);
+            let pool: Vec<(&Candidate, f64)> = vec![(&c, 1.0)];
+            let w = make_works(&it, &pool, None);
+            let seq: Vec<&Work> = w.iter().collect();
+            let mut t = script(&seq, &it, None, true, None, &mut Rng::new(1));
+            t[0].out_bar = 104;
+            t[0].fx =
+                pulled.map(|bar| crate::fx::FxCue { bar, fx: "rewind:8".into(), beats: 4.0, reason: PULL_UP.into() }).into_iter().collect();
+            break_cuts(&mut t, &seq, &it, true);
+            t[0].fx.iter().find_map(break_cut_of)
+        };
+        // 22 s: a break with music in it plays, one with next to nothing is halved.
+        assert_eq!(run(0.7, None), None);
+        assert_eq!(run(0.2, None), Some((56, 64)));
+        // Pulled up at its drop, and silent later all the same; not right after the rewind.
+        assert_eq!(run(0.2, Some(48.0)), Some((56, 64)));
+        assert_eq!(run(0.2, Some(54.0)), None);
     }
 
     /// Analysed once for all tests: that is most of what they would spend their time on.
