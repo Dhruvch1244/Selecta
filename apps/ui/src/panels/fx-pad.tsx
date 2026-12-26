@@ -6,7 +6,7 @@ import { getEngine, useApp } from "@/lib/store";
 import { useSet } from "@/lib/set-store";
 import { cn } from "@/lib/utils";
 
-const GROUPS: [string, string][] = [["build", "Builds"], ["roll", "Rolls"], ["echo", "Echoes"], ["space", "Space"], ["filter", "Filters"], ["gate", "Gates"], ["mod", "Modulation"], ["dist", "Dirt"], ["tape", "Turntable"], ["hit", "Hits"], ["horn", "Horns"]];
+const GROUPS: [string, string][] = [["build", "Builds"], ["roll", "Rolls"], ["stems", "Stems"], ["echo", "Echoes"], ["space", "Space"], ["filter", "Filters"], ["gate", "Gates"], ["mod", "Modulation"], ["dist", "Dirt"], ["tape", "Turntable"], ["hit", "Hits"], ["horn", "Horns"]];
 const QUANT: [string, number][] = [["Beat", 1], ["Bar", 4], ["Off", 0]];
 
 /**

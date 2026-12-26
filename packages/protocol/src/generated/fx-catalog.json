@@ -56,6 +56,30 @@
     "target": "deck"
   },
   {
+    "id": "pingpong:3/16",
+    "family": "pingpong",
+    "label": "Ping Pong 3/16",
+    "category": "echo",
+    "beats": 1.0,
+    "target": "deck"
+  },
+  {
+    "id": "pingpong:1/4",
+    "family": "pingpong",
+    "label": "Ping Pong 1/4",
+    "category": "echo",
+    "beats": 1.0,
+    "target": "deck"
+  },
+  {
+    "id": "spiral:1/4",
+    "family": "spiral",
+    "label": "Spiral 1/4",
+    "category": "echo",
+    "beats": 2.0,
+    "target": "deck"
+  },
+  {
     "id": "reverb:hall",
     "family": "reverb",
     "label": "Reverb hall",
@@ -149,6 +173,14 @@
     "label": "Roll Build 4",
     "category": "build",
     "beats": 16.0,
+    "target": "deck"
+  },
+  {
+    "id": "tri_roll:2",
+    "family": "tri_roll",
+    "label": "Triplet Roll 2",
+    "category": "build",
+    "beats": 8.0,
     "target": "deck"
   },
   {
@@ -368,6 +400,14 @@
     "target": "deck"
   },
   {
+    "id": "cut:4",
+    "family": "cut",
+    "label": "Break Cut 4",
+    "category": "tape",
+    "beats": 4.0,
+    "target": "deck"
+  },
+  {
     "id": "cut:8",
     "family": "cut",
     "label": "Break Cut 8",
@@ -406,6 +446,38 @@
     "category": "build",
     "beats": 32.0,
     "target": "master"
+  },
+  {
+    "id": "mobius:up",
+    "family": "mobius",
+    "label": "Mobius up",
+    "category": "build",
+    "beats": 16.0,
+    "target": "master"
+  },
+  {
+    "id": "mobius:down",
+    "family": "mobius",
+    "label": "Mobius down",
+    "category": "build",
+    "beats": 16.0,
+    "target": "master"
+  },
+  {
+    "id": "solo:voice",
+    "family": "solo",
+    "label": "Solo voice",
+    "category": "stems",
+    "beats": 4.0,
+    "target": "deck"
+  },
+  {
+    "id": "solo:drums",
+    "family": "solo",
+    "label": "Solo drums",
+    "category": "stems",
+    "beats": 4.0,
+    "target": "deck"
   },
   {
     "id": "impact:boom",

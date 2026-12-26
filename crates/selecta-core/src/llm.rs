@@ -463,10 +463,14 @@ pub fn curation_prompt(it: &Intent, wide: &[&Candidate], need: usize, recent: &[
            closer: grooves without big drops), melt (it rises out of the previous track's breakdown; keys must fit),\n\
            roll_in (the previous track rolls up over its build), vocal_out (the previous track's singer finishes the line over\n\
            this one's beat for 4-8 bars: the previous one needs vocals% at its end; keys must fit), drum_swap (its drums take\n\
-           over under the previous track's bass and vocal, then its bass lands on its drop: both need vocals% (stems)).\n\
+           over under the previous track's bass and vocal, then its bass lands on its drop: both need vocals% (stems)),\n\
+           word_loop (the previous singer's last word goes round, tighter and tighter, over its build: both need vocals% (stems)),\n\
+           poly_loop (a beat and a half of the previous track looped against its build: grooves with a drop to come).\n\
          - only between different tempos: switch_up (the previous track's build speeds up or slows down to this one's tempo,\n\
            then this one's drop lands: 128 to 174, 140 to 174, 100 to 87/174; the best way to change genre).\n\
-         - any tempo: echo_out, slam, backspin, tape_stop, rewind, loop_roll (use the turntable ones sparingly).\n\
+         - any tempo: echo_out, slam, fake_drop (the previous track drops for two bars, stops, and this one's drop is the real one:\n\
+           both have drops), wash_out (the previous track drains into a big reverb), backspin, tape_stop, rewind, loop_roll\n\
+           (use the turntable ones and fake_drop sparingly).\n\
          Prefer beatmatched moves wherever tempos allow; vary the moves; harmonic keys (Camelot neighbours) mix best.\n\n\
          You also have two extra loop decks. A layer loops a 4-bar piece of one song over another pick's drop or instrumental:\n\
          part \"vocal\" (its sung hook, needs a 'hook'; over an instrumental drop it is played as it was sung) or \"riff\" (its drop's bassline/lead, the host's bass is swapped out;\n\

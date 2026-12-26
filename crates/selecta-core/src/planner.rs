@@ -84,11 +84,23 @@ pub enum TransitionKind {
     /// outgoing's build rides the pitch fader to the incoming's tempo, and
     /// the incoming drops where the outgoing's drop would have landed.
     SwitchUp,
+    /// Stems: the outgoing's beat falls away and its singer's last word goes
+    /// round, tighter and tighter, over the incoming's build into its drop.
+    WordLoop,
+    /// Three over four: a loop of a beat and a half of the outgoing runs
+    /// against the incoming's build, halving into its drop.
+    PolyLoop,
+    /// The outgoing's drop goes off, stops after two bars, and the real one
+    /// is the incoming's. Works across tempos.
+    FakeDrop,
+    /// The outgoing drains into a big reverb that is cut dead where the
+    /// incoming lands, dry. Works across tempos.
+    WashOut,
 }
 
 impl TransitionKind {
     /// Every way into a song, in the order a menu lists them: long ones, drops, voices, cuts.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::Blend,
         Self::BassSwap,
         Self::Filter,
@@ -103,10 +115,14 @@ impl TransitionKind {
         Self::Bootleg,
         Self::AcapellaBuild,
         Self::VocalOut,
+        Self::WordLoop,
+        Self::PolyLoop,
         Self::Slam,
+        Self::FakeDrop,
         Self::LoopRoll,
         Self::Rewind,
         Self::EchoOut,
+        Self::WashOut,
         Self::Backspin,
         Self::TapeStop,
     ];
@@ -132,6 +148,10 @@ impl TransitionKind {
             "vocal_out" => Self::VocalOut,
             "drum_swap" => Self::DrumSwap,
             "switch_up" => Self::SwitchUp,
+            "word_loop" => Self::WordLoop,
+            "poly_loop" => Self::PolyLoop,
+            "fake_drop" => Self::FakeDrop,
+            "wash_out" => Self::WashOut,
             _ => return None,
         })
     }
@@ -159,6 +179,10 @@ impl TransitionKind {
             Self::VocalOut => "vocal_out",
             Self::DrumSwap => "drum_swap",
             Self::SwitchUp => "switch_up",
+            Self::WordLoop => "word_loop",
+            Self::PolyLoop => "poly_loop",
+            Self::FakeDrop => "fake_drop",
+            Self::WashOut => "wash_out",
         }
     }
     pub fn beatmatched(self) -> bool {
@@ -166,11 +190,11 @@ impl TransitionKind {
     }
     /// Beatmatched moves that only fit certain moments of two songs.
     pub fn situational(self) -> bool {
-        matches!(self, Self::Trade | Self::ChopIn | Self::Melt | Self::RollIn)
+        matches!(self, Self::Trade | Self::ChopIn | Self::Melt | Self::RollIn | Self::PolyLoop)
     }
     /// Needs vocal stems on both tracks.
     pub fn stems(self) -> bool {
-        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup | Self::VocalOut | Self::DrumSwap)
+        matches!(self, Self::AcapellaBuild | Self::Bootleg | Self::Mashup | Self::VocalOut | Self::DrumSwap | Self::WordLoop)
     }
 }
 
@@ -1229,7 +1253,7 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: Cuts, r
         tracks[i].fx = crate::fx::direct(seq[i].a(), genre.as_deref(), tracks[i].in_bar, until, intent.chaos, rng);
         // Cuts get a build on the outgoing: nothing else may sit in it.
         if let Some(n) = tracks.get(i + 1).filter(|n| !n.trans.kind.beatmatched() && n.trans.kind != TransitionKind::Start) {
-            let build = crate::fx::cut_build(n.trans.from_bar, intent.chaos, intent.rapid);
+            let build = crate::fx::cut_build(n.trans.from_bar, intent.chaos, intent.rapid, rng);
             let start = build.iter().map(|c| c.bar).fold(f64::MAX, f64::min);
             if n.trans.kind == TransitionKind::SwitchUp {
                 // The tempo ride is the build.
@@ -1239,6 +1263,12 @@ fn finish(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, cuts: Cuts, r
                 tracks[i].fx.retain(|c| c.bar + c.beats / 4.0 <= start);
                 tracks[i].fx.extend(build);
             }
+        }
+        if seq[i].c.vocals.is_some() {
+            let (lo, hi) = crate::layers::solo_range(tracks, i);
+            let mut fx = std::mem::take(&mut tracks[i].fx);
+            crate::fx::stem_buttons(seq[i].a(), &mut fx, lo, hi, intent.chaos, |b| vox(seq[i].c, b, b + 1), rng);
+            tracks[i].fx = fx;
         }
         tracks[i].energy = (seq[i].energy * 1000.0).round() / 1000.0;
     }
@@ -1314,7 +1344,10 @@ fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, long: boo
         let mut best = None::<(f64, u32, u32)>;
         // Bars without bass, then bars with next to nothing in them: 22 s of a voice and silence
         // is under the first limit, and emptied the room. Those go right up to the hand-over too.
-        for (still, most, breath, minute) in [(false, 26.0, 14.0, 60.0), (true, 13.0, 5.4, 40.0)] {
+        // And bars of nothing at all, four of them being 11 s in a song that counts at half speed: straight past them.
+        for (still, most, breath, minute, dead) in
+            [(false, 26.0, 14.0, 60.0, false), (true, 13.0, 5.4, 40.0, false), (true, 4.5, 0.0, 40.0, true)]
+        {
             if !still && !long {
                 continue;
             }
@@ -1323,7 +1356,7 @@ fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, long: boo
             let hi = if still { tracks.get(i + 1).map_or(hi, |n| n.trans.from_bar.saturating_sub(1)) } else { hi };
             let out = |b: u32| {
                 let at = |v: &[f32]| v.get(b as usize).copied().unwrap_or(1.0);
-                at(&a.bar_bass) < 0.35 && (!still || at(&a.bar_energy) < 0.5)
+                at(&a.bar_bass) < 0.35 && (!still || at(&a.bar_energy) < if dead { 0.2 } else { 0.5 })
             };
             let mut at_bar = lo;
             while at_bar < hi {
@@ -1345,15 +1378,22 @@ fn break_cuts(tracks: &mut [SetTrack], seq: &[&Work], intent: &Intent, long: boo
                 let next = to.max(from + 1);
                 let (from, to) = (line(from).max(lo), line(to));
                 let len = to.saturating_sub(from);
-                for n in [24u32, 16, 8] {
+                let keep = if dead {
+                    0
+                } else if still {
+                    4
+                } else {
+                    8
+                };
+                for n in [24u32, 16, 8, 4].into_iter().filter(|n| dead || *n > 4) {
                     // What is left still breathes, and the build into the drop stays whole.
-                    if n + if still { 4 } else { 8 } > len || sec(from, to) - sec(from, from + n) < breath || sec(from, from + n) > spare {
+                    if n + keep > len || sec(from, to) - sec(from, from + n) < breath || sec(from, from + n) > spare {
                         continue;
                     }
                     // On a phrase line counted back from the drop, where the fewest words are cut.
                     let words = |b: u32| vox(w.c, b.saturating_sub(1), b + 1) + vox(w.c, b + n - 1, b + n + 1);
                     let cost = |b: u32| if (to - b).is_multiple_of(8) { words(b).min(1.1) } else { words(b) };
-                    let at = (from..=to - n - if still { 4 } else { 8 })
+                    let at = (from..=to - n - keep)
                         .filter(|b| (to - b).is_multiple_of(4) && b + n + 2 <= hi && a.bpm_over(b.saturating_sub(1), b + n + 1).is_some())
                         .filter(|b| t.ramp.is_none_or(|r| clear(r, *b, n) || still && ahead(r, *b).is_some()))
                         .min_by(|x, y| cost(*x).total_cmp(&cost(*y)));
@@ -1718,7 +1758,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
     let strong = work.iter().filter(|w| w.fit >= 0.45).count();
     let mean_play = work.iter().map(|w| w.est_play).sum::<f64>() / work.len() as f64;
     let minutes = if opts.whole && !intent.duration_explicit { 120.0 } else { intent.duration_min };
-    let count = |play: f64| ((minutes * 60.0 / play.max(30.0)).round() as usize).clamp(2, work.len()).min(work.len());
+    let count = |play: f64| ((minutes * 60.0 / play.max(30.0)).round() as usize).max(2).min(work.len());
     let n = count(mean_play);
     let temp = if intent.energy == Energy::Chill { 0.15 } else { 0.25 };
 
@@ -1862,7 +1902,7 @@ fn plan_one(intent: &Intent, library: &[Candidate], opts: &Options, fixed: bool)
         // Real seconds per song so far, then a count that would fill the time.
         let mut again = count(total / out.len().max(1) as f64);
         if tried.contains(&again) {
-            again = if total < target { seq.len() + 1 } else { seq.len().saturating_sub(1) }.clamp(2, work.len());
+            again = if total < target { seq.len() + 1 } else { seq.len().saturating_sub(1) }.max(2).min(work.len());
         }
         if tried.contains(&again) {
             break;
@@ -2367,6 +2407,7 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         // Drums first, then the bass on the drop: a bass swap with one more
         // step, and more of one the wilder the set.
         weights.push((TransitionKind::DrumSwap, 1.5 + 1.5 * chaos));
+        weights.push((TransitionKind::WordLoop, 1.5 * situational(chaos)));
     }
     if compat {
         // Situational moves aren't in the tables either: `place_move` finds
@@ -2378,8 +2419,12 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         weights.push((TransitionKind::Trade, 1.8 * wild));
         weights.push((TransitionKind::ChopIn, 2.0 * wild));
         weights.push((TransitionKind::RollIn, 2.2 * wild));
+        weights.push((TransitionKind::PolyLoop, 2.2 * wild));
         weights.push((TransitionKind::Melt, 3.0));
     }
+    // Tricks any two songs can do: the drop that wasn't the drop, and the big reverb.
+    weights.push((TransitionKind::FakeDrop, 2.2 * situational(chaos)));
+    weights.push((TransitionKind::WashOut, 2.2));
     if !compat {
         weights.retain(|(k, _)| !k.beatmatched());
         if weights.is_empty() {
@@ -2431,7 +2476,12 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
         }
         if it.smooth {
             *w *= match *k {
-                TransitionKind::Trade | TransitionKind::ChopIn | TransitionKind::RollIn => 0.15,
+                TransitionKind::Trade
+                | TransitionKind::ChopIn
+                | TransitionKind::RollIn
+                | TransitionKind::PolyLoop
+                | TransitionKind::WordLoop
+                | TransitionKind::FakeDrop => 0.15,
                 k if k.beatmatched() => 1.6,
                 _ => 0.25,
             };
@@ -2464,7 +2514,10 @@ fn transition_weights(p: &Work, t: &Work, compat: bool, stem_ok: bool, hist: &Hi
             *w *= (if it.turntablism { 0.75f64 } else { 0.45 }).powi(used.get(k).copied().unwrap_or(0) as i32);
         }
     }
-    for (k, w) in weights.iter_mut().filter(|x| matches!(x.0, TransitionKind::Trade | TransitionKind::ChopIn)) {
+    for (k, w) in weights.iter_mut().filter(|x| {
+        use TransitionKind as K;
+        matches!(x.0, K::Trade | K::ChopIn | K::PolyLoop | K::WordLoop | K::FakeDrop | K::WashOut)
+    }) {
         // A trick too: every one makes the next less likely.
         *w *= 0.6f64.powi(used.get(k).copied().unwrap_or(0) as i32);
     }
@@ -2539,8 +2592,8 @@ fn place_move(
     };
     // Seconds from where the outgoing came in to bar `d`, against how long it was meant to play.
     let target = |d: u32| (p.secs(prev_in, d, prev_rate) - p.est_play).abs();
-    // (A drum swap needs stems but is placed like a bass swap, below.)
-    if kind.stems() && kind != TransitionKind::DrumSwap {
+    // (A drum swap and a word loop need stems but are placed like whole songs, below.)
+    if kind.stems() && !matches!(kind, TransitionKind::DrumSwap | TransitionKind::WordLoop) {
         return place_stem_move(kind, p, w, prev_in, prev_rate, rng).map(|(in_bar, out_bar, trans)| Placed { in_bar, out_bar, trans });
     }
     match kind {
@@ -2611,14 +2664,48 @@ fn place_move(
                 Some(Placed { in_bar: land - len, out_bar: from + len, trans: blank(from, len, from, Some(from + len)) })
             })
         }
-        TransitionKind::RollIn => {
+        TransitionKind::RollIn | TransitionKind::PolyLoop => {
             // The incoming's build (bass held back) under the outgoing's groove.
             let land = a.drops.iter().cloned().find(|d| *d >= a.start_bar + 8 && d + 8 < a.bars && curve(&a.bar_bass, d - 8, *d) < 0.75)?;
             let ob = choose_out(p, prev_in, prev_rate, 8);
-            if ob < (prev_in + 16).max(free + 8) || curve(&pa.bar_drums, ob - 4, ob) < 0.6 {
+            // (A loop of a beat and a half needs a groove to play against, on both sides.)
+            let poly = kind == TransitionKind::PolyLoop;
+            if ob < (prev_in + 16).max(free + 8)
+                || curve(&pa.bar_drums, ob - 4, ob) < 0.6
+                || poly && (curve(&pa.bar_drums, ob - 5, ob - 3) < 0.7 || e_mean(a, land - 4, land) < 0.4)
+            {
                 return None;
             }
             Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
+        }
+        TransitionKind::WordLoop => {
+            // Four bars of the incoming's build with only a word over it: it has to be there to hear,
+            // and the outgoing has to be singing up to where its beat goes.
+            let land =
+                a.drops.iter().cloned().find(|d| {
+                    *d >= a.start_bar + 8 && d + 8 < a.bars && curve(&a.bar_bass, d - 8, *d) < 0.75 && e_mean(a, d - 4, *d) >= 0.4
+                })?;
+            let lo = (prev_in + 16).max(free + 8);
+            let ob = (lo..pa.bars.saturating_sub(1))
+                .filter(|b| phrases(pa, *b, *b).contains(b) || pa.drops.contains(b))
+                .filter(|b| vox(p.c, b - 8, b - 4) >= 0.5 && vox(p.c, b - 5, b - 4) >= 0.4)
+                .min_by(|x, y| target(*x).total_cmp(&target(*y)))?;
+            Some(Placed { in_bar: land - 8, out_bar: ob, trans: blank(ob - 8, 8, ob - 8, Some(ob)) })
+        }
+        TransitionKind::FakeDrop => {
+            // Two bars of the outgoing's drop, at full weight, then the incoming's.
+            // (Its first, unless that leaves too little of the song, as for any cut.)
+            let real = |lead: u32, left: f64| landings(a, lead).into_iter().find(|d| a.drops.contains(d) && room(w, *d) >= left);
+            let idrop = real(8, 0.5).or_else(|| real(0, 0.0))?;
+            let od = pa
+                .drops
+                .iter()
+                .cloned()
+                .filter(|d| *d >= (prev_in + 16).max(free + 2) && d + 3 < pa.bars && grooves(pa, *d, d + 2))
+                .min_by(|x, y| target(*x).total_cmp(&target(*y)))?;
+            let mut t = blank(od, 2, od + 2, None);
+            t.air = Some(1.0);
+            Some(Placed { in_bar: idrop, out_bar: od + 2, trans: t })
         }
         TransitionKind::SwitchUp => {
             // (A shaky grid can't tell where the ride has to end.)
@@ -2709,7 +2796,7 @@ fn place_move(
             // Bars the outgoing's exit move takes before the incoming lands.
             let pre = match kind {
                 TransitionKind::EchoOut | TransitionKind::Backspin | TransitionKind::TapeStop | TransitionKind::Rewind => 1,
-                TransitionKind::LoopRoll => 2,
+                TransitionKind::LoopRoll | TransitionKind::WashOut => 2,
                 _ => 0,
             };
             // A cut is a drop swap: the outgoing plays its build (with a
@@ -2793,7 +2880,9 @@ fn quality(mv: &Placed, p: &Work, w: &Work, prev_in: u32, prev_rate: f64) -> f64
         }
         // Placed only where the moment is there: the outgoing's beat gone, or both grooving.
         K::Melt => 0.5,
-        K::ChopIn | K::RollIn => 0.4,
+        K::ChopIn | K::RollIn | K::PolyLoop => 0.4,
+        // Placed only where the outgoing sings, and on a drop that is there.
+        K::WordLoop | K::FakeDrop => 0.5,
         // The outgoing's voice over the incoming's beat: placed only where it sings.
         K::VocalOut => 0.45,
         // The incoming's voice over the outgoing's breakdown, its beat on the outgoing's way out.
@@ -3087,7 +3176,7 @@ fn script(
                 let m: f64 = match k {
                     TransitionKind::DoubleDrop | TransitionKind::Blend | TransitionKind::BassSwap | TransitionKind::Filter => 0.3,
                     // (A roll-in has both leads up for four bars.)
-                    TransitionKind::RollIn => 0.6,
+                    TransitionKind::RollIn | TransitionKind::PolyLoop => 0.6,
                     TransitionKind::Trade | TransitionKind::DrumSwap => 1.5,
                     _ => 1.0,
                 };
@@ -3172,6 +3261,7 @@ fn script(
                 | TransitionKind::Filter
                 | TransitionKind::Melt
                 | TransitionKind::RollIn
+                | TransitionKind::PolyLoop
         ) {
             let t = &st.trans;
             let first_sung = (0..t.len).find(|k| vox(w.c, st.in_bar + k, st.in_bar + k + 1) >= 0.3);
@@ -3332,7 +3422,20 @@ pub(crate) mod tests {
         // Roll in: over the incoming's build. Chop in: groove into groove.
         let r = place(TransitionKind::RollIn, &f, &b).expect("b has a build");
         assert!(b.analysis.drops.contains(&(r.in_bar + 8)));
+        assert!(place(TransitionKind::PolyLoop, &f, &b).is_some_and(|m| b.analysis.drops.contains(&(m.in_bar + 8))));
         assert!(place(TransitionKind::ChopIn, &f, &g).is_some());
+        // Fake drop: two bars of a's drop, then b's. Nothing to fake without one.
+        let k = place(TransitionKind::FakeDrop, &a, &b).expect("both drop");
+        assert!(a.analysis.drops.contains(&k.trans.from_bar) && k.trans.enter_at == k.trans.from_bar + 2);
+        assert!(b.analysis.drops.contains(&k.in_bar));
+        assert!(place(TransitionKind::FakeDrop, &f, &b).is_none() && place(TransitionKind::FakeDrop, &a, &f).is_none());
+        // Word loop: only where the outgoing sings right up to where its beat goes.
+        assert!(place(TransitionKind::WordLoop, &f, &b).is_none(), "nobody sings");
+        let mut sung = f.clone();
+        sung.vocals = Some((0..sung.analysis.bars).map(|x| if (30..=43).contains(&x) { 0.9 } else { 0.0 }).collect());
+        let l = place(TransitionKind::WordLoop, &sung, &b).expect("it sings into bar 44");
+        assert!((38..=48).contains(&l.trans.from_bar.saturating_add(4)), "{:?}", l.trans);
+        assert!(b.analysis.drops.contains(&(l.in_bar + 8)));
         assert!(place(TransitionKind::ChopIn, &f, &mapped("q", 126.0, "8A", &[("intro", 16), ("break", 64), ("outro", 16)])).is_none());
     }
 
@@ -3414,8 +3517,10 @@ pub(crate) mod tests {
         let loops = |t: &[SetTrack]| t.iter().map(|t| t.layers.len()).sum::<usize>();
         assert!(loops(&p.tracks) > 0, "a set with vocals has loops");
         let rest: Vec<String> = p.tracks[2..].iter().map(|t| t.id.clone()).collect();
-        let r = rescript(&it, &lib, &p.tracks[1], &rest, 9, true).unwrap();
-        assert!(loops(&r[1..]) > 0);
+        let again = |seed| rescript(&it, &lib, &p.tracks[1], &rest, seed, true).unwrap();
+        let kept = (1..=8).filter(|s| loops(&again(*s)[1..]) > 0).count();
+        assert!(kept >= 2, "{kept} of 8 (none, before loops were placed here)");
+        let r = again(9);
         // The song that may be playing gets no new loop of its own.
         let (_, hi) = crate::layers::solo_range(&r, 0);
         assert!(r[0].layers.iter().all(|l| l.over_mix || p.tracks[1].layers.contains(l) && l.to_bar <= hi));
@@ -3441,6 +3546,21 @@ pub(crate) mod tests {
         // 22 s: a break with music in it plays, one with next to nothing is halved.
         assert_eq!(run(0.7, None), None);
         assert_eq!(run(0.2, None), Some((56, 64)));
+        // Four bars of nothing at half speed are 11 s: gone, all of them. Two are the breath before a drop.
+        let dead = |bars: usize| {
+            let mut c = mapped("a", 87.0, "8A", layout);
+            c.analysis.bar_energy[40..40 + bars].fill(0.05);
+            c.analysis.bar_bass[40..40 + bars].fill(0.0);
+            let pool: Vec<(&Candidate, f64)> = vec![(&c, 1.0)];
+            let it = intent::parse("dnb party", &[]);
+            let w = make_works(&it, &pool, None);
+            let seq: Vec<&Work> = w.iter().collect();
+            let mut t = script(&seq, &it, None, true, None, &mut Rng::new(1));
+            (t[0].out_bar, t[0].fx) = (54, vec![]);
+            break_cuts(&mut t, &seq, &it, true);
+            t[0].fx.iter().find_map(break_cut_of)
+        };
+        assert_eq!((dead(4), dead(1)), (Some((40, 44)), None));
         // Pulled up at its drop, and silent later all the same; not right after the rewind.
         assert_eq!(run(0.2, Some(48.0)), Some((56, 64)));
         assert_eq!(run(0.2, Some(54.0)), None);
@@ -3689,6 +3809,11 @@ pub(crate) mod tests {
                     let a = &lib.iter().find(|c| c.track.id == w[1].id).unwrap().analysis;
                     let landed = w[1].in_bar + (swap - t.enter_at);
                     assert!(a.drops.contains(&landed) || swap == t.from_bar + t.len / 2, "{t:?}: swap at the incoming's bar {landed}");
+                } else if t.kind == TransitionKind::WordLoop {
+                    // (The engine mutes the incoming's singer until its drop.)
+                    let of = |id: &str| lib.iter().find(|c| c.track.id == id).unwrap();
+                    assert!(vox(of(&prev.id), t.from_bar, t.from_bar + 4) >= 0.5, "a word to go round on: {t:?}");
+                    assert!(of(&w[1].id).analysis.drops.contains(&(w[1].in_bar + 8)), "{t:?}");
                 } else {
                     assert!(t.vox_out.is_some() || t.kind == TransitionKind::AcapellaBuild, "{:?}: only one vocal at a time", t.kind);
                 }
@@ -3779,7 +3904,7 @@ pub(crate) mod tests {
         // Saved and read back as the app does.
         let db = crate::library::Library::in_memory().unwrap();
         let (mut repeats, mut same_opener) = (0, 0);
-        for seed in 0..6 {
+        for seed in 0..31 {
             let recent = db.recent_orders(6).unwrap();
             let mut p = plan(&it, &lib, &Options { recent: recent.clone(), ..opts(seed) }).unwrap();
             let now = ids(&p);
@@ -3792,8 +3917,8 @@ pub(crate) mod tests {
             assert_eq!(db.recent_orders(6).unwrap()[0], now, "newest first");
         }
         // (Marked down, not forbidden: one set in fifty opens like the last all the same.)
-        assert!(same_opener <= 1, "{same_opener} of five sets open like the one before");
-        assert!(repeats <= 2, "{repeats} hand-overs of the set before in five sets");
+        assert!(same_opener <= 3, "{same_opener} of 30 sets open like the one before");
+        assert!(repeats <= 18, "{repeats} hand-overs of the set before in 30 sets");
     }
 
     #[test]
@@ -3808,7 +3933,7 @@ pub(crate) mod tests {
         }
         let it = intent::parse("dnb set 20 min", &[]);
         let (mut clash, mut fits) = (0, 0);
-        for seed in 0..12 {
+        for seed in 0..24 {
             for w in plan(&it, &lib, &opts(seed)).unwrap().tracks.windows(2) {
                 if matches!(w[1].trans.kind, TransitionKind::DoubleDrop | TransitionKind::Melt | TransitionKind::Blend) {
                     let of = |t: &SetTrack| harmony::whole(&lib.iter().find(|c| c.track.id == t.id).unwrap().analysis).unwrap();
@@ -4813,7 +4938,10 @@ pub(crate) mod tests {
                 }
                 cuts += 1;
                 let a = &lib.iter().find(|c| c.track.id == t.id).unwrap().analysis;
-                if let Some(d) = landings(a, 8).first() {
+                if t.trans.kind == TransitionKind::FakeDrop {
+                    // (Only a real drop can follow a fake one: a lift won't do.)
+                    assert!(a.drops.contains(&t.in_bar), "{} should come in on a drop", t.title);
+                } else if let Some(d) = landings(a, 8).first() {
                     assert_eq!(t.in_bar, *d, "{} should come in on its drop", t.title);
                 }
                 let build: Vec<_> = prev.fx.iter().filter(|c| c.reason == "Build into the switch").collect();

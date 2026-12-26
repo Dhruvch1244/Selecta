@@ -110,3 +110,15 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   if (style === "call" || style === "bounce") ringOn(out, sampleRate, hits, unit, echoStep(beat));
   return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: round ? `whole bars, ${phase(beat).toFixed(2)} beats in` : useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
 }
+
+export interface WordIn {
+  sampleRate: number;
+  /** The singer alone, one channel; looked for between `from` and `to` (seconds into it). */
+  voice: Float32Array;
+  from: number;
+  to: number;
+  beat: number;
+}
+
+/** Where the clearest word starts (seconds), or null where nobody clearly sings. */
+export const loopWord = ({ sampleRate, voice, from, to, beat }: WordIn): number | null => findHook(voice, sampleRate, from, to, beat)?.[0]?.at ?? null;

@@ -11,11 +11,11 @@ import { type Deck, type DeckId, EQ_KILL_DB, type LayerDeckId, type LoadedTrack 
 import type { Engine } from "./engine";
 import { barOfPos, beatAtBar, gridOf, matchRate, posOfBar } from "./grid";
 import { inRamp, rateAtBar } from "./ramp";
-import { fire, type FxContext } from "./fx";
+import { fire, type FxContext, setLoopWord } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
 import { setWaveform, waveformAsync } from "./waveform";
-import { chopsOf, readChannels, writeChannels } from "./offload";
+import { chopsOf, readChannels, wordOf, writeChannels } from "./offload";
 import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
 import { echoStep, type ChopStyle, renderChops } from "./chops";
@@ -361,6 +361,23 @@ export class Conductor {
     const tracks = this.plan?.tracks ?? [];
     const out = shared(tracks[tracks.indexOf(t) + 1]);
     if (out !== null) await weighAhead(track, out);
+    const leaves = tracks[tracks.indexOf(t) + 1]?.trans;
+    if (leaves?.kind === "word_loop") await this.findWord(track, leaves.fromBar + leaves.len - 4);
+  }
+
+  /** The word a word loop at `bar` goes round on: the clearest of the eight bars before it. */
+  private async findWord(track: LoadedTrack, bar: number): Promise<void> {
+    const [g, b] = [gridOf(track.analysis), track.buffer];
+    if (b.numberOfChannels < 4) return;
+    const at = posOfBar(g, bar);
+    const from = Math.max(0, posOfBar(g, bar - 8) - 0.5);
+    const beat = beatAtBar(g, bar - 1);
+    const n = Math.min(b.length, Math.ceil((at + beat) * b.sampleRate)) - Math.floor(from * b.sampleRate);
+    const v = new Float32Array(Math.max(0, n));
+    b.copyFromChannel(v, 2, Math.floor(from * b.sampleRate));
+    const word = await wordOf({ sampleRate: b.sampleRate, voice: v, from: 0.5, to: at - from, beat });
+    console.info(`word loop at bar ${bar}: ${word === null ? "no clear word" : `the word at ${(from + word).toFixed(2)} s`}`);
+    if (word !== null) setLoopWord(b, at, from + word);
   }
 
   /**
@@ -806,12 +823,13 @@ export class Conductor {
     const next = plan.tracks[index]!;
     const inn = out === this.engine.decks.A ? this.engine.decks.B : this.engine.decks.A;
     let trans = next.trans;
-    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in", "vocal_out", "drum_swap"].includes(trans.kind);
+    const beatmatched = ["blend", "bassswap", "double_drop", "filter", "acapella_build", "bootleg", "mashup", "trade", "chop_in", "melt", "roll_in", "poly_loop", "word_loop", "vocal_out", "drum_swap"].includes(trans.kind);
     // A stem move needs stems on both decks (a stem can fail to load, or the
     // plan predates a re-scan): degrade to the plain move with the same timing.
     if (["acapella_build", "bootleg", "mashup"].includes(trans.kind) && (track.buffer.numberOfChannels < 4 || !out.hasStems)) {
       trans = { ...trans, kind: trans.kind === "mashup" ? "double_drop" : "bassswap" };
     }
+    if (trans.kind === "word_loop" && !out.hasStems) trans = { ...trans, kind: "roll_in" };
     // A drum swap needs a drum stem on both (tracks separated before drums
     // were kept get theirs in the background): the same timing as a bass swap.
     if (trans.kind === "drum_swap" && (track.buffer.numberOfChannels < 6 || !out.hasDrums)) {
