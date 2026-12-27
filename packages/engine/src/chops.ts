@@ -37,13 +37,13 @@ export interface Hit {
   whole?: boolean;
 }
 
-export type ChopStyle = "sung" | "bars" | "drums" | "call" | "bounce" | "build";
+export type ChopStyle = "sung" | "bars" | "drums" | "call" | "bounce";
 
 const HOP = 0.005;
 const BANDS = [300, 800, 2000, 5000];
 
 /** Band envelopes of the vocal at 200 fps (enough to compare words without an FFT), and the overall level in dB. */
-function envelopes(v: Float32Array, sr: number): { bands: Float32Array[]; db: Float32Array } {
+export function envelopes(v: Float32Array, sr: number): { bands: Float32Array[]; db: Float32Array } {
   const hop = Math.max(1, Math.round(HOP * sr));
   const n = Math.floor(v.length / hop);
   const bands = BANDS.map(() => new Float32Array(n));
@@ -353,40 +353,19 @@ function phrase(style: "call" | "bounce", r: Rng, words: [number, number, number
   return [...form].map((c): Hit[] => (c === "A" ? motif(w0, w1) : c === "B" ? motif(w0, w2) : c === "F" ? fill(w0, w1) : REST(w0, w1)));
 }
 
-/** Into a drop: 1 beat, 1/2, 1/4, then 1/8, with the last half beat empty so the drop hits out of silence. */
-function tighten(r: Rng, w0: number, w1: number): Hit[][] {
-  return [
-    r.chance(0.5) ? run(0, 4, 1, w0) : [h(0, 1, w0), h(1, 1, w1), h(2, 1, w0), h(3, 1, w1)],
-    r.chance(0.6) ? run(0, 8, 0.5, w0) : [...run(0, 6, 0.5, w0), ...run(3, 2, 0.5, w1)],
-    [...run(0, 4, 0.5, w0), ...run(2, 8, 0.25, w0)],
-    [...run(0, 8, 0.25, w0), ...run(2, 6, 0.25, w0)],
-  ];
-}
-
 /**
  * The chop rhythm for `bars` bars. `seed` makes it this layer's own: its
  * rhythm, its phrase shape and which words answer the hook come from it.
  */
-export function pattern(style: "call" | "bounce" | "build", bars: number, seed = 0): Hit[] {
+export function pattern(style: "call" | "bounce", bars: number, seed = 0): Hit[] {
   const r = rng(seed);
   const others = [1, 2, 3].sort(() => r.next() - 0.5);
   const words: [number, number, number] = [0, others[0]!, others[1]!];
   const at = (b: number, hits: Hit[]) => hits.map((x) => accent({ ...x, at: x.at + 4 * b }));
-  if (style !== "build") {
-    // A longer layer gets a new 8 bars, not the same ones again.
-    const out: Hit[][] = [];
-    while (out.length < bars) out.push(...phrase(style, r, words));
-    return out.slice(0, bars).flatMap((hits, b) => at(b, hits));
-  }
-  const steps = tighten(r, words[0], words[1]);
-  const tail = Math.min(bars, steps.length);
-  const lead = bars - tail;
-  const room = phrase("call", r, words);
-  return Array.from({ length: bars }, (_, b) => {
-    if (b >= lead) return at(b, steps[steps.length - tail + b - lead]!);
-    // Before it tightens: sparse call bars, the line now and then.
-    return at(b, b % 4 === 0 ? [h(0, 4, words[0])] : room[b % 8]!.filter((x) => x.len <= 1));
-  }).flat();
+  // A longer layer gets a new 8 bars, not the same ones again.
+  const out: Hit[][] = [];
+  while (out.length < bars) out.push(...phrase(style, r, words));
+  return out.slice(0, bars).flatMap((hits, b) => at(b, hits));
 }
 
 /** Render a chop rhythm from every channel of `src`; `beat` is one beat of the rhythm in source seconds. */
@@ -748,25 +727,3 @@ export function barPattern(bars: number, seed: number, line: LoopLine, fast = fa
 /** A voice as it was sung: `loop` beats of it, and again if there is time left. */
 export const sungPattern = (bars: number, loop: number): Hit[] =>
   Array.from({ length: Math.ceil((4 * bars) / loop) }, (_, k) => ({ at: k * loop, len: Math.min(loop, 4 * bars - k * loop), src: 0, whole: true }));
-
-/** Into a drop with the line: said and answered, then its opening tighter and tighter, the last half beat empty. */
-export function lineBuild(bars: number, seed: number, P: number, phase = 0, words: readonly number[] = [], loops: (bars: number) => Hit[] | null = () => null): Hit[] {
-  const q = phase % 1;
-  // Whole words while there is time for them; the last bars are a roll.
-  const every = (gap: number, n: number) => Array.from({ length: n }, (_, k) => cut(q + k * gap, gap >= 1 ? Math.min(gap, opening(P, words, gap)) : gap));
-  const steps: Hit[][] = [every(2, 2), every(1, 4), every(0.5, 8), [...every(0.5, 4), ...every(0.25, 14).slice(8)]];
-  // Whole bars go round first and only the last two tighten; without a loop
-  // to play, all four steps do.
-  const whole = bars > 2 ? loops(bars - 2) : null;
-  const tail = whole ? 2 : Math.min(bars, steps.length);
-  const lead = bars - tail;
-  const out = whole ? [...whole] : lead ? linePattern("call", lead, seed, P, phase, false, words) : [];
-  for (let b = 0; b < tail; b++) {
-    for (const x of steps[steps.length - tail + b]!) {
-      const at = x.at + 4 * (lead + b);
-      const len = Math.min(x.len, P);
-      if (at + len <= bars * 4 - 0.5 + 1e-9) out.push({ ...x, at, len });
-    }
-  }
-  return oneVoice(out);
-}

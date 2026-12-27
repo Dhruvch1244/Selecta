@@ -199,18 +199,31 @@ describe("scheduleTransition", () => {
     expect(s.startIn).toBeCloseTo(barTime(64), 9);
   });
 
-  it("acapella build and bootleg: vocal only until the swap, then the incoming beat drops and the outgoing is cut", () => {
+  it("acapella build and bootleg: the beat gives way to the singer, who is alone for the last bar, then the drop", () => {
     for (const kind of ["acapella_build", "bootleg"] as const) {
-      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 16, enterAt: 48, swapAt: 64, voxOut: 48 }), barTime, barSec);
-      const at = (side: string, target: string, t: number) => s.moves.filter((m) => m.side === side && m.target === target && Math.abs(m.at - t) < 1e-9);
-      expect(at("in", "inst", barTime(48))[0]!.value).toBe(0);
-      expect(at("in", "inst", barTime(64))[0]!.value).toBe(1);
+      const pick = 0.2;
+      const s = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56, voxOut: 48 }), barTime, barSec, { bed: "thin", pick, alone: 4 });
+      const all = (side: string, target: string) => s.moves.filter((m) => m.side === side && m.target === target);
+      // The first word is ahead of the bar, and there at once.
+      expect(s.startIn).toBeCloseTo(barTime(48) - pick, 9);
       expect(last(s.moves, "in", "vox").value).toBe(1);
-      // The outgoing's own vocal is gone by the time the acapella starts.
-      expect(last(s.moves, "out", "vox")).toMatchObject({ value: 0, until: barTime(48) });
-      expect(last(s.moves, "out", "fader")).toMatchObject({ value: 0, until: barTime(64) });
-      expect(s.handoverAt).toBeCloseTo(barTime(64), 9);
-      expect(s.echo!.until).toBeCloseTo(barTime(64), 9);
+      expect(last(s.moves, "in", "vox").until! - s.startIn).toBeLessThan(0.02);
+      expect(all("in", "inst").map((m) => m.value)).toEqual([0, 1]);
+      expect(all("in", "inst")[1]!.at).toBeCloseTo(barTime(56), 9);
+      // One singer: the outgoing's is gone by then.
+      expect(last(s.moves, "out", "vox").value).toBe(0);
+      expect(last(s.moves, "out", "vox").until!).toBeCloseTo(s.startIn, 9);
+      // Bass, then music, then drums.
+      expect(last(s.moves, "out", "low")).toMatchObject({ value: KILL_DB, until: barTime(52) });
+      expect(last(s.moves, "out", "music")).toMatchObject({ value: 0, until: barTime(55) });
+      expect(last(s.moves, "out", "fader").value).toBe(0);
+      expect(last(s.moves, "out", "fader").until!).toBeCloseTo(barTime(55), 9);
+      expect(s.handoverAt).toBeCloseTo(barTime(56), 9);
+      // A singer who is quiet there isn't left alone: the drums play to the last beat.
+      const kept = scheduleTransition(tr({ kind, fromBar: 48, len: 8, enterAt: 48, swapAt: 56 }), barTime, barSec, { bed: "kick", alone: 1 });
+      expect(last(kept.moves, "out", "fader").until!).toBeCloseTo(barTime(56) - barSec / 4, 9);
+      // Drums that are all kick keep it.
+      expect(kept.moves.some((m) => m.side === "out" && m.target === "low")).toBe(false);
     }
   });
 

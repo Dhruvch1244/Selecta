@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { barPattern, drumPattern, echoStep, findHook, findPhrase, lineBuild, linePattern, longestHole, pattern, renderChops, ringOn, type Slice, sungPattern } from "./chops";
+import { barPattern, drumPattern, echoStep, findHook, findPhrase, linePattern, longestHole, pattern, renderChops, ringOn, type Slice, sungPattern } from "./chops";
 
 const SR = 22050;
 const BEAT = 0.5;
@@ -36,7 +36,7 @@ describe("vocal chops", () => {
 
   it("every rhythm stays in its bars, never overlaps, and leaves room", () => {
     for (let seed = 0; seed < 300; seed++) {
-      for (const [style, bars] of [["call", 8], ["bounce", 8], ["call", 16], ["build", 8], ["build", 16], ["build", 32]] as const) {
+      for (const [style, bars] of [["call", 8], ["bounce", 8], ["call", 16]] as const) {
         const hits = pattern(style, bars, seed);
         let end = 0;
         for (const h of hits) {
@@ -44,7 +44,7 @@ describe("vocal chops", () => {
           end = h.at + h.len;
         }
         expect(end).toBeLessThanOrEqual(bars * 4 + 1e-9);
-        if (style !== "build") expect(hits.reduce((s, h) => s + h.len, 0)).toBeLessThan(bars * 4 * 0.75);
+        expect(hits.reduce((s, h) => s + h.len, 0)).toBeLessThan(bars * 4 * 0.75);
       }
     }
   });
@@ -64,16 +64,6 @@ describe("vocal chops", () => {
       const bars = Array.from({ length: 8 }, (_, b) => bar(b));
       expect(new Set(bars).size, `seed ${seed}`).toBeLessThanOrEqual(3);
       expect(bars.slice(4, 7)).toEqual(bars.slice(0, 3));
-    }
-  });
-
-  it("a build tightens into silence right before the drop", () => {
-    for (let seed = 0; seed < 20; seed++) {
-    const hits = pattern("build", 16, seed);
-    const last = hits.at(-1)!;
-    expect(last.len).toBe(0.25);
-    expect(last.at + last.len).toBeCloseTo(16 * 4 - 0.5);
-    expect(hits.filter((h) => h.at >= 48 && h.at < 52).every((h) => h.len === 1)).toBe(true);
     }
   });
 
@@ -167,9 +157,6 @@ describe("vocal chops", () => {
           if (P === 2 && style === "bounce") seen.add(JSON.stringify(hits));
         }
       }
-      const b = lineBuild(16, seed, 2);
-      const last = b.at(-1)!;
-      expect(last.at + last.len).toBeCloseTo(16 * 4 - 0.5);
     }
     expect(seen.size).toBeGreaterThan(5);
   });
@@ -224,8 +211,6 @@ describe("vocal chops", () => {
           expect(said.length).toBeGreaterThan(0);
           for (const x of said.filter((y) => P > 2 && y.len === P)) expect(x.at % 4).toBeCloseTo(phase, 6);
         }
-        const b = lineBuild(8, seed, P, phase);
-        expect(b.at(-1)!.at + b.at(-1)!.len).toBeLessThanOrEqual(32 - 0.5 + 1e-9);
       }
     }
   });
@@ -305,13 +290,6 @@ describe("whole bars", () => {
     // At 175 BPM a one-bar loop is over in 1.4 s: two bars at least.
     const fast = barPattern(8, 1, line, true)!;
     expect(fast[1]!.at - fast[0]!.at).toBeGreaterThan(7.9);
-  });
-
-  it("builds loop whole bars and tighten in the last two", () => {
-    const b = lineBuild(8, 3, 3, 0.5, [1.1, 2], (n) => barPattern(n, 3, line));
-    expect(b.filter((x) => x.at < 23 && x.len < 1)).toHaveLength(0);
-    expect(b.filter((x) => x.at >= 24).length).toBeGreaterThan(8);
-    expect(Math.max(...b.map((x) => x.at + x.len))).toBeLessThanOrEqual(31.5 + 1e-6);
   });
 
   it("a voice as sung plays through once, a short one twice", () => {

@@ -3,7 +3,7 @@
 // through `offload.ts`) so that preparing the next track never stalls the
 // decks' animation, and are unit-tested here without one.
 
-import { barPattern, type ChopStyle, drumPattern, echoStep, findHook, findPhrase, type Hit, lineBuild, linePattern, longestHole, pattern, renderChops, ringOn, sungPattern } from "./chops";
+import { barPattern, type ChopStyle, drumPattern, echoStep, findHook, findPhrase, type Hit, linePattern, longestHole, pattern, renderChops, ringOn, sungPattern } from "./chops";
 import { dryVoice } from "./dry";
 import { measureLoudness } from "./loudness";
 import { buildStemChannels } from "./stems";
@@ -81,11 +81,6 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const useLine = line !== null;
   if (!hook && !useLine) return null;
   const slices = useLine ? [line, ...(hook ?? [])] : hook!;
-  // Fast tempos are phrased half-time (DnB vocals ride two beats as one):
-  // word chops and builds count in double beats there. At 175 BPM a 1/2-beat
-  // chop is 171 ms and a 1/8 is 43 ms: blips nobody can make out.
-  const half = beat < 0.4 && bars % 2 === 0;
-  const [cb, cbars] = half ? [2 * beat, bars / 2] : [beat, bars];
   let hits: Hit[];
   let unit = beat;
   // Where in its bar the line was sung (`from` is a downbeat), in beats of `u`.
@@ -101,12 +96,13 @@ export function chopHook({ sampleRate, channels, from, to, beat, style, bars, se
   const round = tried && longestHole(renderChops(src, slices, tried, beat, bars)[2]!, sampleRate) <= 3 * beat ? tried : null;
   if (round) hits = round;
   else if (style === "drums" || style === "bars") hits = useLine ? drumPattern(bars, seed, line.beats, phase(beat), beat < 0.4, line.words, line.on) : drumPattern(bars, seed, 3.5, (((hook![0]!.at + 0.008 - from) / beat) % 4 + 4) % 4, beat < 0.4);
-  else if (useLine && style !== "build") hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4, line.words);
-  else if (useLine) [hits, unit] = [lineBuild(cbars, seed, line.beats * (beat / cb), phase(cb), line.words.map((w) => w * (beat / cb)), (n) => loops(n, cb)), cb];
-  else [hits, unit] = [pattern(style, cbars, seed), cb];
-  const out = renderChops(src, slices, hits, unit, unit === beat ? bars : cbars);
-  // Between the words, and on to the next one, they echo on the beat. (Not in
-  // a build: its last half beat is empty for the drop.)
+  else if (useLine) hits = linePattern(style, bars, seed, line.beats, phase(beat), beat < 0.4, line.words);
+  // Fast tempos are phrased half-time (DnB vocals ride two beats as one): at
+  // 175 BPM a 1/2-beat chop is 171 ms, a blip nobody can make out.
+  else if (beat < 0.4 && bars % 2 === 0) [hits, unit] = [pattern(style, bars / 2, seed), 2 * beat];
+  else hits = pattern(style, bars, seed);
+  const out = renderChops(src, slices, hits, unit, (bars * beat) / unit);
+  // Between the words, and on to the next one, they echo on the beat.
   if (style === "call" || style === "bounce") ringOn(out, sampleRate, hits, unit, echoStep(beat));
   return { channels: out, ...measureLoudness(source(out.slice(2, 4), sampleRate)), kind: round ? `whole bars, ${phase(beat).toFixed(2)} beats in` : useLine ? `line of ${line.beats} beats, ${phase(beat).toFixed(2)} into its bar` : "chops" };
 }
