@@ -441,6 +441,12 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **An acapella needs a bed that plays:** the outgoing's own voice is muted under
   it, so a two-bar stop there left chopped words over nothing (22-34 dB down; 31 of
   80 such moves). `bare` counts those bars; the move shifts to full ones or loses.
+- **An acapella build is sung, not chopped** (`acapella.ts`): it played stutters made of a hook, under a riser, a sweep and a full
+  beat ("sucks"). 707 of 854 songs sing their own way into a drop: `lead_voice` takes that line first, and the hook sung through
+  only without one. The voice starts on its first word (often ahead of the bar) at full level; the song under it loses its bass,
+  then its music, and the last bar is the voice alone. No riser or sweep on top.
+- **Thin a song out only as far as its drums carry it** (`bedOf`): hardstyle's kick is all bass and a break has no kit, so with
+  the bass cut and the music faded, one breath of the singer was a hole at -42 dB. Judge two beats at a time.
 - **Rolls stop at two bars:** a roll replays the bar it started on, and a
   4-bar roll (a bar, then half of it twice...) sounded like the deck had
   paused. `roll_build:4` in saved plans plays on and rolls its last two bars.

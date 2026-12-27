@@ -2197,6 +2197,34 @@ pub(crate) fn vocal_hook(c: &Candidate) -> Option<(u32, u32)> {
     None
 }
 
+/// Whether the singer leads into bar `land` for `lead` bars: there throughout, and to the end.
+fn sung_into(c: &Candidate, land: u32, lead: u32) -> bool {
+    let lo = land - lead;
+    vox(c, lo, land) >= 0.5 && (lo..land).step_by(2).all(|b| vox(c, b, b + 2) >= 0.35) && vox(c, land - 1, land) >= 0.4
+}
+
+/// A hook's first bar and length, where one is looped.
+type Hook = Option<(u32, u32)>;
+
+/// An acapella build's voice: (landing, bars, hook to play instead). The song's own
+/// way into its drop comes first: four in five sing one, and it was written for this.
+/// Only without it does the hook from elsewhere in the song lead in.
+fn lead_voice(c: &Candidate, leads: &[u32]) -> Option<(u32, u32, Hook)> {
+    let a = &c.analysis;
+    let to = |lead: u32| {
+        let mut v = landings(a, lead);
+        // (A drop, before a part that is only louder.)
+        v.sort_by_key(|b| (fades_away(a, *b), !a.drops.contains(b)));
+        v
+    };
+    let own = leads.iter().find_map(|n| to(*n).into_iter().find(|l| sung_into(c, *l, *n)).map(|l| (l, *n, None)));
+    own.or_else(|| {
+        let hook = vocal_hook(c)?;
+        let lead = *leads.iter().find(|n| **n >= hook.1)?;
+        Some((*to(lead).first()?, lead, Some(hook)))
+    })
+}
+
 /// Bars of [lo, hi) where the song has no bass and little else: with its voice
 /// muted for another singer, next to nothing is left of it. (Checked on stems:
 /// finds 4 in 5 bars that fall 12 dB without the voice.)
@@ -2280,23 +2308,16 @@ fn place_stem_move(
         vox_in_from: None,
         air: None,
     };
-    // Acapella builds and bootlegs loop the incoming's hook when it has a
-    // clear one (one vocal, in sync, repeating), rather than whatever happens
-    // to be sung in the bars before its drop.
-    let hooked = |mut tr: Transition| {
-        if let Some((from, len)) = vocal_hook(w.c) {
-            if tr.len >= len {
-                tr.loop_from = Some(from);
-                tr.loop_bars = Some(len);
-            }
-        }
+    let sung = |mut tr: Transition, hook: Hook| {
+        (tr.loop_from, tr.loop_bars) = hook.unzip();
         tr
     };
+    // About a quarter of a minute of voice: 8 bars, or 16 where they fly by.
+    let leads: &[u32] = if 4.0 * a.beat < 1.5 { &[16, 8] } else { &[8] };
     match kind {
         TransitionKind::AcapellaBuild => {
-            for lead in [16u32, 8] {
-                // A sung phrase of the incoming that ends exactly on one of its landings.
-                let Some(land) = landings(a, lead).into_iter().find(|l| vox(w.c, l - lead, *l) >= 0.35) else { continue };
+            for n in leads {
+                let Some((land, lead, hook)) = lead_voice(w.c, &[*n]) else { continue };
                 let mut ob = choose_out(p, prev_in, prev_rate, lead);
                 if ob < prev_in + 8 + lead {
                     continue;
@@ -2311,16 +2332,12 @@ fn place_stem_move(
                 }
                 let from = ob - lead;
                 let mute = (vox(p.c, from, ob) > 0.12).then_some(from);
-                return Some((land - lead, ob, hooked(t(from, lead, from, ob, mute))));
+                return Some((land - lead, ob, sung(t(from, lead, from, ob, mute), hook)));
             }
             None
         }
         TransitionKind::Bootleg => {
-            let lead = if rng.next_f64() < 0.35 { 32 } else { 16 };
-            // With a loopable hook the vocal comes from the hook, so any landing
-            // will do; without one, the bars before the landing must be sung.
-            let hook = vocal_hook(w.c).is_some();
-            let land = landings(a, lead).into_iter().find(|l| hook || vox(w.c, l - lead, *l) >= 0.4)?;
+            let (land, lead, hook) = lead_voice(w.c, &[16, 8])?;
             // The bed: a drop, or (hip hop rarely has EDM drops) any energetic
             // section or phrase of the outgoing.
             let od = beds(pa).into_iter().filter(|d| *d >= prev_in + 8 && d + lead + 1 < pa.bars).min_by(|x, y| {
@@ -2328,7 +2345,7 @@ fn place_stem_move(
                 let (x, y) = (key(x), key(y));
                 x.0.cmp(&y.0).then(x.1.total_cmp(&y.1))
             })?;
-            Some((land - lead, od + lead, hooked(t(od, lead, od, od + lead, Some(od)))))
+            Some((land - lead, od + lead, sung(t(od, lead, od, od + lead, Some(od)), hook)))
         }
         TransitionKind::VocalOut => {
             // The outgoing still sings on a phrase line, for the whole tail;

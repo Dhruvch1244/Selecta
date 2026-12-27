@@ -4,6 +4,7 @@
 // AudioContext. The conductor applies the events to real AudioParams.
 
 import type { Transition, TransitionKind } from "@selecta/protocol";
+import type { Bed } from "./acapella";
 import { type Floor, SLOT_BARS, SLOTS } from "./answers";
 import { seedOf } from "./rng";
 
@@ -122,6 +123,12 @@ export interface Hands {
   kits?: boolean;
   /** Who holds the floor after a shared drop, two bars at a time (see `answers.ts`). */
   floor?: readonly Floor[];
+  /** How far the outgoing can thin out under an acapella. */
+  bed?: Bed;
+  /** An acapella's first word comes this many seconds ahead of its bar... */
+  pick?: number;
+  /** ...and it is alone for this many beats before the drop. */
+  alone?: number;
 }
 /** In a double drop with one kit the outgoing's top is only its synths: it steps back less. */
 const DD_LEAD_DB = -3;
@@ -141,7 +148,7 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
   // One singer at a time: the outgoing vocal stem ducks out over the half
   // beat before its bar (a no-op on a track without stems).
   if (t.voxOut !== null && t.voxOut !== undefined) {
-    const tv = barTime(t.voxOut);
+    const tv = barTime(t.voxOut) - (hands.pick ?? 0);
     m("out", "vox", tv - beatSec / 2, 1);
     m("out", "vox", tv - beatSec / 2, 0, tv);
   }
@@ -279,28 +286,33 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
     }
     case "acapella_build":
     case "bootleg": {
-      // The incoming plays as an acapella over the outgoing (now an
-      // instrumental bed), and its own beat drops in on the swap downbeat,
-      // where the outgoing is cut with a short echo tail.
+      // The incoming's singer over the outgoing's beat, which gives way to it:
+      // room in the mids, then no bass, then no music (as far as its drums
+      // can carry the room between the words), and for the last bar
+      // nothing but the voice. The incoming's own beat drops in on the one.
       const swap = barTime(t.swapAt ?? t.fromBar + t.len);
-      m("in", "fader", tEnter, 1);
-      m("in", "inst", tEnter, 0);
-      m("in", "vox", tEnter, 0);
-      m("in", "vox", tEnter, 1, tEnter + beatSec);
+      const tIn = tEnter - (hands.pick ?? 0);
+      m("in", "fader", tIn, 1);
+      m("in", "inst", tIn, 0);
+      m("in", "vox", tIn, 0);
+      // (At once: faded in over a beat, the first word was swallowed.)
+      m("in", "vox", tIn, 1, tIn + 0.012);
       m("in", "inst", swap, 1);
-      // The bed makes room for the acapella.
-      m("out", "mid", tEnter, 0);
-      m("out", "mid", tEnter, POCKET_DB, tEnter + beatSec);
-      m("out", "fader", swap - 0.004, 1);
-      m("out", "fader", swap - 0.004, 0, swap);
-      return {
-        kind: t.kind,
-        startIn: tEnter,
-        handoverAt: swap,
-        outEndsAt: swap + 0.05,
-        moves,
-        echo: { at: swap - beatSec, until: swap, delaySec: (t.echoDiv ?? 0.125) * barSec },
-      };
+      m("out", "mid", tIn, 0);
+      m("out", "mid", tIn, POCKET_DB, tIn + beatSec);
+      const thin = swap - Math.min(4 * barSec, (swap - tEnter) / 2);
+      if (hands.bed === "thin") {
+        m("out", "low", thin - beatSec, 0);
+        m("out", "low", thin - beatSec, KILL_DB, thin);
+      }
+      const alone = swap - (hands.alone ?? 1) * beatSec;
+      if (hands.bed === "thin" || hands.bed === "kick") {
+        m("out", "music", thin, 1);
+        m("out", "music", thin, 0, swap - barSec);
+      }
+      m("out", "fader", alone - CUT, 1);
+      m("out", "fader", alone - CUT, 0, alone);
+      return { kind: t.kind, startIn: tIn, handoverAt: swap, outEndsAt: swap + 0.05, moves };
     }
     case "mashup": {
       // Both drops land together: the outgoing keeps its beat and bass (its

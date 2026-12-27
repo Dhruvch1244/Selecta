@@ -15,7 +15,8 @@ import { fire, type FxContext, setLoopWord } from "./fx";
 import { keylockSemitones, shiftPitch } from "./keylock";
 import { scheduleTransition, type TransitionSchedule } from "./schedule";
 import { setWaveform, waveformAsync } from "./waveform";
-import { chopsOf, readChannels, wordOf, writeChannels } from "./offload";
+import { type Bed, bedOf } from "./acapella";
+import { buildOf, chopsOf, readChannels, wordOf, writeChannels } from "./offload";
 import { seedOf } from "./rng";
 import { loopBuffer } from "./loop";
 import { echoStep, type ChopStyle, renderChops } from "./chops";
@@ -160,7 +161,7 @@ export class Conductor {
   /** Each track's layer loops, rendered while the track itself is prepared (null = unavailable). */
   private layerAudio = new WeakMap<SetTrack, (LayerAudio | null | undefined)[]>();
   /** Each track's chopped hook for its own stem move, rendered while the track is prepared. */
-  private buildAudio = new WeakMap<SetTrack, { bars: number; buffer: AudioBuffer }>();
+  private buildAudio = new WeakMap<SetTrack, { bars: number; first: number; pick: number; alone: number; buffer: AudioBuffer | null; bed: Bed; swapAt: number } | null>();
   /** Until when each loop deck is taken (a layer is booked a lookahead before it sounds). */
   private layerBusy = new Map<Deck, number>();
   /** Loops the conductor put on C/D: anything else there was loaded by hand, and is left alone. */
@@ -348,7 +349,7 @@ export class Conductor {
     // The display waveform is computed here, in slices, a track ahead: in
     // `Deck.load` it ran at the start of every transition and hitched the decks.
     await waveformAsync(track.buffer).catch(() => {});
-    await this.prepareBuild(t, track).catch((e) => console.warn("no chopped build:", e));
+    await this.prepareBuild(t, track).catch((e) => console.warn("no acapella prepared:", e));
     void this.weighDrops(t, track);
     return track;
   }
@@ -408,17 +409,33 @@ export class Conductor {
     }
   }
 
-  /** An acapella build or bootleg: its hook, chopped tighter and tighter into the drop. */
+  /** The voice of an acapella build or bootleg: where it starts, and its hook where it isn't the song's own way into the drop. */
   private async prepareBuild(t: SetTrack, track: LoadedTrack): Promise<void> {
-    const { loopFrom, loopBars, swapAt, enterAt } = t.trans;
-    if (loopFrom == null || !loopBars || swapAt == null) return;
+    const { kind, loopFrom, loopBars, swapAt, enterAt } = t.trans;
+    const b = track.buffer;
+    if (!["acapella_build", "bootleg"].includes(kind) || swapAt == null || b.numberOfChannels < 4) return;
     const g = gridOf(track.analysis);
     const bars = swapAt - enterAt;
-    const chop = await chopBuffer(this.engine.ctx, track.buffer, posOfBar(g, loopFrom), posOfBar(g, loopFrom + loopBars), beatAtBar(g, loopFrom), "build", bars, seedOf(t.id, loopFrom, swapAt));
-    if (chop) {
-      console.info(`build vocal: ${t.title}: ${chop.kind}`);
-      this.buildAudio.set(t, { bars, buffer: chop.buffer });
+    const loop = loopFrom != null && !!loopBars;
+    const first = loop ? loopFrom : t.inBar;
+    const [from, to, beat] = [posOfBar(g, first), posOfBar(g, first + (loop ? loopBars! : bars)), beatAtBar(g, first)];
+    const s0 = Math.max(0, Math.floor((from - 2 * beat) * b.sampleRate));
+    const s1 = Math.min(b.length, Math.ceil((to + 4 * beat) * b.sampleRate));
+    const at = s0 / b.sampleRate;
+    const got = await buildOf({ sampleRate: b.sampleRate, channels: await readChannels(b, s0, s1), from: from - at, to: to - at, beat, bars, loop });
+    console.info(`acapella: ${t.title}: ${!got ? "nobody clearly sings" : `${loop ? "its hook" : "its own way into the drop"}, ${got.pick.toFixed(2)} s ahead of the bar, alone for ${got.alone} beats`}`);
+    let buffer: AudioBuffer | null = null;
+    if (got?.channels) {
+      buffer = this.engine.ctx.createBuffer(got.channels.length, got.channels[0]!.length, b.sampleRate);
+      await writeChannels(buffer, got.channels);
     }
+    // The song it is sung over, in its last four bars.
+    const i = this.plan?.tracks.indexOf(t) ?? -1;
+    const under = got && (await this.loaded.get(i - 1)?.catch(() => null));
+    const ug = under && gridOf(under.analysis);
+    const bed = under && ug ? await bedOf(under, posOfBar(ug, swapAt - 4), beatAtBar(ug, swapAt - 4), 16) : "full";
+    if (got) console.info(`acapella: the song under it: ${bed}`);
+    this.buildAudio.set(t, got ? { bars, first, pick: got.pick, alone: got.alone, buffer, bed, swapAt } : null);
   }
 
   private prepareLayers(t: SetTrack): void {
@@ -829,6 +846,8 @@ export class Conductor {
     if (["acapella_build", "bootleg", "mashup"].includes(trans.kind) && (track.buffer.numberOfChannels < 4 || !out.hasStems)) {
       trans = { ...trans, kind: trans.kind === "mashup" ? "double_drop" : "bassswap" };
     }
+    // (Nor an acapella without a singer: stem bleed over a beat.)
+    if (["acapella_build", "bootleg"].includes(trans.kind) && this.buildAudio.get(next) === null) trans = { ...trans, kind: "bassswap" };
     if (trans.kind === "word_loop" && !out.hasStems) trans = { ...trans, kind: "roll_in" };
     // A drum swap needs a drum stem on both (tracks separated before drums
     // were kept get theirs in the background): the same timing as a bass swap.
@@ -856,9 +875,17 @@ export class Conductor {
       ? floorPlan(slotWeights(out.track!, trans.swapAt), slotWeights(track, next.inBar + trans.swapAt - trans.enterAt), !over.length)
       : [];
     if (floor.some((f) => f !== "in")) console.info(`double drop floor: ${floor.join(" ")}`);
+    const stemMove = ["acapella_build", "bootleg"].includes(trans.kind);
+    const made = stemMove ? this.buildAudio.get(next) : null;
+    const voice = made?.bars === (trans.swapAt ?? 0) - trans.enterAt && made.first === (trans.loopFrom ?? next.inBar) ? made : null;
+    // (Never before now: the move is scheduled just over a second ahead.)
+    const pick = voice ? Math.max(0, Math.min(voice.pick / rate, out.timeOfBar(trans.enterAt) - this.engine.ctx.currentTime - 0.1)) : 0;
     const sched = scheduleTransition(trans, (b) => out.timeOfBar(b), 4 * out.beatSec(trans.fromBar), {
       kits,
       floor,
+      bed: voice && voice.swapAt === trans.swapAt ? voice.bed : "full",
+      pick,
+      ...(voice ? { alone: voice.alone } : {}),
     });
     inn.load(track);
     inn.resetMix();
@@ -873,7 +900,6 @@ export class Conductor {
       fire(this.fx, sched.exitFx.id, { deck: out, at: sched.exitFx.at, beats: (sched.exitFx.until - sched.exitFx.at) / beat, ...(ratio ? { ratio } : {}) });
     }
     const g = inn.grid!;
-    const stemMove = ["acapella_build", "bootleg"].includes(trans.kind);
     if (stemMove && trans.loopFrom != null && trans.loopBars && trans.swapAt != null) {
       // Hook loop: the incoming's sung hook repeats, phrase-locked to the
       // outgoing, until the swap; then the deck jumps to its drop (slip-mode
@@ -883,19 +909,18 @@ export class Conductor {
       const len = posOfBar(g, trans.loopFrom + trans.loopBars) - a;
       const t0 = sched.startIn;
       const drop = posOfBar(g, next.inBar + (trans.swapAt - trans.enterAt));
-      const chops = this.buildAudio.get(next);
-      const chopped = chops?.bars === trans.swapAt - trans.enterAt ? chops.buffer : null;
+      const sung = voice?.buffer;
       inn.play(t0, a);
       inn.override(
         t0,
         sched.handoverAt,
         (start) => {
-          if (chopped) {
-            const s = inn.source(chopped);
-            s.start(start, 0);
+          if (sung) {
+            const s = inn.source(sung);
+            s.start(start, voice.pick - pick * inn.rate);
             return [s];
           }
-          // No clear hook word: loop the phrase (crossfaded wrap: cut at the bar line it clicked).
+          // The set was changed since: loop the phrase (crossfaded wrap: cut at the bar line it clicked).
           const s = inn.source(loopBuffer(this.engine.ctx, inn.track!.buffer, a, len));
           s.loop = true;
           s.loopStart = 0;
@@ -903,12 +928,14 @@ export class Conductor {
           s.start(start, 0);
           return [s];
         },
-        { after: { pos: drop }, posFn: (t) => a + (((t - t0) * inn.rate) % len) },
+        { after: { pos: drop }, posFn: (t) => a + ((Math.max(0, t - t0 - pick) * inn.rate) % len) },
       );
     } else {
-      inn.play(sched.startIn, posOfBar(g, next.inBar));
+      inn.play(sched.startIn, Math.max(0, posOfBar(g, next.inBar) - pick * rate));
     }
-    if (stemMove || trans.kind === "mashup") this.buildInto(out, sched.handoverAt);
+    // (An acapella is its own build: a riser and a sweep on top of it drowned the words.)
+    if (stemMove) fire(this.fx, "impact:boom", { deck: out, at: sched.handoverAt, beats: 2 });
+    else if (trans.kind === "mashup") this.buildInto(out, sched.handoverAt);
     out.stop(sched.outEndsAt + 0.05);
     this.pending = { out, inn, index, sched, handedOver: false };
     // Start preparing the tracks after this one now, two ahead: decoding,
@@ -921,7 +948,7 @@ export class Conductor {
   }
 
   /**
-   * A proper build into a stem move's swap: a riser over the last bars, the
+   * A proper build into a mashup's drop: a riser over the last bars, the
    * outgoing high-passed away, and an impact on the one. Same layering as the
    * FX director's builds into drops.
    */

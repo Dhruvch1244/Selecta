@@ -3,6 +3,7 @@
 // measuring or even copying it in one go blocked the UI for 200-300 ms, and
 // it happened while the previous track was mixing.
 
+import { type BuildIn, type BuildOut, voiceBuild } from "./acapella";
 import type { Job } from "./audio-worker";
 import { type ChopsIn, type ChopsOut, chopHook, loopWord, type PrepareOut, prepareAudio, type WordIn } from "./heavy";
 
@@ -141,4 +142,15 @@ export async function wordOf(input: WordIn): Promise<number | null> {
     console.warn("finding a word on the main thread:", e);
   }
   return loopWord(input);
+}
+
+/** `voiceBuild` off the main thread. */
+export async function buildOf(input: BuildIn): Promise<BuildOut | null> {
+  try {
+    const p = post<BuildOut | null>({ op: "build", in: input }, []);
+    if (p) return await p;
+  } catch (e) {
+    console.warn("preparing an acapella on the main thread:", e);
+  }
+  return voiceBuild(input);
 }
