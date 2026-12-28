@@ -79,7 +79,7 @@
 
   <section class="moves" id="moves" data-scene="moves">
     <div class="copy wide">
-      <h2>Twenty ways <span class="out">to change song.</span></h2>
+      <h2>Twenty-four ways <span class="out">to change song.</span></h2>
       <p>Selecta picks the move that fits the moment in both songs. Ten of them are wired to this record. Hit one, or use the number keys. Switch up takes it from house at 33 to drum &amp; bass at 45.</p>
       <div class="pads" id="pads"></div>
       <p class="note" id="what" aria-live="polite">&nbsp;</p>
@@ -97,12 +97,12 @@
   <section class="app" id="app" data-scene="app">
     <div class="copy full">
       <h2>The whole booth, <span class="out">on your desk.</span></h2>
-      <figure><div class="tilt"><img src="/app.webp" width="1480" height="920" loading="lazy" alt="Selecta mid-mix: the set along the top, two songs' waveforms meeting at one line, a platter and pads either side of the mixer, and the effects below"></div></figure>
+      <figure><div class="tilt"><img src="/app.webp" width="1480" height="920" loading="lazy" alt="Selecta mid-mix: the set along the top, two songs' waveforms meeting at one line, a platter and pads either side of the mixer, and the effects below"><button type="button" class="watch" id="watch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>Watch the trailer</button></div></figure>
       <dl>
         <div><dt>Shout at the DJ</dt><dd>Drop now, pull up, stay on this one. Or type a new direction and the rest of the set changes.</dd></div>
-        <div><dt>Bring your own brain</dt><dd>With the Claude CLI, Claude picks and orders your songs. Without it, the built-in rules do.</dd></div>
-        <div><dt>Take over any time</dt><dd>Four decks, a mixer, loops, hot cues, stems and 51 effects that land on the beat.</dd></div>
-        <div><dt>Keep the night</dt><dd>Record a set as a WAV with its tracklist, or open the full-screen stage view for the room.</dd></div>
+        <div><dt>Bring your own brain</dt><dd>Claude or a model on your own machine picks and orders the songs. Without one, the built-in rules do.</dd></div>
+        <div><dt>Take over any time</dt><dd>Four decks, a mixer, loops, hot cues, stems and over 60 effects that land on the beat.</dd></div>
+        <div><dt>Keep the night</dt><dd>Record a set with its cover and tracklist, or open the full-screen stage view for the room.</dd></div>
       </dl>
     </div>
   </section>
@@ -118,7 +118,15 @@
         <a data-file="exe" href="https://github.com/Dhruvch1244/Selecta/releases/latest"><b>Windows</b><span>Installer</span></a>
         <a data-file="dmg" href="https://github.com/Dhruvch1244/Selecta/releases/latest"><b>macOS</b><span>Intel and Apple Silicon</span></a>
       </div>
-      <p class="note">Free and open source. The installers aren't signed yet, so Windows and macOS will ask before they open one. Selecta is made and tested on Linux. The Windows and macOS versions are new, so please report what breaks.</p>
+      <div class="steps" id="steps">
+        <h3 id="steps-for">Install it on Linux</h3>
+        <ol id="steps-list" aria-live="polite">
+          <li>Download the AppImage above.</li>
+          <li>Let it run: <code>chmod +x Selecta_*.AppImage</code></li>
+          <li>Open it, choose your music folder and type the set you want.</li>
+        </ol>
+      </div>
+      <p class="note">Free and open source, made and tested on Linux. The Windows and macOS versions are new, so please <a href="https://github.com/Dhruvch1244/Selecta/issues">report what breaks</a>.</p>
       <footer>
         <a href="https://github.com/Dhruvch1244/Selecta">Source on GitHub</a>
         <a href="https://lyricoverlay.dhruvchoudhary.com/">Lyric Overlay</a>

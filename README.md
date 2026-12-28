@@ -1,44 +1,76 @@
 # Selecta
 
-A local, AI-driven DJ. Describe the set you want ("crazy DnB", "friends are
-coming, Bollywood", "Seedhe Maut hip hop") and Selecta builds and performs it
-from your own music library: beatmatched, phrase-aware transitions,
-stem-aware effects with a reason behind every one, keylock, and lyrics synced
-to what is actually playing.
+**An AI DJ for the music you own.** Type the set you want ("crazy DnB", "house
+into hardstyle, getting faster", "friends are coming, Bollywood") and Selecta
+picks the songs from your own library, puts them in order and mixes them live:
+on the beat, on the phrase, with double drops, acapella builds and a reason for
+every effect. Free and open source, for Linux, Windows and macOS.
 
-Native desktop app: **Tauri 2 shell + Rust core + React UI**. Everything runs
-on your machine.
+**[Try it in your browser](https://selecta.dhruvchoudhary.com)** · **[Download](https://github.com/Dhruvch1244/Selecta/releases/latest)** · [What's new in 0.4](docs/releases/v0.4.0.md) · [What's next](docs/ROADMAP.md)
 
-**[selecta.dhruvchoudhary.com](https://selecta.dhruvchoudhary.com)**: scratch the record, try the transitions, download it.
-
-> **Status:** working, pre-1.0. Describe a set and Selecta picks,
-> orders and performs it: beatmatched blends, bass and drum swaps, double and
-> triple drops, trades, tempo switch-ups, pull-ups, echo-outs and loop rolls on
-> phrase boundaries, with an FX director (builds into drops, hits on the one, throws
-> into breakdowns), a live FX pad, and optional AI curation by your Claude CLI
-> or a local model. Vocal and drum stems, keylock, vocal chops, a stage view with
-> synced lyrics, set recording and Spotify playlists are in. What's new:
-> [v0.3.0](docs/releases/v0.3.0.md). What's next: [docs/ROADMAP.md](docs/ROADMAP.md).
-
-While a set plays you can steer it: *drop now*, *pull up*, *stay*, *next*, turn
-the chaos up or down, or type a new direction and the rest is planned again.
+[![Watch the 47-second trailer: Selecta's record splitting into voice, music, bass and drums](docs/img/trailer.webp)](https://selecta.dhruvchoudhary.com/#app)
 
 ![Selecta mid-transition: both songs' waveforms meet at one line, deck A's vocal and deck B's music handing over, with platters, pads, mixer and effects below](docs/img/set-transition.png)
 
-## Run it
+## Install
 
-Prerequisites: Rust (stable), Node 24+, and on Linux the Tauri system libraries
-(`webkit2gtk-4.1`, `gtk3`, `librsvg`).
+Get the file for your computer from the [latest release](https://github.com/Dhruvch1244/Selecta/releases/latest).
 
-```sh
-npm install
-npm run dev        # the desktop app, with hot reload
-npm run build      # installers for this OS (AppImage/deb/rpm, NSIS, dmg)
-./scripts/install-local.sh   # Linux: build this checkout and install/update it in your app menu
-```
+| System | File | Then |
+|---|---|---|
+| Linux, any | `Selecta_*.AppImage` | `chmod +x Selecta_*.AppImage`, then `./Selecta_*.AppImage`. No FUSE on your system? Add `--appimage-extract-and-run` |
+| Debian, Ubuntu | `Selecta_*.deb` | `sudo apt install ./Selecta_*.deb` |
+| Fedora | `Selecta-*.rpm` | `sudo dnf install ./Selecta-*.rpm` |
+| Windows | `Selecta_*-setup.exe` | Run it. It isn't signed yet: press *More info*, then *Run anyway* |
+| macOS | `Selecta_*.dmg` | Drag it to Applications and open it once. macOS refuses: go to *System Settings → Privacy & Security* and press *Open Anyway*. If it says "damaged", run `xattr -cr /Applications/Selecta.app` |
 
-UI work without the Rust build: `npm run dev:ui`, then open
-`http://localhost:1420/?mock` (see `apps/ui/src/dev/mock-backend.ts`).
+Then choose your music folder and type a set. The first start reads every song,
+which takes a while for a big library; you can play meanwhile.
+
+> Pre-1.0. Selecta is made and tested on Linux. The Windows and macOS versions
+> are new and untested: please [report what breaks](https://github.com/Dhruvch1244/Selecta/issues).
+
+## What it does
+
+### Plans a set from one line
+- Reads genres, moods, artists, folders, length, tempo and shape ("starts calm and builds up") from your words.
+- "House into drum and bass" gets a part of the set for each, with a tempo switch between them.
+- Orders the whole set at once: tempo, the notes songs share, how alike they sound, and energy.
+- Works by built-in rules, or lets the Claude CLI or a model on your own machine (Ollama, LM Studio, llama.cpp) choose the songs.
+- Remembers your last sets, so the same prompt gives a new one. Favourites and *never play* are kept.
+- Six DJ styles (Main stage, Warehouse, Sound clash, Open format, Sunrise, Rollers), and Full night, which goes through several.
+
+### Mixes it: 24 ways into the next song
+
+| | |
+|---|---|
+| **Blends** | Blend, Bass swap, Drum swap, Filter fade, Melt |
+| **Drops** | Double drop (and triple drops), Drop trade, Chop in, Roll in, Fake drop, Slam |
+| **Voices** | Acapella build, Bootleg, Mashup, Vocal out, Word loop |
+| **Tempo and tricks** | Switch up, Three over four, Loop roll, Rewind, Backspin, Tape stop, Echo out, Reverb wash |
+
+Each one is placed only where both songs have the moment for it, and scored on what you will hear.
+
+### Plays it like a DJ
+- Splits songs into voice, drums and music (Demucs, on your GPU or CPU), and plays the stem buttons inside songs.
+- Loops sung lines cut between words, and lands real voices on instrumental drops.
+- Over 60 effects: echoes, reverbs, rolls, risers, sweeps, gates, scratches, tape stops, rewinds and more.
+- Keylock, tempo rides, key shifts that make two songs fit, and every song at the same loudness.
+- Skips dead air and cuts breakdowns that go on too long.
+
+### Lets you take over
+- While it plays: *Drop now*, *Pull up*, *Stay*, *Next*, a chaos knob, or type a new direction.
+- Change any song: swap it, take it out, add one, drag it elsewhere, or choose how it comes in. With undo.
+- Four decks with hot cues, loops, beat jumps, stems, tempo faders, a mixer with EQ and filters, and headphone cue.
+- *Keep going* plans more before the set ends.
+
+### Keeps the night
+- Records a set as WAV and MP3 with a cover, chapters and a tracklist.
+- A full-screen stage view with synced lyrics.
+- Album covers from your files, or looked up online if you turn that on.
+
+**Private:** your music is played and analysed on your computer. Lyrics, covers,
+update checks, Spotify and AI helpers are optional.
 
 ## Spotify (optional)
 
@@ -50,6 +82,21 @@ app at [developer.spotify.com](https://developer.spotify.com/dashboard) with
 the Web API and the redirect URI `http://127.0.0.1:8888/callback`, then paste
 its client ID in Settings → Spotify. There is no secret to enter. Spotify ends
 each sign-in after six months.
+
+## Build it yourself
+
+You need Rust (stable), Node 24 or later, and on Linux the Tauri system
+libraries (`webkit2gtk-4.1`, `gtk3`, `librsvg`).
+
+```sh
+npm install
+npm run dev        # the desktop app, with hot reload
+npm run build      # installers for this OS (AppImage/deb/rpm, NSIS, dmg)
+./scripts/install-local.sh   # Linux: build this checkout and install/update it in your app menu
+```
+
+UI work without the Rust build: `npm run dev:ui`, then open
+`http://localhost:1420/?mock` (see `apps/ui/src/dev/mock-backend.ts`).
 
 ## Repository
 

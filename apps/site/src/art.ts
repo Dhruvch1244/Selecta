@@ -33,6 +33,10 @@ const PRINTS: [string, string, (c: Pen) => void][] = [
   ["#1b1830", "#e3c7c9", (c) => { for (let i = 0; i < 9; i++) { const h = 0.3 + 0.3 * Math.abs(Math.sin(i * 2.3)); c.fillRect(0.07 + i * 0.1, 1 - h, 0.045, h); disc(c, 0.092 + i * 0.1, 1 - h, 0.036); } }],
   // Hoover Field: a field, sucked to a point.
   ["#d3cfdc", "#2d2440", (c) => { for (let i = -8; i <= 8; i++) line(c, 0.5, 0.36, 0.5 + i * 0.16, 1, 0.012); for (let k = 1; k < 6; k++) c.fillRect(0, 0.36 + 0.022 * k * k, 1, 0.008); disc(c, 0.5, 0.3, 0.1); }],
+  // Whole Field: a crowd of raised arms under one light.
+  ["#c8461f", "#1d1016", (c) => { disc(c, 0.5, 0.3, 0.17); for (let i = 0; i < 13; i++) line(c, 0.02 + i * 0.08, 1, 0.04 + i * 0.077 + 0.03 * Math.sin(i * 2.1), 0.62 + 0.1 * Math.abs(Math.cos(i * 1.7)), 0.03); }],
+  // Reverse Bass: wedges, each swelling into the next.
+  ["#14171c", "#d8dfe2", (c) => { for (let i = 0; i < 5; i++) { c.beginPath(); c.moveTo(0.06, 0.1 + i * 0.175); c.lineTo(0.94, 0.02 + i * 0.175); c.lineTo(0.94, 0.18 + i * 0.175); c.fill(); } }],
 ];
 const disc = (c: Pen, x: number, y: number, r: number) => { c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); };
 const ring = (c: Pen, x: number, y: number, r: number, w: number) => { c.lineWidth = w; c.beginPath(); c.arc(x, y, r, 0, TAU); c.stroke(); };

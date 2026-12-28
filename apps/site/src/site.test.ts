@@ -3,7 +3,9 @@ import { type Booth, MOVES, Performer } from "./moves";
 import { CRATES, compose } from "./crates";
 import { type Control, Desk, eqDb, filterHz, layout } from "./desk";
 import { BAR, BARS, COLS, LEN, RATE } from "./music";
+import { GUIDES, pieces } from "./install";
 import { Transport } from "./transport";
+import page from "../index.html?raw";
 
 describe("the record", () => {
   it("turns once per bar at 33⅓ rpm", () => expect(BAR / RATE).toBeCloseTo(60 / (100 / 3), 6));
@@ -191,4 +193,14 @@ describe("the booth you can play", () => {
     expect(filterHz(-1)[0]).toBeCloseTo(180);
     expect(filterHz(1)[1]).toBeCloseTo(3500);
   });
+});
+
+describe("the install steps", () => {
+  it("there are three for every download on the page", () => {
+    const files = [...page.matchAll(/data-file="(\w+)"/g)].map((m) => m[1]!);
+    expect(files.length).toBeGreaterThan(3);
+    expect(files.sort()).toEqual(Object.keys(GUIDES).sort());
+    for (const g of Object.values(GUIDES)) expect(g.steps).toHaveLength(3);
+  });
+  it("tells words from commands", () => expect(pieces("Do it: `ls -l` or not")).toEqual([["Do it: ", false], ["ls -l", true], [" or not", false]]));
 });

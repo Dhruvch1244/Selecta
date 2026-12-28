@@ -1,7 +1,7 @@
 // The page's crates: pairs of songs in one style, all synthesised here, all in
 // F minor on the same four chords, so either deck mixes into the other. The
-// record turns once a bar: at 33⅓ rpm that's 133⅓ BPM, and drum & bass is cut
-// at 45 rpm, which is 180 BPM exactly.
+// record turns once a bar: at 33⅓ rpm that's 133⅓ BPM. Drum & bass is cut at 45
+// rpm, which is 180 BPM exactly, and hardstyle turns at 37½, for its 150.
 
 import {
   BAR, BARS, BEAT, blank, boom, CHORDS, clap, crash, cutAt, echo, envelope, hat, houseA, houseB, hz, inc, kick, LEN, noise, pump, put, riser, room, ROOTS, S16, saw, sing, type Song, type Stem, svf, TAU,
@@ -456,6 +456,103 @@ function raveB(): Stem[] {
   return [drums, bass, music, vocals];
 }
 
+/** A hardstyle kick's tail: a pitched sine driven until it is nearly square, choked before the next one. */
+function tail(s: Stem, at: number, len: number, midi: number, g: number) {
+  const f = svf(0.5);
+  let ph = 0;
+  put(s, at, len, g, 0, (i, t) => {
+    ph += inc(midi) * (1 + 3.6 * Math.exp(-t * 42));
+    const e = Math.min(1, i / 40) * Math.min(1, (len - i) / 1600) * (0.45 + 0.55 * Math.exp(-t * 5));
+    return e * f(Math.tanh(5.5 * Math.sin(TAU * ph) + 1.4 * Math.sin(TAU * 2 * ph)), 260 + 3400 * Math.exp(-t * 16)).lo;
+  });
+}
+/** The hard kick's knock, over its tail. */
+const tok = (s: Stem, at: number, g: number) => {
+  const f = svf(1.1);
+  let ph = 0;
+  put(s, at, 5200, g, 0, (_, t) => {
+    ph += inc(50) * (1 + 6 * Math.exp(-t * 60));
+    return f(0.9 * Math.tanh(4 * Math.sin(TAU * ph)) * Math.exp(-t * 34), 2600).lo;
+  });
+};
+/** Seven saws a few cents apart, across the room. */
+function supersaw(s: Stem, at: number, len: number, midi: number, g: number, open: number) {
+  for (const [cents, pan] of [[-19, -0.9], [-11, -0.5], [-4, -0.2], [0, 0], [5, 0.25], [12, 0.55], [20, 0.9]] as const) {
+    const f = svf(0.55);
+    const w = hz(midi + cents / 100);
+    put(s, at, len, g, pan, (i, t) => Math.min(1, i / 50) * Math.min(1, (len - i) / 700) * (0.6 + 0.4 * Math.exp(-t * 7)) * f(saw(w * t + cents * 0.137), open + 2400 * Math.exp(-t * 9)).lo);
+  }
+}
+
+/** Hardstyle, deck A: the euphoric one. A melody for a whole field over a kick that sings its bass. */
+function hardA(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(2010);
+  for (let b = 0; b < BARS * 4; b++) {
+    tok(drums, b * BEAT, 1.05);
+    tail(bass, b * BEAT, BEAT * 0.94, ROOTS[(b >> 3) % 4]!, 0.52);
+    hat(drums, (b + 0.5) * BEAT, 0.3, 11, 0.15, n);
+    for (const q of [1, 3]) hat(drums, b * BEAT + q * S16, 0.07, 70, q === 1 ? -0.45 : 0.45, n);
+    if (b % 2) clap(drums, b * BEAT, 0.42, n);
+  }
+  // Two phrases, asked and answered; the second climbs.
+  const tune: [number, number, number][] = [
+    [0, 3, 72], [3, 3, 75], [6, 2, 77], [8, 3, 80], [11, 3, 79], [14, 2, 75], [16, 6, 77], [22, 2, 75], [24, 4, 72], [28, 4, 68],
+    [32, 3, 72], [35, 3, 75], [38, 2, 77], [40, 3, 80], [43, 3, 82], [46, 2, 84], [48, 8, 82], [56, 4, 80], [60, 4, 79],
+  ];
+  for (const half of [0, 64]) for (const [at, len, m] of tune) {
+    supersaw(music, (half + at) * S16, len * S16, m, 0.075, half ? 5200 : 3400);
+    supersaw(music, (half + at) * S16, len * S16, m - 12, 0.04, 2600);
+  }
+  for (let bar = 0; bar < BARS; bar += 2) pad(music, bar, 0.05);
+  const line: [number, number, number, string][] = [[0, 8, 72, "o"], [8, 6, 75, "a"], [16, 12, 77, "o"], [32, 8, 72, "o"], [40, 6, 75, "a"], [48, 14, 79, "e"], [64, 8, 80, "o"], [72, 6, 79, "a"], [80, 12, 77, "o"], [96, 8, 75, "e"], [104, 6, 77, "a"], [112, 14, 72, "a"]];
+  for (const [at, len, m, v] of line) for (const [up, pan, g] of [[0, 0, 0.75], [-12, -0.5, 0.35], [0.12, 0.5, 0.35]] as const) sing(vocals, at * S16, len * S16, m + up, v, g, pan);
+  echo(music, S16 * 3, 0.35, 0.25);
+  echo(vocals, S16 * 6, 0.4, 0.35);
+  pump(music, 0.75);
+  return [drums, bass, music, vocals];
+}
+
+/** Hardstyle, deck B: raw. Reverse bass between the kicks and a lead that screams. */
+function hardB(): Stem[] {
+  const [drums, bass, music, vocals] = [blank(), blank(), blank(), blank()];
+  const n = noise(150150);
+  for (let b = 0; b < BARS * 4; b++) {
+    const root = ROOTS[(b >> 3) % 4]! + 12;
+    tok(drums, b * BEAT, 1.1);
+    hat(drums, (b + 0.5) * BEAT, 0.24, 16, -0.2, n);
+    if (b % 2) snare(drums, b * BEAT, 0.3, n, 200, 20);
+    if (b % 16 === 15) for (let q = 0; q < 4; q++) tok(drums, b * BEAT + q * S16, 0.7);
+    // The reverse bass: swells into the next kick, on every off-beat.
+    tail(bass, b * BEAT, S16 * 1.7, root - 12, 0.4);
+    const f = svf(0.35);
+    const w = hz(root);
+    put(bass, b * BEAT + 1.8 * S16, S16 * 2.1, 0.4, 0, (i, t) => {
+      const x = i / (S16 * 2.1);
+      return Math.sin(Math.PI * x ** 0.75) * f(Math.tanh(3 * (saw(w * t) + 0.6 * saw(w * 1.004 * t))), 220 + 900 * x).lo;
+    });
+  }
+  // The screech: a saw forced through a throat that opens and shuts.
+  const cries: [number, number, number, number][] = [[0, 3, 77, 1], [3, 3, 77, 2], [6, 2, 80, 1], [8, 6, 77, 3], [14, 2, 75, 1], [16, 3, 72, 1], [19, 3, 72, 2], [22, 2, 75, 1], [24, 8, 84, 4]];
+  for (let r = 0; r < 4; r++) for (const [at, len, m, rate] of cries) {
+    const up = r === 3 && at > 15 ? 3 : 0;
+    const [a, b] = [svf(0.12), svf(0.16)];
+    let ph = 0;
+    put(music, (r * 32 + at) * S16, len * S16, 0.2, at % 4 ? 0.25 : -0.15, (i, t) => {
+      ph += inc(m + up + 7 * Math.exp(-t * 30) + 0.3 * Math.sin(TAU * 7 * t));
+      const throat = 0.5 - 0.5 * Math.cos((TAU * rate * i) / (len * S16));
+      const src = Math.tanh(3 * saw(ph));
+      return Math.min(1, i / 60) * Math.min(1, (len * S16 - i) / 700) * Math.tanh(1.5 * (a(src, 700 + 2300 * throat).band + 0.7 * b(src, 2200 + 1700 * (1 - throat)).band));
+    });
+  }
+  // The crowd shouts on the last beats of every other bar.
+  for (let bar = 1; bar < BARS; bar += 2) for (const at of bar % 4 === 3 ? [8, 10, 12, 14] : [8, 12]) for (const [m, pan] of [[60, -0.5], [67, 0.5], [72, 0]] as const) sing(vocals, bar * BAR + at * S16, S16 * 1.5, m, "e", 0.6, pan);
+  echo(music, S16 * 3, 0.35, 0.3);
+  echo(vocals, S16 * 3, 0.4, 0.4);
+  pump(music, 0.6);
+  return [drums, bass, music, vocals];
+}
+
 /** What every song gets on its way to the cutting desk: a room, a lift into each half, one level. */
 function master(stems: Stem[], i: number): Stem[] {
   const [drums, , music, vocals] = stems as [Stem, Stem, Stem, Stem];
@@ -496,6 +593,7 @@ const SONGS: [() => Stem[], () => Stem[]][] = [
   [dnbA, dnbB],
   [bhangraA, bhangraB],
   [raveA, raveB],
+  [hardA, hardB],
 ];
 
 /** Every crate, in CRATE_LIST's order. */

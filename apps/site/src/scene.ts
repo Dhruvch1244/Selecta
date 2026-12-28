@@ -202,7 +202,7 @@ function label(rpm: number): THREE.CanvasTexture {
   x.font = "64px 'Bebas Neue'";
   x.fillText("SELECTA", 256, 184);
   x.font = "20px 'Space Mono'";
-  x.fillText(rpm > 40 ? "180 BPM · 45 RPM" : "133⅓ BPM · 33⅓ RPM", 256, 362);
+  x.fillText(rpm > 40 ? "180 BPM · 45 RPM" : rpm > 35 ? "150 BPM · 37½ RPM" : "133⅓ BPM · 33⅓ RPM", 256, 362);
   x.fillStyle = "#09070e";
   x.beginPath();
   x.arc(256, 256, 10, 0, Math.PI * 2);
