@@ -89,10 +89,11 @@ const PADS = ["Double drop", "Trade", "Loop roll", "Chop in", "Melt", "Drum swap
 export const TEMPO = 0.08;
 /** What the page can be asked for, and the crates each goes round. */
 export const NIGHTS = [
-  { say: "house into drum & bass, a bit of everything", tour: [0, 4, 6, 5, 3, 1, 2] },
+  { say: "house into drum & bass, a bit of everything", tour: [0, 7, 4, 6, 5, 3, 1, 2] },
   { say: "dark warehouse, techno and rave only", tour: [1, 6] },
   { say: "friends over for bhangra, then garage", tour: [5, 2, 3] },
   { say: "crazy dnb set, no breaks", tour: [4, 3, 4, 6] },
+  { say: "150 and up: hardstyle into drum & bass", tour: [7, 4] },
 ] as const;
 
 type Put = Omit<Control, "x" | "z" | "w" | "d" | "on">;

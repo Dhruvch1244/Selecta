@@ -5,6 +5,7 @@ import "@fontsource-variable/hanken-grotesk/index.css";
 import "./style.css";
 import { CRATE_LIST as CRATES } from "./crate-list";
 import { type Control, Desk, layout, NIGHTS, percent } from "./desk";
+import { GUIDES, ON_A_PHONE, pieces } from "./install";
 import { type Booth, MOVES, Performer } from "./moves";
 import type { Song } from "./music";
 import type { Look, Scene } from "./scene";
@@ -283,6 +284,7 @@ const showSound = (state: "on" | "off" | "loading") => {
 async function toggleSound() {
   const turningOn = !transport.sound;
   loading = turningOn;
+  if (turningOn) document.querySelector<HTMLVideoElement>(".tilt video")?.pause();
   if (turningOn && !transport.songs) showSound("loading");
   try {
     await transport.setSound(turningOn);
@@ -292,6 +294,20 @@ async function toggleSound() {
   loading = false;
   showSound(transport.sound ? "on" : "off");
 }
+// The trailer has music of its own: the page's stops while it plays, and is left off.
+$("#watch").onclick = (e) => {
+  if (transport.sound) void toggleSound();
+  setAuto(false);
+  const v = document.createElement("video");
+  Object.assign(v, { src: "/trailer.mp4", controls: true, playsInline: true, onended: () => v.remove() });
+  v.setAttribute("aria-label", "The Selecta trailer");
+  (e.currentTarget as HTMLElement).parentElement!.append(v);
+  v.focus();
+  void v.play().catch(() => {});
+  // Off the screen it would play on under another section.
+  const seen = new IntersectionObserver(([x]) => x!.isIntersecting || v.pause());
+  seen.observe(v);
+};
 soundButtons.forEach((b) => (b.onclick = () => {
   // The hero's button starts the whole show; the booth's is just the sound.
   if (b.closest(".hero")) setAuto(!transport.sound);
@@ -310,6 +326,7 @@ const GROOVES: (() => Promise<{ default: [string, string] }>)[] = [
   () => import("virtual:grooves/4"),
   () => import("virtual:grooves/5"),
   () => import("virtual:grooves/6"),
+  () => import("virtual:grooves/7"),
 ];
 const unpack = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const groovesOf = async (c: number) => (await GROOVES[c]!()).default.map(unpack) as [Uint8Array, Uint8Array];
@@ -492,8 +509,47 @@ const os = /android|iphone|ipad/i.test(navigator.userAgent) ? "" : /win/i.test(n
 const osName: Record<string, string> = { exe: "Windows", dmg: "macOS", AppImage: "Linux" };
 if (os) {
   $("#dl").textContent = `Download for ${osName[os]}`;
-  $(`[data-file="${os}"]`).classList.add("mine");
 }
+/** The steps for one download: this computer's at first, then whichever is pressed. */
+function guide(ext: string) {
+  const g = GUIDES[ext] ?? ON_A_PHONE;
+  $("#steps-for").textContent = g.title;
+  $("#steps-list").replaceChildren(
+    ...g.steps.map((step) => {
+      const li = document.createElement("li");
+      const p = document.createElement("p");
+      li.append(p);
+      for (const [t, command] of pieces(step)) {
+        if (!command) {
+          p.append(t);
+          continue;
+        }
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "command";
+        b.title = "Copy";
+        const code = document.createElement("code");
+        code.textContent = t;
+        const say = document.createElement("span");
+        say.textContent = "Copy";
+        b.append(code, say);
+        b.onclick = () =>
+          void navigator.clipboard.writeText(t).then(
+            () => {
+              say.textContent = "Copied";
+              setTimeout(() => (say.textContent = "Copy"), 1600);
+            },
+            () => getSelection()?.selectAllChildren(code),
+          );
+        p.append(b);
+      }
+      return li;
+    }),
+  );
+  document.querySelectorAll<HTMLElement>("[data-file]").forEach((a) => a.classList.toggle("mine", a.dataset.file === ext));
+}
+guide(os);
+document.querySelectorAll<HTMLElement>("[data-file]").forEach((a) => a.addEventListener("click", () => guide(a.dataset.file!)));
 void fetch("https://api.github.com/repos/Dhruvch1244/Selecta/releases/latest")
   .then((r) => (r.ok ? r.json() : null))
   .then((r: { assets?: { name: string; size: number; browser_download_url: string }[] } | null) => {

@@ -7,4 +7,5 @@ export const CRATE_LIST = [
   { id: "dnb", name: "Drum & bass", rpm: 45, titles: ["Liquid Forty-Five", "Foghorn"] },
   { id: "bhangra", name: "Bhangra", rpm: 100 / 3, titles: ["Dhol Chaal", "Desi 808"] },
   { id: "rave", name: "Rave", rpm: 100 / 3, titles: ["Hands Up", "Hoover Field"] },
+  { id: "hard", name: "Hardstyle", rpm: 37.5, titles: ["Whole Field", "Reverse Bass"] },
 ] as const;
