@@ -253,6 +253,18 @@ footer a:hover { color: var(--ink); }
   section.hero { padding-bottom: calc(var(--booth) + 3vh); }
   .copy.full { max-width: 100%; }
 }
+/* Narrow screens and upright tablets: the steps one under another, as three thin columns broke every command. */
+@media (max-width: 760px), (max-width: 1000px) and (orientation: portrait) {
+  .downloads { grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
+  .downloads a { grid-column: span 2; padding: 10px; }
+  .downloads a:nth-child(n + 4) { grid-column: span 3; }
+  .downloads b { font-size: 19px; }
+  .downloads span { font-size: 12px; }
+  .steps { padding: 12px; gap: 10px; margin-bottom: 8px; }
+  .steps ol { grid-template-columns: 1fr; gap: 10px; }
+  .steps li { font-size: 14px; }
+  .steps li::before { font-size: 30px; }
+}
 @media (max-width: 480px) {
   .song b { display: none; }
   /* The booth keeps what a thumb uses: sound and the crate. */
@@ -269,15 +281,6 @@ footer a:hover { color: var(--ink); }
   .faders { grid-template-columns: repeat(2, 1fr); }
   .get h2 { font-size: 52px; margin-bottom: 14px; }
   .get h2 .out { display: inline; }
-  .downloads { grid-template-columns: repeat(6, 1fr); gap: 6px; margin-bottom: 8px; }
-  .downloads a { grid-column: span 2; padding: 10px; }
-  .downloads a:nth-child(n + 4) { grid-column: span 3; }
-  .downloads b { font-size: 19px; }
-  .downloads span { font-size: 12px; }
-  .steps { padding: 12px; gap: 10px; margin-bottom: 8px; }
-  .steps ol { grid-template-columns: 1fr; gap: 10px; }
-  .steps li { font-size: 14px; }
-  .steps li::before { font-size: 30px; }
   .get .note { display: none; }
   footer { margin-top: 12px; font-size: 13px; gap: 4px 16px; }
   .row .btn { flex: 1; }
