@@ -346,6 +346,65 @@ pub struct SetPlan {
     pub curated: bool,
 }
 
+impl SetPlan {
+    /// A set saved while some of its songs were counted at half their tempo, brought in line with
+    /// the tempos they have `now` (by id): a bar of such a song has become two.
+    pub fn in_full_time(&mut self, now: &std::collections::HashMap<String, f64>) {
+        let doubled = |id: &str, then: f64| now.get(id).is_some_and(|b| (b / then - 2.0).abs() < 0.2);
+        for i in 0..self.tracks.len() {
+            let t = &mut self.tracks[i];
+            let host = doubled(&t.id, t.bpm);
+            // A loop plays near its own speed, so its song's tempo then follows from its host's.
+            let heard = t.bpm * t.rate;
+            for l in &mut t.layers {
+                if doubled(&l.id, heard / l.beat_ratio) {
+                    l.src_bar *= 2;
+                    l.src_bars *= 2;
+                    l.beat_ratio /= 2.0;
+                }
+                if host {
+                    l.from_bar *= 2;
+                    l.to_bar *= 2;
+                    l.beat_ratio *= 2.0;
+                }
+            }
+            if !host {
+                continue;
+            }
+            t.bpm *= 2.0;
+            t.in_bar *= 2;
+            t.out_bar *= 2;
+            for c in &mut t.fx {
+                c.bar *= 2.0;
+                c.beats *= 2.0;
+            }
+            if let Some(r) = &mut t.ramp {
+                r.from_bar *= 2;
+                r.to_bar *= 2;
+            }
+            if let Some(c) = &mut t.change {
+                c.bar *= 2;
+                c.beat /= 2.0;
+            }
+            for b in [&mut t.trans.loop_from, &mut t.trans.loop_bars].into_iter().flatten() {
+                *b *= 2;
+            }
+            // How the next song comes in is counted in this one's bars.
+            if let Some(n) = self.tracks.get_mut(i + 1) {
+                let x = &mut n.trans;
+                x.from_bar *= 2;
+                x.len *= 2;
+                x.enter_at *= 2;
+                for b in [&mut x.swap_at, &mut x.vox_out, &mut x.vox_in_from].into_iter().flatten() {
+                    *b *= 2;
+                }
+                x.echo_div = x.echo_div.map(|d| d / 2.0);
+                x.air = x.air.map(|d| d * 2.0);
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Candidate {
     pub track: TrackSummary,
@@ -2609,6 +2668,11 @@ fn place_move(
     };
     // Seconds from where the outgoing came in to bar `d`, against how long it was meant to play.
     let target = |d: u32| (p.secs(prev_in, d, prev_rate) - p.est_play).abs();
+    // Two songs lie on each other bar for bar: one whose bars are twice as long (hip hop at 87 under
+    // drum and bass at 174) would have the other's drop come at half way. They cut instead.
+    if kind.beatmatched() && !(0.71..=1.41).contains(&(pa.exit_bpm() * prev_rate / a.bpm)) {
+        return None;
+    }
     // (A drum swap and a word loop need stems but are placed like whole songs, below.)
     if kind.stems() && !matches!(kind, TransitionKind::DrumSwap | TransitionKind::WordLoop) {
         return place_stem_move(kind, p, w, prev_in, prev_rate, rng).map(|(in_bar, out_bar, trans)| Placed { in_bar, out_bar, trans });
@@ -3355,6 +3419,24 @@ fn script(
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn a_saved_set_keeps_its_moments_when_a_song_is_counted_twice_as_fast() {
+        let lib = library();
+        let mut plan = super::plan(&crate::intent::parse("dnb double drops, 20 min", &[]), &lib, &opts(3)).unwrap();
+        let was = plan.clone();
+        let (id, bpm) = (plan.tracks[1].id.clone(), plan.tracks[1].bpm);
+        plan.in_full_time(&std::collections::HashMap::from([(id.clone(), bpm)]));
+        assert_eq!(plan, was, "nothing to do");
+        plan.in_full_time(&std::collections::HashMap::from([(id, bpm * 2.0)]));
+        // Its own bars and the next song's way in, which is counted in them; the rest stays.
+        let ((a, b), (x, y)) = ((&was.tracks[1], &was.tracks[2]), (&plan.tracks[1], &plan.tracks[2]));
+        assert_eq!((x.bpm, x.in_bar, x.out_bar), (a.bpm * 2.0, a.in_bar * 2, a.out_bar * 2));
+        assert_eq!((x.trans.from_bar, x.trans.len), (a.trans.from_bar, a.trans.len));
+        assert_eq!((y.trans.from_bar, y.trans.len, y.trans.enter_at), (b.trans.from_bar * 2, b.trans.len * 2, b.trans.enter_at * 2));
+        assert_eq!((y.in_bar, y.bpm), (b.in_bar, b.bpm));
+        assert_eq!(plan.tracks[0], was.tracks[0]);
+    }
 
     #[test]
     fn situational_cuts_all_but_vanish_in_a_calm_set() {

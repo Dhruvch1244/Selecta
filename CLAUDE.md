@@ -171,6 +171,11 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
   863 songs still sat at 2/3 or 3/4 of theirs (DnB at 116). `beats_count` compares how the rhythm
   repeats 1-8 beats on (nine confirmed by a second check, "TRAP PRAA" likely); the next song is far off. Hardcore at
   180-200 read as 90-100 is only half time, which mixes the same.
+- **A song counted at half its tempo has bars twice as long:** 75 of 298 DnB songs read as 87, and a double drop planned
+  in the outgoing's bars came sixteen of the incoming's early (18 of 144 long hand-overs in fast plans). The database keeps
+  what was measured; `Analysis::in_full_time` doubles it on the way out (`candidates`, `analysis`, `tracks`), and
+  `SetPlan::in_full_time` moves old saved sets along. Read an analysis through those, never straight from the table.
+  Bars of two lengths never overlap (`place_move`): hip hop at 87 cuts into DnB.
 - **A new `ANALYSIS_VERSION` re-reads the whole library** (many minutes): results from
   `ANALYSIS_USABLE` on stay in use meanwhile. Raise that too only if an old field would mislead.
 - **A track can switch tempo for good** (138 -> 174 BPM halfway; 3 of 125
@@ -458,6 +463,9 @@ I/O/DSP commands are `#[tauri::command(async)]`; UI frame work goes through
 - **The same build before every drop is a pattern:** over one library's saved sets, `riser:8`, `hp_sweep:4` and `roll_build:1`
   were most of all effects. Builds now draw from more (`mobius`, `tri_roll`), and `stem_buttons` solos the singer or the kit
   for a bar, once a song. Count effects over real plans after a change, not one set.
+- **A filter hand-over needs somebody in the room:** the incoming lands on its drop as the move ends, so all through
+  it it is a quiet build. With the outgoing faded from halfway and high-passed to 1.6 kHz, the last five seconds were 20 dB
+  down. The outgoing keeps its body (`FILTER_HP`) and leaves on the last beat.
 - **Bars of nothing are skipped whole** (`break_cuts`, `dead`): four silent bars are 5.5 s at 174 BPM and 11 s in a song counted
   at 87, under every other limit. A bar is that long for a rewind too: its breath is at most 0.55 s.
 - **A new move needs:** `TransitionKind` (`ALL`, `from_id`, `id`), `place_move`, `quality`, its weight and its decay per use, `styles.rs`,
@@ -582,5 +590,7 @@ text, for people who use the app) via a PR, merge, then tag `main`:
 `git tag v0.x.y && git push origin v0.x.y`. The Release workflow builds
 Linux (AppImage/deb/rpm), Windows (NSIS) and macOS (universal dmg)
 installers and attaches them to a **draft** release; publish it after testing.
+The macOS app is signed ad hoc (`signingIdentity: "-"`): without any signature Apple Silicon calls a
+downloaded app broken. People still have to allow it once in Privacy & Security.
 Local build: `npm run build`; for just the AppImage:
 `cd apps/desktop && npx tauri build --bundles appimage`.

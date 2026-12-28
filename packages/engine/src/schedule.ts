@@ -114,6 +114,8 @@ const LONG_TRADES: [number, number][][] = [
 ];
 const LP_CLOSED = 280;
 const HP_OPEN = 1600;
+/** A filter hand-over thins the outgoing this far: its bass gone, its chords and voice still there. */
+const FILTER_HP = 400;
 /** The outgoing's vocal over the incoming's beat in a vocal out: a touch back, so the new record leads. */
 const VOX_OVER = 0.8;
 
@@ -466,16 +468,19 @@ export function scheduleTransition(t: Transition, barTime: (bar: number) => numb
       return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves, exitFx: { id: word ? "word_roll:4" : "poly_roll:4", at: loopAt, until: tEnd } };
     }
     case "filter": {
+      // The incoming usually lands on its drop as this ends, so until then it
+      // is a build: quiet, without bass. Were the outgoing faded from halfway
+      // and thinned to its hi-hats, nobody would hold the room (20 dB down for
+      // the last five seconds). It keeps its body, and leaves on the last beat.
       m("out", "hp", tEnter, 10);
-      m("out", "hp", tEnter, HP_OPEN, tEnd);
+      m("out", "hp", tEnter, FILTER_HP, tEnd);
       m("in", "lp", tEnter, LP_CLOSED);
-      m("in", "lp", tEnter, 22000, tEnd);
+      m("in", "lp", tEnter, 22000, tEnter + (tEnd - tEnter) * 0.75);
       m("in", "fader", tEnter, 0);
       m("in", "fader", tEnter, 1, tEnter + (tEnd - tEnter) * 0.45);
-      const fadeAt = tEnter + (tEnd - tEnter) * 0.55;
-      m("out", "fader", fadeAt, 1);
-      m("out", "fader", fadeAt, 0, tEnd);
-      return { kind: t.kind, startIn: tEnter, handoverAt: (tEnter + tEnd) / 2, outEndsAt: tEnd, moves };
+      m("out", "fader", tEnd - beatSec, 1);
+      m("out", "fader", tEnd - beatSec, 0, tEnd);
+      return { kind: t.kind, startIn: tEnter, handoverAt: tEnd, outEndsAt: tEnd + 0.05, moves };
     }
     case "echo_out": {
       // The echo tail is routed post-fader, so it rings on after the cut.

@@ -691,6 +691,19 @@ pub fn classify_with(
     sc.into_iter().filter(|(_, v)| *v > 0.05).map(|(k, v)| (k, (v.min(1.0) * 1000.0).round() / 1000.0)).collect()
 }
 
+/// Whether a song of a fast genre was counted at half its tempo (drum and bass at 87): 75 of
+/// a real library's 298 were. A bar of it is then as long as two of the next song's, and what
+/// is planned in bars (a double drop) comes sixteen of them early.
+pub fn counted_at_half(genres: &BTreeMap<String, f64>, bpm: f64) -> bool {
+    let Some((id, v)) = genres.iter().max_by(|a, b| a.1.total_cmp(b.1)) else { return false };
+    let range = match profile(id) {
+        Some(p) if *v >= 0.25 && matches!(p.id, "dnb" | "dubstep") => p.bpm,
+        _ => return false,
+    };
+    let fits = |b: f64| (range.0 * 0.97..=range.1 * 1.03).contains(&b);
+    !fits(bpm) && fits(bpm * 2.0)
+}
+
 /// Before analysis: a BPM range to fold octave errors into, from tags/folders/artist.
 pub fn bpm_hint(tag_genre: &str, artist: &str, path: &str) -> Option<(f64, f64)> {
     let sc = classify(tag_genre, artist, path, None);
@@ -716,6 +729,15 @@ mod tests {
         assert!(classify("", "", "/music/DnB/track.mp3", None).contains_key("dnb"));
         let feat = classify("", "Badshah feat. Diljit Dosanjh", "", None);
         assert!(feat.contains_key("bollywood") && feat.contains_key("punjabi"));
+    }
+
+    #[test]
+    fn a_fast_song_counted_at_half_is_told_from_a_slow_one() {
+        let half = |artist: &str, path: &str, b: f64| counted_at_half(&classify("", artist, path, Some(b)), b);
+        assert!(half("", "/music/DnB/track.mp3", 87.0));
+        assert!(!half("", "/music/DnB/track.mp3", 174.0));
+        assert!(!half("Seedhe Maut", "", 87.0), "hip hop really is that slow");
+        assert!(!half("", "/music/x.mp3", 87.0));
     }
 
     #[test]

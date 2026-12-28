@@ -185,9 +185,9 @@ impl Library {
         let conn = self.conn.lock().unwrap();
         let mut st = conn.prepare(
             "SELECT id, path, artist, title, album, genre_tag, duration,
-                    CASE WHEN json_valid(analysis) THEN json_extract(analysis, '$.bpm', '$.key', '$.camelot') END,
+                    CASE WHEN json_valid(analysis) THEN json_extract(analysis, '$.bpm', '$.key', '$.camelot', '$.beat', '$.change.beat') END,
                     analysis_mtime >= mtime AND analysis_version >= ?1,
-                    json_extract(llm_tags, '$.mood'),
+                    llm_tags,
                     CASE WHEN analysis_mtime >= mtime THEN analysis_error END,
                     vocals IS NOT NULL AND stems_mtime >= mtime, taste
              FROM tracks ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE",
@@ -196,19 +196,32 @@ impl Library {
             // (Only these three: a whole analysis is 20 kB, and reading every one of them took most
             // of the time it takes to show a library or build a set.)
             let parsed = r.get::<_, Option<String>>(7)?.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+            let (path, artist, genre_tag): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(5)?);
+            let tags: Option<TrackTags> = r.get::<_, Option<String>>(9)?.and_then(|j| serde_json::from_str(&j).ok());
+            let bpm = parsed.as_ref().and_then(|v| v[0].as_f64()).map(|b| {
+                // (As `Analysis::in_full_time` has it: not a song that switches tempo.)
+                let beats = parsed.as_ref().and_then(|v| Some((v[3].as_f64()?, v[4].as_f64()?)));
+                let steady = beats.is_none_or(|(x, y)| (y / x - 1.0).abs() <= 0.01);
+                let genres = genres::classify_with(&genre_tag, &artist, &path, Some(b), tags.as_ref());
+                if steady && genres::counted_at_half(&genres, b) {
+                    2.0 * b
+                } else {
+                    b
+                }
+            });
             Ok(TrackSummary {
                 id: r.get(0)?,
-                path: r.get(1)?,
-                artist: r.get(2)?,
+                path,
+                artist,
                 title: r.get(3)?,
                 album: r.get(4)?,
-                genre_tag: r.get(5)?,
+                genre_tag,
                 duration: r.get(6)?,
                 analyzed: r.get::<_, bool>(8)? && parsed.is_some(),
-                bpm: parsed.as_ref().and_then(|v| v[0].as_f64()),
+                bpm,
                 key: parsed.as_ref().and_then(|v| v[1].as_str().map(String::from)),
                 camelot: parsed.as_ref().and_then(|v| v[2].as_str().map(String::from)),
-                mood: r.get::<_, Option<String>>(9)?.filter(|m| !m.is_empty()),
+                mood: tags.map(|t| t.mood).filter(|m| !m.is_empty()),
                 error: r.get(10)?,
                 stems: r.get(11)?,
                 taste: r.get(12)?,
@@ -254,6 +267,7 @@ impl Library {
                 let a: Analysis = serde_json::from_str(&a)?;
                 let tags: Option<TrackTags> = tags.and_then(|j| serde_json::from_str(&j).ok());
                 let genres = genres::classify_with(&t.genre_tag, &t.artist, &t.path, Some(a.bpm), tags.as_ref());
+                let a = if genres::counted_at_half(&genres, a.bpm) { a.in_full_time() } else { a };
                 let env: Option<Vec<f32>> = env.filter(|_| t.stems).and_then(|j| serde_json::from_str(&j).ok());
                 let vocals = env.map(|e| crate::stems::vocal_bars(&e, &a));
                 Ok(Some(Candidate { track: t, analysis: a, genres, tags, vocals }))
@@ -323,10 +337,19 @@ impl Library {
     pub fn set(&self, id: &str) -> Result<Option<SetPlan>> {
         let conn = self.conn.lock().unwrap();
         let s: Option<String> = conn.query_row("SELECT plan FROM sets WHERE id=?1", [id], |r| r.get(0)).optional()?;
-        Ok(match s {
-            Some(j) => Some(serde_json::from_str(&j)?),
-            None => None,
-        })
+        drop(conn);
+        let Some(mut plan) = s.map(|j| serde_json::from_str::<SetPlan>(&j)).transpose()? else { return Ok(None) };
+        // Saved while a song was still counted at half its tempo: its bars are twice as many now.
+        let ids: std::collections::HashSet<String> =
+            plan.tracks.iter().flat_map(|t| t.layers.iter().map(|l| l.id.clone()).chain([t.id.clone()])).collect();
+        let mut now = std::collections::HashMap::new();
+        for id in ids {
+            if let Some(a) = self.analysis(&id)? {
+                now.insert(id, a.bpm);
+            }
+        }
+        plan.in_full_time(&now);
+        Ok(Some(plan))
     }
 
     /// A favourite (1), never in a set (-1), or neither (0).
@@ -349,13 +372,21 @@ impl Library {
         Ok(())
     }
 
+    /// A song's analysis as sets are planned on it: a drum and bass song counted at 87 comes as 174.
     pub fn analysis(&self, id: &str) -> Result<Option<Analysis>> {
-        let conn = self.conn.lock().unwrap();
-        let s: Option<Option<String>> = conn.query_row("SELECT analysis FROM tracks WHERE id=?1", [id], |r| r.get(0)).optional()?;
-        Ok(match s.flatten() {
-            Some(j) => Some(serde_json::from_str(&j)?),
-            None => None,
-        })
+        type Raw = (Option<String>, Option<String>, String, String, String);
+        let raw: Option<Raw> = {
+            let conn = self.conn.lock().unwrap();
+            conn.query_row("SELECT analysis, llm_tags, genre_tag, artist, path FROM tracks WHERE id=?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .optional()?
+        };
+        let Some((Some(a), tags, genre_tag, artist, path)) = raw else { return Ok(None) };
+        let a: Analysis = serde_json::from_str(&a)?;
+        let tags: Option<TrackTags> = tags.and_then(|j| serde_json::from_str(&j).ok());
+        let genres = genres::classify_with(&genre_tag, &artist, &path, Some(a.bpm), tags.as_ref());
+        Ok(Some(if genres::counted_at_half(&genres, a.bpm) { a.in_full_time() } else { a }))
     }
 
     /// Tracks with no current vocal stem (and no failure at this mtime), in library order.
@@ -584,6 +615,35 @@ mod tests {
         assert_eq!(lib.set("abc").unwrap().unwrap(), plan);
         lib.delete_set("abc").unwrap();
         assert!(lib.sets().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_dnb_song_counted_at_half_is_planned_at_its_real_tempo() {
+        let lib = Library::in_memory().unwrap();
+        let mut a = crate::planner::tests::library()[0].analysis.clone();
+        (a.bpm, a.beat, a.change) = (87.0, 60.0 / 87.0, None);
+        let add = |id: &str, path: &str| {
+            let conn = lib.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, path, mtime, analysis, analysis_mtime, analysis_version) VALUES (?1, ?2, 1, ?3, 1, ?4)",
+                params![id, path, serde_json::to_string(&a).unwrap(), ANALYSIS_VERSION],
+            )
+            .unwrap();
+        };
+        add("fast", "/m/DnB/a.mp3");
+        add("slow", "/m/Hip Hop/b.mp3");
+        let fast = lib.analysis("fast").unwrap().unwrap();
+        assert_eq!((fast.bpm, fast.bars, fast.drops[0]), (174.0, a.bars * 2, a.drops[0] * 2));
+        assert_eq!((fast.bar_energy.len(), fast.bar_drums.len()), (a.bar_energy.len() * 2, a.bar_drums.len() * 2));
+        // The same moments of the song, wherever they are asked for.
+        assert!((fast.bar_time(fast.drops[0]) - a.bar_time(a.drops[0])).abs() < 1e-9);
+        assert_eq!(lib.analysis("slow").unwrap().unwrap(), a);
+        for t in lib.tracks().unwrap() {
+            assert_eq!(t.bpm, Some(if t.id == "fast" { 174.0 } else { 87.0 }));
+        }
+        for c in lib.candidates().unwrap() {
+            assert_eq!(c.analysis.bpm, if c.track.id == "fast" { 174.0 } else { 87.0 });
+        }
     }
 
     #[test]

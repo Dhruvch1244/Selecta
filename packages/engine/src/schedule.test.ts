@@ -35,6 +35,18 @@ describe("scheduleTransition", () => {
     }
   });
 
+  it("a filter hand-over keeps the outgoing in the room until the incoming lands", () => {
+    const s = scheduleTransition(tr({ kind: "filter", len: 8, swapAt: null }), barTime, barSec);
+    const fade = s.moves.filter((m) => m.side === "out" && m.target === "fader");
+    // Until its drop the incoming is a quiet build: whoever is playing may not go first.
+    expect(fade[0]!.at).toBeCloseTo(barTime(56) - barSec / 4, 9);
+    expect(last(s.moves, "out", "fader")).toMatchObject({ value: 0, until: barTime(56) });
+    // Thinned out, not down to its hats.
+    expect(last(s.moves, "out", "hp").value).toBeLessThanOrEqual(500);
+    expect(last(s.moves, "in", "lp").until!).toBeLessThan(barTime(56) - barSec);
+    expect(s.handoverAt).toBeCloseTo(barTime(56), 9);
+  });
+
   it("a blend hands the mids over slowly: the incoming's rise to the swap, the outgoing's sink after it", () => {
     const { moves } = scheduleTransition(tr({ kind: "blend" }), barTime, barSec);
     const mid = (side: "in" | "out") => moves.filter((m) => m.side === side && m.target === "mid");
