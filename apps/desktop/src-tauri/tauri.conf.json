@@ -48,6 +48,9 @@
     "category": "Music",
     "shortDescription": "AI auto-DJ",
     "longDescription": "Describe a set and Selecta builds and performs it from your own library.",
+    "macOS": {
+      "signingIdentity": "-"
+    },
     "linux": {
       "appimage": {
         "bundleMediaFramework": true

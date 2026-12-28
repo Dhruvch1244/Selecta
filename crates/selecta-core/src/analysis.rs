@@ -180,6 +180,33 @@ impl Analysis {
     pub fn secs(&self, from: u32, to: u32) -> f64 {
         (self.bar_time(to) - self.bar_time(from)).max(0.0)
     }
+    /// The same song counted twice as fast: every bar becomes two. (See `genres::counted_at_half`;
+    /// a song that switches tempo is left alone, as only one of its halves may be miscounted.)
+    pub fn in_full_time(mut self) -> Self {
+        if self.change.is_some_and(|c| (c.beat / self.beat - 1.0).abs() > 0.01) {
+            return self;
+        }
+        let twice = |v: &mut Vec<f32>| *v = v.iter().flat_map(|x| [*x, *x]).collect();
+        self.bpm *= 2.0;
+        self.beat /= 2.0;
+        self.bars *= 2;
+        self.start_bar *= 2;
+        self.outro_bar *= 2;
+        self.drops.iter_mut().chain(&mut self.breaks).for_each(|b| *b *= 2);
+        for s in &mut self.sections {
+            s.start *= 2;
+            s.end *= 2;
+        }
+        twice(&mut self.bar_energy);
+        twice(&mut self.bar_bass);
+        twice(&mut self.bar_drums);
+        self.notes = self.notes.iter().flat_map(|x| [*x, *x]).collect();
+        if let Some(c) = &mut self.change {
+            c.bar *= 2;
+            c.beat /= 2.0;
+        }
+        self
+    }
     /// Tempo the track ends on.
     pub fn exit_bpm(&self) -> f64 {
         self.change.map_or(self.bpm, |c| 60.0 / c.beat)
